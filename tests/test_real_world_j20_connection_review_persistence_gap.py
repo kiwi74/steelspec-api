@@ -765,6 +765,12 @@ FROZEN_ROUTES = (
     # no claim, records no revision, generates no artifact and reads no working directory,
     # so the vocabulary rule below still holds and its path carries none of those ten words.
     (("GET",), "/production/review/{project_id}/review"),
+    # THE PRODUCTION PILOT SHOP-DRAWING PACKAGE. A read-only GET that composes a project's
+    # recorded evidence into an assembly schedule, the supported single-part member sheets
+    # and a deterministic manifest, then returns them as a ZIP. It accepts no decision,
+    # takes no claim, records no revision, writes no pointer or storage object and generates
+    # no connection drawing; every unavailable member is named as a blocker.
+    (("GET",), "/production/review/{project_id}/shop-drawings"),
     # J25: the milestone that decided to bind. It is the READ-ONLY reconstruction
     # surface — it renders the queue and adds no route that accepts a decision, so the
     # vocabulary rule below still holds and the route carries none of its ten words.

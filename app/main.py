@@ -57,6 +57,7 @@ already enforces in 37 row-level security policies, restated in code because thi
 server talks to PostgreSQL with the service-role key, which bypasses RLS.
 """
 import logging
+import datetime
 import os
 import tempfile
 from fastapi import (
@@ -72,7 +73,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from app.config import ALLOWED_ORIGINS, SUPABASE_URL
 from app.storage_download import download_from_uploads
@@ -106,6 +107,13 @@ from app.production_connection_review import (
 )
 from app.production_review_wire import workflow_wire
 from app.production_document_ingest import ingest_documents
+from app.production_assembly_schedule import AssemblyEvidenceUnavailable
+from app.production_shop_drawing_package import (
+    SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+    SHOP_DRAWING_PACKAGE_DATE_REQUIRED,
+    ShopDrawingPackageRefused,
+    build_shop_drawing_package,
+)
 from app.production_review.authorization import authorize_project
 from app.production_review.binding import bind_project_review, bound_page_retry, render_bound_review
 from app.production_review.identity import (
@@ -187,6 +195,9 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    # The package route names its download in this header. Without exposing it, a browser
+    # cannot read the filename and falls back to a deterministic local name.
+    expose_headers=["Content-Disposition"],
 )
 
 # 7AO: mount the proven 7AN review UI under the real application as an
@@ -990,6 +1001,103 @@ def production_review_read(
         # The project's own documents, so the client can be TOLD which one a review is about
         # rather than the reconstruction having to choose between them.
         documents=review_documents(project_id),
+    )
+
+
+# ======================================================================================
+# THE PRODUCTION PILOT SHOP-DRAWING PACKAGE.
+#
+# One authenticated, project-authorized GET that composes a project's recorded evidence
+# into one assembly schedule, the single-part member sheets that evidence supports and a
+# deterministic manifest, then returns them as a ZIP. It records nothing: no decision,
+# revision, claim, pointer, storage object or database write.
+#
+# The assembly is a required argument and is validated before any evidence read. The
+# package date is the project's own recorded creation date; there is no fixture or
+# "today" fallback. The synchronous member-sheet count is bounded in the package module.
+# ======================================================================================
+def _shop_drawing_package_label(project: dict) -> str:
+    """The project label a package presents, from the authorized project row itself."""
+    project_id = str(project.get("id") or "")
+    name = project.get("name")
+    if isinstance(name, str) and name.strip():
+        return f"{name.strip()} ({project_id})"
+    return project_id
+
+
+def _shop_drawing_package_date(project: dict) -> datetime.date:
+    """The project's own recorded creation date, or a named refusal.
+
+    No fixture date and no "today" fallback is used: the title block must not imply a
+    drawing issue date the project never recorded.
+    """
+    raw = project.get("created_at")
+    if isinstance(raw, str) and len(raw) >= 10:
+        try:
+            return datetime.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    raise ShopDrawingPackageRefused(
+        SHOP_DRAWING_PACKAGE_DATE_REQUIRED,
+        "the project's recorded creation date is unavailable, so the package title-block "
+        "date cannot be stated without implying a drawing issue date. No package was "
+        "generated.",
+    )
+
+
+@app.get("/production/review/{project_id}/shop-drawings")
+def production_shop_drawing_package(
+    project_id: str,
+    assembly: str | None = Query(default=None),
+    reviewer=Depends(require_reviewer),
+):
+    """One project's pilot shop-drawing package as a downloadable ZIP.
+
+    Authenticated and project-authorized before anything is read. `assembly` is required
+    and is validated by the package module before evidence is read or a filename is
+    constructed. A project whose recorded reading cannot be composed is answered with the
+    evidence boundary's own refusal (409), never with an empty package.
+    """
+    project = _authorized_project(project_id, reviewer)
+    if assembly is None or not assembly.strip():
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+                "the request must name the assembly mark the package is for; the assembly "
+                "is never inferred from a page, a filename, a member mark or a section.",
+            ),
+        )
+    try:
+        package_date = _shop_drawing_package_date(project)
+        with tempfile.TemporaryDirectory(prefix="steelspec-shop-drawings-") as directory:
+            package = build_shop_drawing_package(
+                project_id,
+                assembly.strip(),
+                output_dir=directory,
+                project_id_label=_shop_drawing_package_label(project),
+                date=package_date,
+            )
+            # The ZIP is held in memory before its staging directory is removed; nothing
+            # generated here outlives the response.
+            zip_bytes = package.zip_bytes
+            zip_filename = package.zip_filename
+    except AssemblyEvidenceUnavailable as refused:
+        raise HTTPException(
+            status_code=409,
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    except ShopDrawingPackageRefused as refused:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+        },
     )
 
 

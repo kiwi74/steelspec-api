@@ -1,0 +1,3322 @@
+[
+  {
+    "page_number": 1,
+    "drawing_number": "001",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "001",
+        "member_type": "column/UC",
+        "section": "250UC73",
+        "quantity": 1,
+        "length_mm": 5402,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "CL003",
+        "member_type": null,
+        "section": "100x100A",
+        "quantity": 1,
+        "length_mm": 5156,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "CL003",
+        "member_type": "starter",
+        "section": "012-STARTER",
+        "quantity": 12,
+        "length_mm": 13,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "PL003",
+        "member_type": "plate",
+        "section": "122x10PL",
+        "quantity": 224,
+        "length_mm": 18,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "001",
+          "CL003",
+          "PL003"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 2,
+    "drawing_number": "002",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "002",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2286,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL001",
+        "member_type": "plate",
+        "section": "250x10FL",
+        "quantity": 1,
+        "length_mm": 210,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL062",
+        "member_type": "plate",
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 160,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "002",
+          "PL062"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "002",
+          "PL001"
+        ],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "22mm diameter",
+            "grade": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 3,
+    "drawing_number": "003",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "003",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2025,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL036",
+        "member_type": null,
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 230,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL047",
+        "member_type": null,
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 235,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "003",
+          "PL047"
+        ],
+        "connection_type": "bolted and welded",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": null,
+            "grade": null
+          }
+        ],
+        "plates": [],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "003",
+          "PL036"
+        ],
+        "connection_type": "bolted and welded",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": null,
+            "grade": null
+          }
+        ],
+        "plates": [],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 75
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 4,
+    "drawing_number": "004",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2743,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL007",
+        "member_type": "plate",
+        "section": "105x10PL",
+        "quantity": 1,
+        "length_mm": 230,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL041",
+        "member_type": "plate",
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 230,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "004",
+          "PL007"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "004",
+          "PL041"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 5,
+    "drawing_number": "005X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "005X",
+        "member_type": null,
+        "section": "250x9.0SHS",
+        "quantity": 1,
+        "length_mm": 9959,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "CL008",
+        "member_type": null,
+        "section": "M12 STUD",
+        "quantity": 40,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "CL009",
+        "member_type": null,
+        "section": "M12 STUD",
+        "quantity": 65,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "PL005",
+        "member_type": null,
+        "section": "250x10FL",
+        "quantity": 2,
+        "length_mm": 240,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "PL017",
+        "member_type": null,
+        "section": "100x8PL",
+        "quantity": 1,
+        "length_mm": 150,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 6,
+    "drawing_number": "006X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "006X",
+        "member_type": null,
+        "section": "200x75PFC",
+        "quantity": 1,
+        "length_mm": 7821,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A007",
+        "confidence": 90
+      },
+      {
+        "mark": "PL022",
+        "member_type": "plate",
+        "section": "71x12PL",
+        "quantity": 2,
+        "length_mm": 320,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL026",
+        "member_type": "plate",
+        "section": "90x6FL",
+        "quantity": 2,
+        "length_mm": 247,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL027",
+        "member_type": "plate",
+        "section": "180x6PL",
+        "quantity": 1,
+        "length_mm": 246,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL013",
+        "member_type": "plate",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "006X"
+        ],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "20",
+            "grade": "8.8S"
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 7,
+    "drawing_number": "007x",
+    "drawing_title": "75X5.0SHS x 385 LENGTH",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "007x",
+        "member_type": null,
+        "section": "75x5.0SHS",
+        "quantity": 1,
+        "length_mm": 385,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A003",
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 8,
+    "drawing_number": "008",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "008",
+        "member_type": "column/beam",
+        "section": "250UC73",
+        "quantity": 1,
+        "length_mm": 7200,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "PL001",
+        "member_type": "plate",
+        "section": "19 NELSON STUD",
+        "quantity": 10,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "PL002",
+        "member_type": "plate",
+        "section": "122x10PL",
+        "quantity": 1,
+        "length_mm": 224,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "PL003",
+        "member_type": "plate",
+        "section": "122x10PL",
+        "quantity": 1,
+        "length_mm": 224,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "008",
+          "PL002",
+          "PL003"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 8
+          }
+        ],
+        "material": "300+",
+        "confidence": 75
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 9,
+    "drawing_number": "009",
+    "drawing_title": "1 REQ'D AS DRN MARKED 009",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "009",
+        "member_type": "column",
+        "section": "250UC73",
+        "quantity": 1,
+        "length_mm": 7200,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "CL002",
+        "member_type": "stud",
+        "section": "19-NELSON-STUD",
+        "quantity": 19,
+        "length_mm": 80,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL002",
+        "member_type": "plate",
+        "section": "122x10PL",
+        "quantity": 1,
+        "length_mm": 224,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL003",
+        "member_type": "plate",
+        "section": "122x10PL",
+        "quantity": 1,
+        "length_mm": 224,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "009",
+          "PL002",
+          "PL003"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 10,
+    "drawing_number": "010",
+    "drawing_title": "1 REQ'D AS DRN MARKED 010",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "010",
+        "member_type": null,
+        "section": "250x10FL",
+        "quantity": 1,
+        "length_mm": 350,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL023",
+        "member_type": null,
+        "section": "80x10PL",
+        "quantity": 1,
+        "length_mm": 120,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "010",
+          "PL023"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 11,
+    "drawing_number": "011x",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "011x",
+        "member_type": null,
+        "section": "75x5.0SHS",
+        "quantity": 1,
+        "length_mm": 138,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A003",
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 12,
+    "drawing_number": "012x",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "012X",
+        "member_type": null,
+        "section": "75x5.0SHS",
+        "quantity": 1,
+        "length_mm": 8746,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A003",
+        "confidence": 95
+      },
+      {
+        "mark": "PL075",
+        "member_type": null,
+        "section": "75x6FL",
+        "quantity": 2,
+        "length_mm": 75,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A003",
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 13,
+    "drawing_number": "015",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "015",
+        "member_type": null,
+        "section": "250x90PFC",
+        "quantity": 1,
+        "length_mm": 4716,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL013",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 238,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL014",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 145,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL061",
+        "member_type": "plate",
+        "section": "150x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL068",
+        "member_type": "plate",
+        "section": "200x8PL",
+        "quantity": 14,
+        "length_mm": 80,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "015",
+          "PL061",
+          "PL068"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "015",
+          "PL014",
+          "PL011"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 60
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 14,
+    "drawing_number": "016",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "016",
+        "member_type": null,
+        "section": "250x90PFC",
+        "quantity": 1,
+        "length_mm": 4716,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL018",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 238,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL015",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 145,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL061",
+        "member_type": "plate",
+        "section": "150x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PLO67",
+        "member_type": "plate",
+        "section": "200x8PL",
+        "quantity": 14,
+        "length_mm": 80,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "016",
+          "PL011",
+          "PL015"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "016",
+          "PL061"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 65
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 15,
+    "drawing_number": "017",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "017",
+        "member_type": "beam",
+        "section": "150UB18",
+        "quantity": 1,
+        "length_mm": 2195,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "CL002",
+        "member_type": "stud",
+        "section": "19-NELSON-STUD",
+        "quantity": 7,
+        "length_mm": 80,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "CL004",
+        "member_type": null,
+        "section": "100X10EA",
+        "quantity": 1,
+        "length_mm": 1864,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL010",
+        "member_type": "plate",
+        "section": "34X10PL",
+        "quantity": 9,
+        "length_mm": 135,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL048",
+        "member_type": "plate",
+        "section": "65X10FL",
+        "quantity": 1,
+        "length_mm": 74,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL057",
+        "member_type": "plate",
+        "section": "24X10PL",
+        "quantity": 1,
+        "length_mm": 135,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL058",
+        "member_type": "plate",
+        "section": "135X10PL",
+        "quantity": 1,
+        "length_mm": 140,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL059",
+        "member_type": "plate",
+        "section": "75X10FL",
+        "quantity": 1,
+        "length_mm": 140,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "017",
+          "CL002",
+          "CL004",
+          "PL010",
+          "PL048",
+          "PL057",
+          "PL058",
+          "PL059"
+        ],
+        "connection_type": "welded",
+        "bolts": [],
+        "plates": [],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 16,
+    "drawing_number": "019",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "019",
+        "member_type": "beam",
+        "section": "150UB18",
+        "quantity": 1,
+        "length_mm": 3769,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL037",
+        "member_type": "plate",
+        "section": "150x10FL",
+        "quantity": 1,
+        "length_mm": 300,
+        "grid_reference": null,
+        "detail_reference": "VIEW B-B",
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL049",
+        "member_type": "plate",
+        "section": "140x10PL",
+        "quantity": 1,
+        "length_mm": 228,
+        "grid_reference": null,
+        "detail_reference": "VIEW A-A",
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "019",
+          "PL049"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "019",
+          "PL037"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 17,
+    "drawing_number": "020x",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "020X",
+        "member_type": null,
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3570,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 90
+      },
+      {
+        "mark": "PL51",
+        "member_type": "plate",
+        "section": "161x6PL",
+        "quantity": 1,
+        "length_mm": 219,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 78
+      },
+      {
+        "mark": "PL066",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": 312,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 78
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "020X",
+          "PL051",
+          "PL066"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 65
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 18,
+    "drawing_number": "022",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "022",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4525,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 19,
+    "drawing_number": "023",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "023",
+        "member_type": null,
+        "section": "230x75PFC",
+        "quantity": 1,
+        "length_mm": 3760,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 20,
+    "drawing_number": "025",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "025",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4513,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 21,
+    "drawing_number": "026",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "026",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2920,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL031",
+        "member_type": null,
+        "section": "90x6FL",
+        "quantity": 1,
+        "length_mm": 90,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL033",
+        "member_type": null,
+        "section": "80x10PL",
+        "quantity": 1,
+        "length_mm": 160,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL034",
+        "member_type": null,
+        "section": "80x10PL",
+        "quantity": 1,
+        "length_mm": 160,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL035",
+        "member_type": null,
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 230,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "026",
+          "PL031",
+          "PL033",
+          "PL034",
+          "PL035"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "450",
+        "confidence": 88
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 22,
+    "drawing_number": "027",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "027",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4311,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 23,
+    "drawing_number": "029",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "029",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4224,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 24,
+    "drawing_number": "030",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "030",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4518,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 25,
+    "drawing_number": "031",
+    "drawing_title": "URBAN FABRICATION - 60 Sarsfield Street",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "031",
+        "member_type": null,
+        "section": "180X6FL",
+        "quantity": 1,
+        "length_mm": 3944,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL009",
+        "member_type": "plate",
+        "section": "180X6FL",
+        "quantity": 1,
+        "length_mm": 399,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "PL016",
+        "member_type": "plate",
+        "section": "180X6FL",
+        "quantity": 1,
+        "length_mm": 291,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "A",
+        "grid_reference": null,
+        "connects_members": [
+          "031",
+          "PL009",
+          "PL016"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 26,
+    "drawing_number": "032x",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "032X",
+        "member_type": null,
+        "section": "200x75PFC",
+        "quantity": 1,
+        "length_mm": 2772,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A007",
+        "confidence": 95
+      },
+      {
+        "mark": "PL038",
+        "member_type": null,
+        "section": "75x10FL",
+        "quantity": 1,
+        "length_mm": 200,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A007",
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "032X",
+          "PL038"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6,
+            "description": "6 mm CONT. F.W (SP E48XX) UNO"
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 27,
+    "drawing_number": "033X",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "033X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3648,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 97
+      },
+      {
+        "mark": "PL028",
+        "member_type": "plate",
+        "section": "100x10FL",
+        "quantity": 1,
+        "length_mm": 134,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 97
+      },
+      {
+        "mark": "PL072",
+        "member_type": "plate",
+        "section": "200x6FL",
+        "quantity": 1,
+        "length_mm": 312,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A002",
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "033X",
+          "PL072",
+          "PL028"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 28,
+    "drawing_number": "034",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "034",
+        "member_type": null,
+        "section": "230x75PFC",
+        "quantity": 1,
+        "length_mm": 5934,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 29,
+    "drawing_number": "035X",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "035X",
+        "member_type": null,
+        "section": "200x75PFC",
+        "quantity": 1,
+        "length_mm": 2777,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A007",
+        "confidence": 97
+      },
+      {
+        "mark": "PL038",
+        "member_type": null,
+        "section": "75x10FL",
+        "quantity": 1,
+        "length_mm": 200,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A007",
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "035X",
+          "PL038"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 30,
+    "drawing_number": "036X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "036X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3648,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "PL025",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "PL028",
+        "member_type": "plate",
+        "section": "100x10PL",
+        "quantity": 1,
+        "length_mm": 134,
+        "grid_reference": null,
+        "detail_reference": "VIEW A-A",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL070",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": 112,
+        "grid_reference": null,
+        "detail_reference": "SECTION B-B",
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "PL012",
+        "member_type": "plate",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "SECTION C-C",
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION C-C",
+        "grid_reference": null,
+        "connects_members": [
+          "036X",
+          "PL012"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      },
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "036X",
+          "PL028"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      },
+      {
+        "detail_reference": "SECTION B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "036X",
+          "PL070"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 31,
+    "drawing_number": "038",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "038",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4524,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 32,
+    "drawing_number": "039X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "039X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3570,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A005",
+        "confidence": 90
+      },
+      {
+        "mark": "PL069",
+        "member_type": "plate",
+        "section": "165x6PL",
+        "quantity": 1,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A005",
+        "confidence": 85
+      },
+      {
+        "mark": "PL071",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": 313,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A005",
+        "confidence": 85
+      },
+      {
+        "mark": "PL004",
+        "member_type": "plate",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "SECTION B-B",
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "039X",
+          "PL069",
+          "PL071"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 78
+      },
+      {
+        "detail_reference": "SECTION B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "039X",
+          "PL004"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 75
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 33,
+    "drawing_number": "040",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "040",
+        "member_type": null,
+        "section": "230x75PFC",
+        "quantity": 1,
+        "length_mm": 6035,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL056",
+        "member_type": null,
+        "section": "80x6PL",
+        "quantity": 1,
+        "length_mm": 155,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "040",
+          "PL056"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 34,
+    "drawing_number": "041",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "041",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2715,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL006",
+        "member_type": "plate",
+        "section": "105x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL031",
+        "member_type": "plate",
+        "section": "90x6FL",
+        "quantity": 1,
+        "length_mm": 90,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "041",
+          "PL006"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "041",
+          "PL031"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 35,
+    "drawing_number": "042",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "042",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 4518,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 36,
+    "drawing_number": "043",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2785,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL030",
+        "member_type": null,
+        "section": "175x10PL",
+        "quantity": 1,
+        "length_mm": 175,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL031",
+        "member_type": null,
+        "section": "90x6FL",
+        "quantity": 1,
+        "length_mm": 90,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "043",
+          "PL030"
+        ],
+        "connection_type": "welded",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "24",
+            "grade": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "043",
+          "PL031"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 82
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 37,
+    "drawing_number": "044",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2743,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL024",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 240,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL053",
+        "member_type": "plate",
+        "section": "160x10PL",
+        "quantity": 1,
+        "length_mm": 160,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "044",
+          "PL053"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 82
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "044",
+          "PL024"
+        ],
+        "connection_type": "bolted and welded",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "18",
+            "grade": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 38,
+    "drawing_number": "046",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "046",
+        "member_type": "beam/purlin",
+        "section": "250x90PFC",
+        "quantity": 1,
+        "length_mm": 6334,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL032",
+        "member_type": "plate",
+        "section": "81x10PL",
+        "quantity": 1,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL040",
+        "member_type": "plate",
+        "section": "80x10PL",
+        "quantity": 1,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL042",
+        "member_type": "plate",
+        "section": "200x10FL",
+        "quantity": 1,
+        "length_mm": 80,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL054",
+        "member_type": "plate",
+        "section": "170x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL055",
+        "member_type": "plate",
+        "section": "170x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      },
+      {
+        "mark": "PL056",
+        "member_type": "plate",
+        "section": "80x6PL",
+        "quantity": 1,
+        "length_mm": 155,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "1",
+        "confidence": 85
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "046",
+          "PL056",
+          "PL055"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 72
+      },
+      {
+        "detail_reference": "SECTION D-D",
+        "grid_reference": null,
+        "connects_members": [
+          "046",
+          "PL055"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": "300+",
+        "confidence": 72
+      },
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "046",
+          "PL040"
+        ],
+        "connection_type": "welded",
+        "material": "300+",
+        "confidence": 70
+      },
+      {
+        "detail_reference": "SECTION C-C",
+        "grid_reference": null,
+        "connects_members": [
+          "046",
+          "PL032",
+          "PL042"
+        ],
+        "connection_type": "welded",
+        "material": "300+",
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 39,
+    "drawing_number": "048",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "048",
+        "member_type": null,
+        "section": "180X6FL",
+        "quantity": 1,
+        "length_mm": 4518,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 40,
+    "drawing_number": "049",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "049",
+        "member_type": "beam",
+        "section": "250UB31",
+        "quantity": 1,
+        "length_mm": 5751,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 41,
+    "drawing_number": "050",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "050",
+        "member_type": null,
+        "section": "200X75PFC",
+        "quantity": 1,
+        "length_mm": 3735,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "PL045",
+        "member_type": "plate",
+        "section": "200x10PL",
+        "quantity": 1,
+        "length_mm": 175,
+        "grid_reference": null,
+        "detail_reference": "SECTION D-D",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL046",
+        "member_type": "plate",
+        "section": "69x8PL",
+        "quantity": 3,
+        "length_mm": 175,
+        "grid_reference": null,
+        "detail_reference": "SECTION C-C",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL060",
+        "member_type": "plate",
+        "section": "69x10PL",
+        "quantity": 1,
+        "length_mm": 175,
+        "grid_reference": null,
+        "detail_reference": "SECTION D-D",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "PL073",
+        "member_type": "plate",
+        "section": "75x6PL",
+        "quantity": 1,
+        "length_mm": 150,
+        "grid_reference": null,
+        "detail_reference": "SECTION B-B",
+        "assembly_reference": null,
+        "confidence": 85
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "SECTION D-D",
+        "grid_reference": null,
+        "connects_members": [
+          "050",
+          "PL045",
+          "PL060"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "050"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 42,
+    "drawing_number": "051",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2673,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL024",
+        "member_type": "plate",
+        "section": "90x10PL",
+        "quantity": 1,
+        "length_mm": 240,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL029",
+        "member_type": "plate",
+        "section": "105x10PL",
+        "quantity": 1,
+        "length_mm": 280,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "051",
+          "PL029"
+        ],
+        "connection_type": "welded",
+        "bolts": [],
+        "plates": [
+          {
+            "type": "end_plate",
+            "thickness_mm": 10,
+            "width_mm": 105,
+            "depth_mm": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "051",
+          "PL024"
+        ],
+        "connection_type": "welded",
+        "bolts": [],
+        "plates": [
+          {
+            "type": "end_plate",
+            "thickness_mm": 10,
+            "width_mm": 90,
+            "depth_mm": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 43,
+    "drawing_number": "052",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "052",
+        "member_type": null,
+        "section": "180X6FL",
+        "quantity": 1,
+        "length_mm": 4519,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 44,
+    "drawing_number": "054x",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "054x",
+        "member_type": null,
+        "section": "250x90PFC",
+        "quantity": 1,
+        "length_mm": 8178,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A006",
+        "confidence": 97
+      },
+      {
+        "mark": "PL032",
+        "member_type": null,
+        "section": "82x10PL",
+        "quantity": 2,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A006",
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "054x",
+          "PL032"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 45,
+    "drawing_number": "055X",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "055X",
+        "member_type": null,
+        "section": "230x75PFC",
+        "quantity": 1,
+        "length_mm": 8314,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A006",
+        "confidence": 97
+      },
+      {
+        "mark": "CL006",
+        "member_type": null,
+        "section": "75x5.0SHS",
+        "quantity": 2,
+        "length_mm": 150,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A006",
+        "confidence": 97
+      },
+      {
+        "mark": "PL052",
+        "member_type": null,
+        "section": "180x10FL",
+        "quantity": 1,
+        "length_mm": 180,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A006",
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "055X",
+          "CL006"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "055X",
+          "PL052"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 46,
+    "drawing_number": "059",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "059",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 3329,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 47,
+    "drawing_number": "060",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "060",
+        "member_type": null,
+        "section": "180x6FL",
+        "quantity": 1,
+        "length_mm": 3335,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 48,
+    "drawing_number": "062X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "062X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3640,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A001",
+        "confidence": 90
+      },
+      {
+        "mark": "PL051",
+        "member_type": "plate",
+        "section": "100x10PL",
+        "quantity": 1,
+        "length_mm": 134,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A001",
+        "confidence": 78
+      },
+      {
+        "mark": "PL051",
+        "member_type": "plate",
+        "section": "165x6PL",
+        "quantity": 1,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A001",
+        "confidence": 78
+      },
+      {
+        "mark": "PL066",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": 312,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A001",
+        "confidence": 78
+      },
+      {
+        "mark": "PL028",
+        "member_type": "plate",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "VIEW A-A",
+        "assembly_reference": null,
+        "confidence": 65
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 49,
+    "drawing_number": "063",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "063",
+        "member_type": null,
+        "section": "89x6.0SHS",
+        "quantity": 1,
+        "length_mm": 2286,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL001",
+        "member_type": "plate",
+        "section": "250x10FL",
+        "quantity": 1,
+        "length_mm": 210,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      },
+      {
+        "mark": "PL062",
+        "member_type": "plate",
+        "section": "90x10FL",
+        "quantity": 1,
+        "length_mm": 160,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 97
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "063",
+          "PL062"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 80
+      },
+      {
+        "detail_reference": "VIEW B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "063",
+          "PL001"
+        ],
+        "connection_type": "bolted and welded",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "22mm holes",
+            "grade": null
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 50,
+    "drawing_number": "065X",
+    "drawing_title": null,
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "065X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3640,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL028",
+        "member_type": "plate",
+        "section": "100x10FL",
+        "quantity": 1,
+        "length_mm": 134,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      },
+      {
+        "mark": "PL070",
+        "member_type": "plate",
+        "section": "200x6FL",
+        "quantity": 1,
+        "length_mm": 312,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 95
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": null,
+        "connects_members": [
+          "065X",
+          "PL028",
+          "PL070"
+        ],
+        "connection_type": "welded",
+        "bolts": [],
+        "plates": [],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 85
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 51,
+    "drawing_number": "066X",
+    "drawing_title": "URBAN FABRICATION",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "066X",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": 1,
+        "length_mm": 3640,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A004",
+        "confidence": 90
+      },
+      {
+        "mark": "PL068",
+        "member_type": "plate",
+        "section": "100x10PL",
+        "quantity": 1,
+        "length_mm": 114,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A004",
+        "confidence": 78
+      },
+      {
+        "mark": "PL069",
+        "member_type": "plate",
+        "section": "165x6PL",
+        "quantity": 1,
+        "length_mm": 218,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A004",
+        "confidence": 85
+      },
+      {
+        "mark": "PL071",
+        "member_type": "plate",
+        "section": "200x6PL",
+        "quantity": 1,
+        "length_mm": 313,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": "A004",
+        "confidence": 85
+      },
+      {
+        "mark": "PL028",
+        "member_type": "plate",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "VIEW A-A",
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "VIEW A-A",
+        "grid_reference": null,
+        "connects_members": [
+          "066X",
+          "PL028"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      },
+      {
+        "detail_reference": "SECTION B-B",
+        "grid_reference": null,
+        "connects_members": [
+          "066X",
+          "PL069",
+          "PL071"
+        ],
+        "connection_type": "welded",
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  }
+]

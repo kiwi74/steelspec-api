@@ -159,6 +159,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 from io import BytesIO
+from typing import Any
 
 from reportlab.lib.pagesizes import A3, landscape
 from reportlab.lib.units import mm
@@ -166,6 +167,7 @@ from reportlab.pdfgen import canvas
 
 from app.cad_engine.interface import GeneratedConnection
 from app.cad_engine.multi_member_connection import MEMBER_LABEL_LETTERS, member_label
+from app.drawing_generator import material_list
 from app.drawing_generator.errors import DrawingValidationError
 
 PAGE_SIZE = landscape(A3)  # 420 x 297 mm
@@ -186,6 +188,22 @@ CROSS_SECTION_ORIGIN_MM = (30, 54)
 VIEW_GAP_MM = 50
 TITLE_BLOCK_WIDTH_MM = 140
 TITLE_BLOCK_ORIGIN_MM = (PAGE_WIDTH_MM - CONTENT_MARGIN_MM - TITLE_BLOCK_WIDTH_MM, CONTENT_MARGIN_MM)
+
+# --- Shop material list ---
+# A readable summary of the members a sheet draws, drawn in the sheet's own top-right info area.
+# It appears ONLY when a caller supplies the matched catalogue row(s); with none, no list is drawn
+# and nothing is invented. Its position is checked against the elevation and the title block, and
+# against a conservative lower bound for the connection-detail column, before anything is drawn.
+MATERIAL_LIST_WIDTH_MM = 140
+MATERIAL_LIST_ORIGIN_MM = (PAGE_WIDTH_MM - CONTENT_MARGIN_MM - MATERIAL_LIST_WIDTH_MM, 232.0)
+MATERIAL_LIST_TITLE_H_MM = 6.5
+MATERIAL_LIST_HEADER_H_MM = 6.0
+MATERIAL_LIST_ROW_H_MM = 5.2
+#: Below this page height the right-hand column is treated as OCCUPIED by the connection-detail
+#: view(s) — a deliberately CONSERVATIVE bound; the list must fit ABOVE it or the sheet is refused.
+MATERIAL_LIST_BOTTOM_LIMIT_MM = 178.0
+#: Column widths, as fractions of the block's width: mark, section, grade, length, qty, kg/m, kg.
+_MATERIAL_LIST_COLUMNS = (0.14, 0.20, 0.11, 0.14, 0.08, 0.16, 0.17)
 
 # --- Connection detail views (Milestone 6E) ---
 # A lone connection is drawn at the same size/position the single
@@ -258,6 +276,11 @@ class DrawingMetadata:
     material: str = "NOT SPECIFIED"
     project_id: str | None = None
     source_drawing_id: str | None = None
+    #: Single-part sheets: the member's OWN preserved source references, as display text
+    #: ("<drawing id> page <n>"). None (the default) draws NO source row, so every existing
+    #: caller keeps its appearance; an EMPTY tuple is an explicit "none recorded" and draws
+    #: SOURCE NOT RECORDED. Values are never parsed from the artifact.
+    source_references: tuple[str, ...] | None = None
 
 
 def _connection_location_text(location) -> str:
@@ -946,7 +969,11 @@ def _draw_title_block(c, geometry, quantity: int, metadata: DrawingMetadata,
     connection_types = getattr(geometry, "connection_types", None) or []
     title_h, subtitle_h = 9.0, 6.5
     grid_row_h = 4.2 + 6.3
-    n_grid_rows = 3 + (1 if connection_types else 0)
+    n_grid_rows = (
+        3
+        + (1 if connection_types else 0)
+        + (1 if metadata.source_references is not None else 0)
+    )
     total_h = title_h + subtitle_h + grid_row_h * n_grid_rows
 
     top_y = oy_bottom + total_h
@@ -977,6 +1004,12 @@ def _draw_title_block(c, geometry, quantity: int, metadata: DrawingMetadata,
         ("QTY", str(quantity)),
     ])
     cursor = _draw_sheet_status_row(c, ox, cursor, width_mm, metadata)
+    if metadata.source_references is not None:
+        source_value = (
+            "; ".join(metadata.source_references)
+            if metadata.source_references else "NOT RECORDED"
+        )
+        cursor = _draw_tb_grid_row(c, ox, cursor, width_mm, [("SOURCE", source_value)])
     if connection_types:
         label = " + ".join(t.replace("_", " ") for t in connection_types)
         _draw_tb_grid_row(c, ox, cursor, width_mm, [("CONNECTION", label)])
@@ -1487,6 +1520,99 @@ def build_multi_member_connection_pdf(
     return buffer.getvalue()
 
 
+def _rects_overlap(a, b) -> bool:
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+
+
+def _material_list_rect(rows, *, elevation_rect, title_block_rect) -> tuple[float, float, float, float]:
+    """The block's page rectangle, or a refusal when it cannot be placed safely.
+
+    The block is anchored at MATERIAL_LIST_ORIGIN_MM in the sheet's top-right info area and grows
+    DOWNWARD. It is refused — never clipped, never drawn over a view — when it would fall into the
+    connection-detail column or overlap the elevation or the title block.
+    """
+    height = MATERIAL_LIST_TITLE_H_MM + MATERIAL_LIST_HEADER_H_MM + MATERIAL_LIST_ROW_H_MM * len(rows)
+    x, y_top = MATERIAL_LIST_ORIGIN_MM
+    rect = (x, y_top - height, x + MATERIAL_LIST_WIDTH_MM, y_top)
+    if rect[1] < MATERIAL_LIST_BOTTOM_LIMIT_MM:
+        raise DrawingValidationError(
+            f"the shop material list ({len(rows)} row(s), {height:g} mm tall) does not fit above "
+            "the connection-detail region on this sheet; it is refused rather than clipped.")
+    if _rects_overlap(rect, title_block_rect):
+        raise DrawingValidationError(
+            "the shop material list would overlap the title block; it is refused rather than "
+            "drawn over it.")
+    if _rects_overlap(rect, elevation_rect):
+        raise DrawingValidationError(
+            "the shop material list would overlap the elevation view; it is refused rather than "
+            "drawn over it.")
+    return rect
+
+
+def _draw_material_list(c, rows, rect) -> None:
+    """The SHOP MATERIAL LIST block: a title line, a header row and one row per member, in a table.
+
+    It states what the sheet already draws — mark, section, grade, length, quantity, the catalogue
+    unit weight and the total those imply — and NOTHING about approval, issue status or design
+    correctness.
+    """
+    x0, y0, x1, y1 = rect
+    width = x1 - x0
+    c.setFont(*FONT_TB_SUBTITLE)
+    c.drawString(_pt(x0 + 1.5), _pt(y1 - MATERIAL_LIST_TITLE_H_MM + 2.0), "SHOP MATERIAL LIST")
+
+    header_bottom = y1 - MATERIAL_LIST_TITLE_H_MM - MATERIAL_LIST_HEADER_H_MM
+    edges = [x0]
+    for fraction in _MATERIAL_LIST_COLUMNS:
+        edges.append(edges[-1] + width * fraction)
+
+    headers = ("MARK", "SECTION", "GRADE", "LENGTH mm", "QTY", "kg/m", "TOTAL kg")
+    c.setFont(*FONT_TB_LABEL)
+    for index, label in enumerate(headers):
+        c.drawString(_pt(edges[index] + 1.0), _pt(header_bottom + 1.8), label)
+
+    c.setLineWidth(LW_EXTENSION)
+    c.line(_pt(x0), _pt(header_bottom), _pt(x1), _pt(header_bottom))
+    y = header_bottom
+    for row in rows:
+        row_bottom = y - MATERIAL_LIST_ROW_H_MM
+        values = (row.mark, row.section, row.grade, f"{row.length_mm:g}", str(row.quantity),
+                  material_list.format_unit_weight(row.unit_weight_kg_per_m),
+                  material_list.format_total_weight(row.total_weight_kg))
+        c.setFont(*FONT_INFO_LABEL)
+        for index, value in enumerate(values):
+            c.drawString(_pt(edges[index] + 1.0), _pt(row_bottom + 1.8), value)
+        c.line(_pt(x0), _pt(row_bottom), _pt(x1), _pt(row_bottom))
+        y = row_bottom
+
+    c.setLineWidth(LW_TITLE_BLOCK)
+    c.rect(_pt(x0), _pt(y0), _pt(width), _pt(y1 - y0), stroke=1, fill=0)
+
+
+def _draw_pilot_marking(c, marking: str) -> None:
+    """A prominent review banner at the top of a member sheet.
+
+    It is deliberately a separate band from the title block: a reviewer or
+    fabricator who opens one member PDF on its own still sees that the sheet is
+    a pilot review artifact, not a construction issue.
+    """
+    c.saveState()
+    x0 = CONTENT_MARGIN_MM
+    x1 = PAGE_WIDTH_MM - CONTENT_MARGIN_MM
+    y0 = PAGE_HEIGHT_MM - 22.0
+    height = 8.0
+    c.setFillColorRGB(1.0, 0.93, 0.93)
+    c.setStrokeColorRGB(0.72, 0.04, 0.04)
+    c.setLineWidth(0.8)
+    c.rect(_pt(x0), _pt(y0), _pt(x1 - x0), _pt(height), stroke=1, fill=1)
+    c.setFillColorRGB(0.62, 0.02, 0.02)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawCentredString(_pt((x0 + x1) / 2), _pt(y0 + 2.6), marking)
+    c.restoreState()
+
+
 def build_pdf(
     geometry,
     quantity: int,
@@ -1495,6 +1621,9 @@ def build_pdf(
     material: str | None = None,
     revision: str = "A",
     date: _datetime.date | None = None,
+    section_properties: Any = None,
+    source_references: tuple[str, ...] | None = None,
+    pilot_marking: str | None = None,
 ) -> bytes:
     """
     Builds the full single-sheet PDF fabrication drawing (border,
@@ -1504,6 +1633,11 @@ def build_pdf(
     Returns the PDF as bytes — writing it to disk (or anywhere else)
     is the caller's job, matching how app/report/pdf_generator.py
     already returns bytes rather than writing files itself.
+
+    `pilot_marking` is OPTIONAL presentation text (e.g. a review-package
+    warning). When supplied it is drawn as a prominent banner at the top of
+    the sheet, so the warning survives when the PDF is viewed or distributed
+    individually. It is not an approval status and changes no engineering data.
     """
     resolved_date = (date or _datetime.date.today()).strftime("%d/%m/%Y")
     metadata = DrawingMetadata(
@@ -1512,16 +1646,24 @@ def build_pdf(
         date=resolved_date,
         status=status,
         material=material or "NOT SPECIFIED",
+        source_references=source_references,
     )
+
+    if pilot_marking is not None:
+        if not isinstance(pilot_marking, str) or not pilot_marking.strip():
+            raise DrawingValidationError(
+                f"pilot_marking must be a non-empty string or None (got {pilot_marking!r}).")
 
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=PAGE_SIZE)
     _draw_border(c)
+    if pilot_marking is not None:
+        _draw_pilot_marking(c, pilot_marking)
 
     outer_points, _inner_wires_points = _extract_end_face_topology(geometry.solid)
     depth_mm = max(y for _x, y in outer_points) - min(y for _x, y in outer_points)
 
-    _draw_elevation(c, geometry, ELEVATION_ORIGIN_MM, depth_mm)
+    length_page = _draw_elevation(c, geometry, ELEVATION_ORIGIN_MM, depth_mm)
 
     cs_width_mm, _cs_depth_mm = _draw_cross_section(c, geometry, CROSS_SECTION_ORIGIN_MM)
 
@@ -1545,6 +1687,23 @@ def build_pdf(
                 _draw_connection_detail(c, connection, (detail_x, slot_y), CONNECTION_DETAIL_STACKED_SCALE)
 
     _draw_title_block(c, geometry, quantity, metadata, TITLE_BLOCK_ORIGIN_MM)
+
+    # Shop material list — ONLY when the caller supplies the member's matched catalogue row, so
+    # the weight comes from the section catalogue and from nowhere else. Its placement is checked
+    # first; a list that cannot fit safely is refused rather than clipped.
+    if section_properties is not None:
+        row = material_list.material_list_row(
+            mark=geometry.mark, section=geometry.section_name, grade=metadata.material,
+            length_mm=geometry.length_mm, quantity=quantity, section_properties=section_properties)
+        elevation_rect = (ELEVATION_ORIGIN_MM[0], ELEVATION_ORIGIN_MM[1] - 14.0,
+                          ELEVATION_ORIGIN_MM[0] + length_page,
+                          ELEVATION_ORIGIN_MM[1] + depth_mm * ELEVATION_SCALE + 26.0)
+        title_block_rect = (TITLE_BLOCK_ORIGIN_MM[0], TITLE_BLOCK_ORIGIN_MM[1],
+                            TITLE_BLOCK_ORIGIN_MM[0] + TITLE_BLOCK_WIDTH_MM,
+                            TITLE_BLOCK_ORIGIN_MM[1] + 52.0)
+        rect = _material_list_rect((row,), elevation_rect=elevation_rect,
+                                   title_block_rect=title_block_rect)
+        _draw_material_list(c, (row,), rect)
 
     c.showPage()
     c.save()
