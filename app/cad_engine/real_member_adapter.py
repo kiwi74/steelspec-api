@@ -72,6 +72,7 @@ explicitly warns against; letting the existing, authoritative check
 run downstream is the smaller, correct design.
 """
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from app.cad_engine import sections
@@ -300,4 +301,10 @@ def real_member_to_validated_member(member_row: dict, matcher: Any) -> Validated
         source_refs=source_refs,
         validation_status="extracted",
         section_properties=section_properties,
+        # M66F — carried verbatim from the projected member row. They are absent on a row
+        # with no scoped decision; nothing is guessed or defaulted into a binding.
+        member_id=member_row.get("member_id"),
+        section_decision_binding=(
+            dict(member_row["section_decision_binding"])
+            if isinstance(member_row.get("section_decision_binding"), Mapping) else None),
     )

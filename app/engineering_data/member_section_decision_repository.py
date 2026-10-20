@@ -7,11 +7,14 @@ Two operations and nothing else:
 
 THE WRITE IS ONE INSERT. There is no RPC and no transaction spanning rows, because a decision
 IS one row: the table's own constraints are what make it safe. The foreign key to
-`steel_sections(name)` refuses a name the catalogue does not hold; the foreign key to
-`project_documents(id)` refuses a document that does not exist; the unique key refuses a second
-decision for the same member at the same revision; and the append-only trigger refuses any
-update or delete. This module states none of those rules a second time — it inserts, and lets
-the database have the last word.
+`steel_sections(name)` refuses a name the catalogue does not hold; the foreign keys to
+`steel_members(id)`, `drawings(id)` and `project_documents(id)` refuse a scope that does not
+exist; the member-scoped `(project_id, member_id, decision_sequence)` unique key refuses a
+duplicate sequence; the one-successor index refuses two corrections of one prior; the
+supersession trigger refuses a cross-member, non-governing or self/cyclic correction; and the
+append-only trigger refuses any update or delete. This module states none of those rules a
+second time — it inserts, and lets the database have the last word. The decision sequence is
+DECISION-LOCAL: a correction does not advance or rewrite the J22 review revision.
 
 NO OWNERSHIP COLUMN, NO SECOND AUTHORIZATION PATH. A decision belongs to a project; which
 reviewer may write to that project is decided by the request's own authorization (the same one
@@ -29,6 +32,7 @@ __all__ = [
     "MEMBER_DECISION_REFUSED_UNKNOWN_SECTION",
     "MEMBER_DECISION_REFUSED_UNKNOWN_DOCUMENT",
     "MEMBER_DECISION_REFUSED_DUPLICATE",
+    "MEMBER_DECISION_REFUSED_SUPERSESSION_DUPLICATE",
     "MEMBER_DECISION_REFUSED_APPEND_ONLY",
     "MEMBER_DECISION_REFUSED_STORE_UNAVAILABLE",
     "MemberDecisionRefused",
@@ -41,6 +45,8 @@ DECISION_TABLE = "member_section_decisions"
 MEMBER_DECISION_REFUSED_UNKNOWN_SECTION = "MEMBER_DECISION_REFUSED_UNKNOWN_SECTION"
 MEMBER_DECISION_REFUSED_UNKNOWN_DOCUMENT = "MEMBER_DECISION_REFUSED_UNKNOWN_DOCUMENT"
 MEMBER_DECISION_REFUSED_DUPLICATE = "MEMBER_DECISION_REFUSED_DUPLICATE"
+MEMBER_DECISION_REFUSED_SUPERSESSION_DUPLICATE = \
+    "MEMBER_DECISION_REFUSED_SUPERSESSION_DUPLICATE"
 MEMBER_DECISION_REFUSED_APPEND_ONLY = "MEMBER_DECISION_REFUSED_APPEND_ONLY"
 #: The decision STORE is not there at all — the migration has not been applied to this
 #: deployment. Deliberately distinct from an empty history and from every other refusal: nothing
@@ -53,6 +59,16 @@ _RAISED = "P0001"
 #: The client's own code for "this table is not in the schema cache" — the store's refusal
 #: when the migration has not been applied to this deployment.
 _UNKNOWN_TABLE_CODE = "PGRST205"
+#: A write naming a column the deployment does not have. M66F is authored but unapplied:
+#: before it is applied, the new columns are absent and the route must answer with the SAME
+#: named 503 as an absent store, never a raw 500.
+_UNDEFINED_COLUMN_CODE = "42703"
+_UNKNOWN_COLUMN_CODE = "PGRST204"
+_M66F_COLUMNS = (
+    "member_id", "source_drawing_id", "source_document_id", "source_drawing_revision",
+    "decision_sequence", "supersedes_decision_id", "catalogue_binding",
+    "decision_contract_version",
+)
 
 
 def _store_is_absent(error: BaseException) -> bool:
@@ -153,13 +169,25 @@ def _refusal_from(exc) -> MemberDecisionRefused | None:
     message = fields.get("message", "")
     details = fields.get("details", "")
     lowered = f"{message} {details}".lower()
+    if code in (_UNDEFINED_COLUMN_CODE, _UNKNOWN_COLUMN_CODE) \
+            and any(column in lowered for column in _M66F_COLUMNS):
+        return MemberDecisionRefused(
+            MEMBER_DECISION_REFUSED_STORE_UNAVAILABLE,
+            "the member section-identity decision store is present but its M66F columns are "
+            "not (the M66F migration has not been applied), so nothing was recorded.",
+        )
     if code == _RAISED and message.startswith("MEMBER_DECISION_REFUSED_"):
         return MemberDecisionRefused(message.split(":", 1)[0], message)
     if code == _UNIQUE_VIOLATION:
+        if "supersedes_decision_id" in lowered:
+            return MemberDecisionRefused(
+                "MEMBER_DECISION_REFUSED_SUPERSESSION_DUPLICATE",
+                f"the prior decision has already been superseded ({message})",
+            )
         return MemberDecisionRefused(
             MEMBER_DECISION_REFUSED_DUPLICATE,
-            "a decision for this member at this revision is already recorded; a changed "
-            f"decision is a new revision, never an overwrite ({message})",
+            "a decision for this member at this sequence is already recorded; a correction "
+            f"is a new sequence, never an overwrite ({message})",
         )
     if code == _FOREIGN_KEY_VIOLATION:
         if "steel_sections" in lowered:
@@ -216,9 +244,24 @@ def record_member_section_decision(
     resolved_section_name: str | None = None,
     evidence_document_id: str | None = None,
     evidence_page: int | None = None,
+    member_id: str | None = None,
+    source_drawing_id: str | None = None,
+    source_document_id: str | None = None,
+    source_drawing_revision: str | None = None,
+    decision_sequence: int = 1,
+    supersedes_decision_id: str | None = None,
+    catalogue_binding: Mapping[str, Any] | None = None,
+    decision_contract_version: int = 2,
     client=None,
 ) -> Mapping[str, Any]:
-    """Record ONE decision. The database refuses anything the record may not hold."""
+    """Record ONE decision. The database refuses anything the record may not hold.
+
+    M66F adds the member-scoped contract as ADDITIVE columns. A caller that omits them
+    writes the legacy version-1 shape only if it explicitly passes
+    `decision_contract_version=1`; the default is the scoped version 2, and the M66F
+    database CHECK refuses a version-2 resolved row without its member, drawing and
+    catalogue binding. The repository never derives those values from a mark.
+    """
     row = {
         "project_id": _text(project_id, "project_id"),
         "member_mark": _text(member_mark, "member_mark"),
@@ -230,6 +273,15 @@ def record_member_section_decision(
         "resolved_section_name": resolved_section_name,
         "evidence_document_id": evidence_document_id,
         "evidence_page": evidence_page,
+        "member_id": member_id,
+        "source_drawing_id": source_drawing_id,
+        "source_document_id": source_document_id,
+        "source_drawing_revision": source_drawing_revision,
+        "decision_sequence": decision_sequence,
+        "supersedes_decision_id": supersedes_decision_id,
+        "catalogue_binding": dict(catalogue_binding)
+        if isinstance(catalogue_binding, Mapping) else None,
+        "decision_contract_version": decision_contract_version,
     }
     try:
         response = _client(client).table(DECISION_TABLE).insert(row).execute()

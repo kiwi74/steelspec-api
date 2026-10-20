@@ -1,0 +1,19 @@
+{
+  "source": "M66C FABS page 1 material-list row 001, extracted from the existing coverage plan; machine-specific paths removed.",
+  "inventory": [
+    {
+      "document": "FABS.pdf",
+      "page": 1,
+      "rows": [
+        {
+          "mark": "001",
+          "description": "250UC73",
+          "grade": "300+",
+          "length_mm": 5402,
+          "quantity": 1,
+          "weight_or_surface": 393.8
+        }
+      ]
+    }
+  ]
+}

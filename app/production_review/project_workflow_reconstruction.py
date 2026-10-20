@@ -101,6 +101,18 @@ from app.cad_engine.incremental_continuation import (
     begin_incremental_analysis,
     intake_for_accumulated,
 )
+from app.cad_engine.member_section_identities import (
+    SECTION_IDENTITY_REFUSED_CATALOGUE_CHANGED,
+    SECTION_IDENTITY_REFUSED_CATALOGUE_UNAVAILABLE,
+    SECTION_IDENTITY_REFUSED_DRAWING_MISMATCH,
+    SECTION_IDENTITY_REFUSED_TOKEN_MISMATCH,
+    MemberSectionDecision,
+    SectionIdentityRefused,
+    catalogue_binding_matches,
+    decisions_from_rows,
+    governing_decisions,
+    project_section_identities,
+)
 from app.cad_engine.project_workflow import ProjectWorkflowState, start_project_workflow
 from app.engineering_data.page_extraction_capture import (
     accumulated_page_mappings,
@@ -114,6 +126,7 @@ __all__ = [
     "RECONSTRUCTION_NO_CAPTURE",
     "RECONSTRUCTION_PAGE_COUNT_UNKNOWN",
     "RECONSTRUCTION_PROJECT_UNKNOWN",
+    "RECONSTRUCTION_SECTION_IDENTITY_REFUSED",
     "ReconstructionRefused",
     "ReconstructedProjectWorkflow",
     "reconstruct_project_workflow",
@@ -124,6 +137,7 @@ RECONSTRUCTION_NO_CAPTURE = "RECONSTRUCTION_NO_CAPTURE"
 RECONSTRUCTION_AMBIGUOUS_DOCUMENT = "RECONSTRUCTION_AMBIGUOUS_DOCUMENT"
 RECONSTRUCTION_MIXED_IDENTITY = "RECONSTRUCTION_MIXED_IDENTITY"
 RECONSTRUCTION_PAGE_COUNT_UNKNOWN = "RECONSTRUCTION_PAGE_COUNT_UNKNOWN"
+RECONSTRUCTION_SECTION_IDENTITY_REFUSED = "RECONSTRUCTION_SECTION_IDENTITY_REFUSED"
 
 RECONSTRUCTION_REFUSALS = (
     RECONSTRUCTION_PROJECT_UNKNOWN,
@@ -131,6 +145,7 @@ RECONSTRUCTION_REFUSALS = (
     RECONSTRUCTION_AMBIGUOUS_DOCUMENT,
     RECONSTRUCTION_MIXED_IDENTITY,
     RECONSTRUCTION_PAGE_COUNT_UNKNOWN,
+    RECONSTRUCTION_SECTION_IDENTITY_REFUSED,
 )
 
 
@@ -259,17 +274,178 @@ def _verified_rows(
 def _member_rows(store, project_id: str) -> dict[str, Mapping]:
     """The project's validated members, keyed by mark — 7AC's member choices.
 
-    The marks and their first-seen order come from the persisted member rows,
-    exactly as `pipeline.py` consolidates them within a run (`{row["mark"]: row}`
-    over the inserted members). A member without a mark carries no identity and is
-    skipped rather than given one.
+    M66F prefers the decision-context reader, which carries each row's own `id`, raw token
+    and source drawing in a STABLE order. The old J21 reader is the fallback for a store
+    double that predates the new read. A member without a mark carries no identity and is
+    skipped rather than given one; a duplicate mark consolidates on the first row in the
+    reader's order.
     """
+    read = getattr(store, "member_decision_context_rows_for_project", None)
+    rows = read(project_id) if callable(read) else store.member_rows_for_project(project_id)
     keyed: dict[str, Mapping] = {}
-    for row in _rows(store.member_rows_for_project(project_id)):
+    for row in _rows(rows):
         mark = row.get("mark")
         if mark and mark not in keyed:
             keyed[mark] = row
     return keyed
+
+
+def _decision_was_recorded_by(
+    decision: MemberSectionDecision, max_recorded_at: str | None,
+) -> bool:
+    """Whether a decision existed at the historical evidence's own recording time.
+
+    A same-review-revision correction is ordered by `decision_sequence`, so the revision
+    alone cannot answer this. When the historical record states its timestamp, a decision
+    recorded later is excluded; when either timestamp is absent, the historical filter is
+    the revision only (the existing M66 behaviour).
+    """
+    if max_recorded_at is None or decision.recorded_at is None:
+        return True
+    try:
+        from datetime import datetime, timezone
+
+        def _parse(value: str):
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+        return _parse(decision.recorded_at) <= _parse(max_recorded_at)
+    except (TypeError, ValueError):
+        # An unparseable timestamp is not evidence that the decision was in force. The
+        # lexicographic fallback is deliberately conservative for ISO-8601 UTC values; a
+        # value that does not look comparable will not satisfy `<=`.
+        return str(decision.recorded_at) <= str(max_recorded_at)
+
+
+def _binding_verifier(section_matcher):
+    """A decision verifier that refuses changed catalogue data, or None for legacy rows.
+
+    A scoped decision with no binding is refused: it cannot be shown to apply to the
+    catalogue now. A legacy decision (no binding) is left to the existing identity path.
+    """
+    def verify(decision: MemberSectionDecision) -> None:
+        if decision.catalogue_binding is None:
+            if decision.scoped:
+                raise SectionIdentityRefused(
+                    SECTION_IDENTITY_REFUSED_CATALOGUE_UNAVAILABLE,
+                    f"scoped decision {decision.decision_id!r} records no catalogue binding; "
+                    "it cannot be applied against current catalogue data.")
+            return
+        if section_matcher is None or not callable(getattr(section_matcher, "resolve", None)):
+            raise SectionIdentityRefused(
+                SECTION_IDENTITY_REFUSED_CATALOGUE_UNAVAILABLE,
+                f"decision {decision.decision_id!r} is bound to catalogue data, but no "
+                "section matcher is available to re-read it.")
+        from app.engineering_data.section_matcher import RESOLUTION_EXACT
+
+        name = decision.resolved_section_name
+        outcome = section_matcher.resolve(name)
+        row = getattr(outcome, "catalogue_row", None)
+        if getattr(outcome, "resolution", None) != RESOLUTION_EXACT \
+                or not isinstance(row, Mapping) or row.get("name") != name:
+            raise SectionIdentityRefused(
+                SECTION_IDENTITY_REFUSED_CATALOGUE_CHANGED,
+                f"catalogue section {name!r} no longer resolves exactly; decision "
+                f"{decision.decision_id!r} cannot be applied.")
+        if not catalogue_binding_matches(
+            decision.catalogue_binding, row,
+            catalogue_version=getattr(section_matcher, "catalogue_version", None),
+        ):
+            raise SectionIdentityRefused(
+                SECTION_IDENTITY_REFUSED_CATALOGUE_CHANGED,
+                f"catalogue section {name!r} has changed since decision "
+                f"{decision.decision_id!r} was recorded; the recorded binding "
+                f"{decision.binding_digest!r} no longer matches.")
+    return verify
+
+
+def _validate_decision_row(
+    store, decision: MemberSectionDecision, row: Mapping,
+) -> None:
+    """Refuse a decision applied to a row it does not actually name."""
+    if decision.scoped and row.get("id") != decision.member_id:
+        raise SectionIdentityRefused(
+            SECTION_IDENTITY_REFUSED_DRAWING_MISMATCH,
+            f"decision {decision.decision_id!r} names member {decision.member_id!r}, not "
+            f"{row.get('id')!r}.")
+    raw = row.get("section_name_raw")
+    if isinstance(raw, str) and raw.strip() and decision.scoped \
+            and raw.strip() != decision.drawing_token.strip():
+        raise SectionIdentityRefused(
+            SECTION_IDENTITY_REFUSED_TOKEN_MISMATCH,
+            f"decision {decision.decision_id!r} names token {decision.drawing_token!r}, but "
+            f"member {row.get('id')!r} records {raw!r}.")
+    source_drawing = row.get("source_drawing_id")
+    if decision.scoped and isinstance(source_drawing, str) and source_drawing.strip() \
+            and decision.source_drawing_id != source_drawing:
+        raise SectionIdentityRefused(
+            SECTION_IDENTITY_REFUSED_DRAWING_MISMATCH,
+            f"decision {decision.decision_id!r} names drawing "
+            f"{decision.source_drawing_id!r}, but member {row.get('id')!r} records "
+            f"{source_drawing!r}.")
+    # AVAILABLE DRAWING REVISION — when the store can re-read the drawing and the decision
+    # recorded a revision label, a changed/missing label refuses. A store double predating
+    # this read is left to the record-time validation (the same compatibility rule as the
+    # decision read itself).
+    read_drawing = getattr(store, "drawing_by_id", None)
+    if decision.scoped and decision.source_drawing_revision is not None \
+            and callable(read_drawing):
+        drawing = read_drawing(decision.source_drawing_id)
+        revision = (
+            str(drawing.get("revision")).strip()
+            if isinstance(drawing, Mapping) and drawing.get("revision") is not None
+            else None
+        )
+        if revision != decision.source_drawing_revision:
+            raise SectionIdentityRefused(
+                SECTION_IDENTITY_REFUSED_DRAWING_MISMATCH,
+                f"decision {decision.decision_id!r} records drawing revision "
+                f"{decision.source_drawing_revision!r}, but drawing "
+                f"{decision.source_drawing_id!r} now states {revision!r}.")
+
+
+def _apply_section_identities(
+    store, project_id: str, member_rows: dict[str, Mapping], *,
+    max_review_revision: int | None = None,
+    max_recorded_at: str | None = None,
+    section_matcher=None,
+):
+    """The member rows with any RECORDED human section-identity decision applied IN MEMORY.
+
+    M66F applies a SCOPED decision only to the member row whose own `id` it names. A legacy
+    decision still applies by mark, exactly as J63E1 did. Only the governing decision per
+    subject is considered: highest `decision_sequence`, then review revision. An
+    `UNRESOLVED` or `REJECTED` governing decision resolves nothing.
+
+    `max_review_revision` and `max_recorded_at` bound a HISTORICAL reconstruction: a decision
+    recorded after the evidence's workshop revision/time is never applied to it.
+    `section_matcher` re-reads and verifies a scoped decision's catalogue binding; a changed
+    row refuses the projection rather than silently applying the decision to new geometry.
+    """
+    read = getattr(store, "member_section_decisions_for_project", None)
+    if not callable(read):
+        return member_rows
+    decisions = [
+        decision for decision in decisions_from_rows(read(project_id))
+        if (max_review_revision is None
+            or decision.review_revision <= max_review_revision)
+        and _decision_was_recorded_by(decision, max_recorded_at)
+    ]
+    if not decisions:
+        return member_rows
+    by_member, by_mark = governing_decisions(decisions)
+    for mark, row in member_rows.items():
+        decision = None
+        if isinstance(row.get("id"), str):
+            decision = by_member.get(row["id"])
+        if decision is None:
+            decision = by_mark.get(mark)
+        if decision is not None:
+            _validate_decision_row(store, decision, row)
+    verifier = _binding_verifier(section_matcher)
+    projected, _applied = project_section_identities(
+        member_rows, decisions, catalogue_binding_verifier=verifier)
+    return projected
 
 
 def reconstruct_project_workflow(
@@ -472,6 +648,20 @@ def reconstruct_project_workflow(
     )
 
     member_rows = _member_rows(project_store, project_id)
+    # M66F — a recorded human section-identity decision is projected IN MEMORY here: the
+    # member row the pipeline persisted keeps its own token (`section_name_raw`), and only
+    # the field the adapter consumes (`section_name`) is replaced, and only for the members a
+    # RESOLVED decision names. Nothing is written back. A store that cannot supply the read
+    # states no decision, which is the pre-J63E1 behaviour exactly.
+    try:
+        member_rows = _apply_section_identities(
+            project_store, project_id, member_rows, section_matcher=section_matcher)
+    except SectionIdentityRefused as refused:
+        raise ReconstructionRefused(
+            RECONSTRUCTION_SECTION_IDENTITY_REFUSED,
+            f"a recorded section-identity decision cannot be applied to the current member "
+            f"rows ({refused.code}: {refused.detail})",
+        ) from refused
     intake = intake_for_accumulated(
         accumulated,
         project_id=project_id,

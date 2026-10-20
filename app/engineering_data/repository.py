@@ -612,6 +612,48 @@ def member_rows_for_project(project_id: str) -> list[dict]:
     ) or []
 
 
+def member_decision_context_rows_for_project(project_id: str) -> list[dict]:
+    """The persisted members a section-identity decision can address, in a STABLE order.
+
+    M66F. `member_rows_for_project` is the J21 evidence-identity read and is deliberately
+    left unchanged. This reader carries the scope facts a decision needs — the member's own
+    id, raw source token, source drawing/page and review state — and orders by `created_at`
+    then `id`, so the row a mark consolidates on is deterministic. A decision must name one
+    of these rows; a duplicate mark therefore cannot be resolved by a decision for its
+    sibling.
+    """
+    return (
+        supabase.table("steel_members")
+        .select(
+            "id,project_id,mark,section_name,section_name_raw,section_family,length_mm,"
+            "quantity,grade,review_status,total_weight_kg,source_drawing_id,source_page,"
+            "created_at"
+        )
+        .eq("project_id", project_id)
+        .order("created_at")
+        .order("id")
+        .execute()
+        .data
+    ) or []
+
+
+def member_section_decisions_for_project(
+    project_id: str, *, review_revision: int | None = None
+) -> list[dict]:
+    """Every recorded human section-identity decision of this project (J63E1).
+
+    Delegated to the decision store, imported on use so importing this module does not pull a
+    second client into a process that never reads one. The reconstruction reads decisions
+    through this seam, exactly as it reads member rows; a double that does not expose this
+    read states no decision, which is the pre-J63E1 behaviour.
+    """
+    from app.engineering_data.member_section_decision_repository import (
+        member_section_decisions_for_project as _read,
+    )
+
+    return list(_read(project_id, review_revision=review_revision))
+
+
 def connection_rows_for_project(project_id: str) -> list[dict]:
     """Every persisted connection of this project, with the review state it states."""
     return (

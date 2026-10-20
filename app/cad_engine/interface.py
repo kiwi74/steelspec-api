@@ -122,6 +122,11 @@ class ValidatedSteelMember:
     # reference geometry, not just the matched name in `section`. None
     # when the member's section didn't match anything in steel_sections.
     section_properties: dict[str, Any] | None = None
+    #: M66F — the persisted member this row came from and the catalogue binding of the
+    #: governing section decision, when one applied. Additive and defaulted so every
+    #: existing caller is unchanged; they are provenance, not geometry or approval.
+    member_id: str | None = None
+    section_decision_binding: dict[str, Any] | None = None
 
 
 @dataclass

@@ -112,7 +112,8 @@ __all__ = [
     "OUTPUT_STATUS_GENERATED", "OUTPUT_STATUS_GENERATION_FAILED", "OUTPUT_STATUSES",
     "DRAWING_FORMAT_PDF", "DRAWING_FORMAT_DXF", "KNOWN_DRAWING_FORMATS",
     "PROJECT_DISPATCH_SCOPE_STATEMENT",
-    "DrawingDispatchResult", "ProjectConnectionDrawingOutcome", "ProjectDrawingDispatchResult",
+    "DrawingDispatchResult", "SinglePartArtifactExpectation",
+    "ProjectConnectionDrawingOutcome", "ProjectDrawingDispatchResult",
     "dispatch_fabrication_drawing", "dispatch_project_fabrication_drawings",
 ]
 
@@ -142,6 +143,60 @@ PROJECT_DISPATCH_SCOPE_STATEMENT = (
 
 
 @dataclass(frozen=True)
+class SinglePartArtifactExpectation:
+    """The identity a caller expects ONE additional single-part artifact to carry.
+
+    Carried on the dispatch result so 7AG verifies the part against the member data the
+    dispatch ACTUALLY used, never against identity inferred from the generated PDF.
+    `piece_mark` is required; section/length/quantity are the preserved member values.
+
+    `plate_detail_required` is set only when this part was drawn through the component-plate
+    detail path. The remaining fields are then the REVIEWED evidence measured from the
+    generated connection plate itself — the plate's own bounds, its actual hole groups and
+    its own edge/spacing chain values — plus the member's preserved source references. They
+    are verification expectations, never new engineering values.
+    """
+    path: Path | str
+    piece_mark: str
+    section: str | None = None
+    length_mm: float | int | None = None
+    quantity: int | None = None
+    plate_detail_required: bool = False
+    plate_dimensions_mm: tuple[float, float, float] | None = None
+    hole_groups: tuple[tuple[int, float], ...] = ()
+    #: A measured single-hole centre, for the one-hole pattern. The component sheet
+    #: reports this measured location instead of a two-edge/spacing chain; 7AG expects
+    #: the exact same line. None for every 2- or 4-hole pattern.
+    single_hole_centre_mm: tuple[float, float] | None = None
+    #: True only when the reviewed connection explicitly stated NO_HOLES. The
+    #: component sheet then carries "HOLES: NONE (REVIEWED NO_HOLES)"; it never
+    #: reports a zero-quantity normal pattern.
+    no_holes: bool = False
+    #: True when the part is an EA member-face detail produced from a reviewed
+    #: MemberHoleGroup. The sheet carries FACE:/HOLES:/PATTERN:/CENTRES: evidence,
+    #: and 7AG verifies those instead of the plate-detail wording.
+    member_hole_detail_required: bool = False
+    member_face: str | None = None
+    member_datum_end: str | None = None
+    member_hole_centres_mm: tuple[tuple[float, float], ...] = ()
+    member_hole_provenance: str | None = None
+    member_hole_consistency_status: str | None = None
+    chain_values_mm: tuple[float, ...] = ()
+    source_references: tuple[str, ...] = ()
+    #: M66F — the persisted member id and the catalogue binding the part was produced
+    #: under. They are copied from the validated member row, never inferred from the PDF.
+    #: A later verification compares the binding with the CURRENT governing decision/catalogue
+    #: and refuses to call the part current when they differ.
+    member_id: str | None = None
+    section_decision_binding: dict | None = None
+    #: The exact verified source hash, when the provenance chain supplied one.
+    source_document_sha256: str | None = None
+    #: The part's OWN source-stated material-list values, never the catalogue comparison.
+    source_mass_kg: float | None = None
+    source_area_m2: float | None = None
+
+
+@dataclass(frozen=True)
 class DrawingDispatchResult:
     """
     The immutable manifest of one dispatch: the 7AE decision that was
@@ -168,6 +223,10 @@ class DrawingDispatchResult:
     generation_error: str | None
     catalogue_version: str | None = None
     reference_identity: ReferenceDataIdentity | None = None
+    #: M66F — the explicit identity expectations for additional single-part artifacts this
+    #: dispatch produced. Empty for the existing connection-only dispatch. Verification
+    #: checks each additional artifact against these; identity is never inferred from the PDF.
+    single_part_expectations: tuple[SinglePartArtifactExpectation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -248,6 +307,8 @@ def dispatch_fabrication_drawing(
     drawing_entry: Callable[..., Path] = generate_fabrication_drawing_from_reviewed_assembly,
     multi_member_drawing_entry: Callable[..., Path] = generate_fabrication_drawing_from_reviewed_multi_member_assembly,
     pdf_kwargs: Mapping[str, object] | None = None,
+    single_part_member_mark: str | None = None,
+    single_part_member_marks: Sequence[str] | None = None,
 ) -> DrawingDispatchResult:
     """
     Executes one accepted 7AE fabrication-output permission.
@@ -378,6 +439,73 @@ def dispatch_fabrication_drawing(
         except Exception as error:  # noqa: BLE001 — every failure is recorded, never swallowed
             errors.append(f"{type(error).__name__}: {error}")
 
+    # OPTIONAL SINGLE-PART SHEETS (M66F). Explicitly requested by member mark(s); never
+    # inferred. The connection PDF stays the primary artifact. Each part is generated from
+    # the already-validated placed member and its identity/binding is carried on the
+    # dispatch result, never derived from the PDF.
+    single_part_expectations: list[SinglePartArtifactExpectation] = []
+    requested_marks: list[str] = []
+    if single_part_member_mark is not None:
+        requested_marks.append(single_part_member_mark)
+    if single_part_member_marks is not None:
+        if isinstance(single_part_member_marks, (str, bytes)) or \
+                not isinstance(single_part_member_marks, Sequence):
+            raise TypeError(
+                "single_part_member_marks must be a sequence of member marks, never a bare "
+                "string.")
+        requested_marks.extend(single_part_member_marks)
+    seen_marks: set[str] = set()
+    for mark in requested_marks:
+        if not isinstance(mark, str) or not mark.strip():
+            raise ValueError(
+                f"single-part member marks must be non-empty strings (got {mark!r}).")
+        seen_marks.add(mark)
+
+    if not errors and seen_marks:
+        members = getattr(assembly, "members", None)
+        if members is None:
+            members = (getattr(assembly, "member_a", None),
+                       getattr(assembly, "member_b", None))
+        members = tuple(member for member in members if member is not None)
+        by_mark = {getattr(member, "mark", None): member for member in members}
+        for mark in sorted(seen_marks):
+            member = by_mark.get(mark)
+            if member is None:
+                errors.append(
+                    f"no reviewed member {mark!r} exists in the assembly; its single-part "
+                    "sheet was not generated.")
+                continue
+            part_path = output_dir / f"{gate_result.connection_id}-{mark}-part.pdf"
+            try:
+                validated = member.validated_member
+                from app.drawing_generator.interface import (
+                    generate_placed_member_fabrication_drawing_pdf,
+                )
+                generate_placed_member_fabrication_drawing_pdf(
+                    member, part_path,
+                    material=pdf_kwargs.get("material"),
+                    revision=pdf_kwargs.get("revision", "A"),
+                    date=pdf_kwargs.get("date"),
+                )
+                if not part_path.exists():
+                    raise FileNotFoundError(
+                        f"the single-part entry returned without writing {part_path.name}")
+            except Exception as error:  # noqa: BLE001 — recorded per member
+                errors.append(f"{mark}: {type(error).__name__}: {error}")
+                continue
+            generated.append(part_path)
+            binding = getattr(validated, "section_decision_binding", None)
+            single_part_expectations.append(SinglePartArtifactExpectation(
+                path=part_path,
+                piece_mark=validated.mark,
+                section=validated.section,
+                length_mm=validated.length_mm,
+                quantity=getattr(member, "quantity", None),
+                member_id=getattr(validated, "member_id", None),
+                section_decision_binding=(
+                    dict(binding) if isinstance(binding, Mapping) else None),
+            ))
+
     if errors:
         return _failed_result(
             gate_result, formats, tuple(generated), "; ".join(errors),
@@ -393,6 +521,7 @@ def dispatch_fabrication_drawing(
         generation_error=None,
         catalogue_version=pipeline_result.catalogue_version,
         reference_identity=pipeline_result.reference_identity,
+        single_part_expectations=tuple(single_part_expectations),
     )
 
 

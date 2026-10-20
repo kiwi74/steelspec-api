@@ -80,9 +80,10 @@ generated PDF, not assumed):
   kwargs of the dispatch, not assembly-derived identity, so they are
   not part of correspondence verification.
 """
+import dataclasses
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,7 +97,9 @@ from app.cad_engine.drawing_dispatch import (
     OUTPUT_STATUS_GENERATION_FAILED,
     DrawingDispatchResult,
     ProjectDrawingDispatchResult,
+    SinglePartArtifactExpectation,
 )
+from app.cad_engine.member_section_identities import catalogue_binding_digest
 from app.cad_engine.multi_member_connection import (
     ReviewedMultiMemberConnectionAssembly,
     member_label,
@@ -111,9 +114,12 @@ __all__ = [
     "CHECK_FILE_EXISTS", "CHECK_FILE_REGULAR", "CHECK_FILE_NONEMPTY", "CHECK_ARTIFACT_HASH",
     "CHECK_FORMAT_READABLE", "CHECK_FORMAT_STRUCTURE_VALID", "CHECK_PAGE_COUNT_VALID",
     "CHECK_DRAWING_CONTENT_PRESENT", "CHECK_IDENTITY_VERIFIABLE",
+    "CHECK_SECTION_DECISION_BINDING",
     "CHECK_GEOMETRY_FIELDS_VERIFIABLE", "VERIFICATION_CHECK_CODES",
+    "ARTIFACT_KIND_CONNECTION", "ARTIFACT_KIND_SINGLE_PART", "ARTIFACT_KIND_UNKNOWN",
+    "ARTIFACT_KINDS",
     "ARTIFACT_VERIFICATION_SCOPE_STATEMENT", "PROJECT_VERIFICATION_SCOPE_STATEMENT",
-    "ArtifactCheck", "ArtifactVerificationResult",
+    "ArtifactCheck", "VerifiedArtifact", "ArtifactVerificationResult",
     "ProjectConnectionArtifactVerificationOutcome", "ProjectArtifactVerificationResult",
     "verify_drawing_artifact", "verify_project_drawing_outputs",
 ]
@@ -153,7 +159,18 @@ CHECK_FORMAT_STRUCTURE_VALID = "FORMAT_STRUCTURE_VALID"
 CHECK_PAGE_COUNT_VALID = "PAGE_COUNT_VALID"
 CHECK_DRAWING_CONTENT_PRESENT = "DRAWING_CONTENT_PRESENT"
 CHECK_IDENTITY_VERIFIABLE = "IDENTITY_VERIFIABLE"
+CHECK_SECTION_DECISION_BINDING = "SECTION_DECISION_BINDING"
 CHECK_GEOMETRY_FIELDS_VERIFIABLE = "GEOMETRY_FIELDS_VERIFIABLE"
+
+# Artifact kinds. CONNECTION is the primary artifact the existing workflow dispatches.
+# SINGLE_PART is an additional artifact whose identity expectations the caller supplies;
+# UNKNOWN is an additional artifact with no supplied expectations (integrity only).
+ARTIFACT_KIND_CONNECTION = "CONNECTION"
+ARTIFACT_KIND_SINGLE_PART = "SINGLE_PART"
+ARTIFACT_KIND_UNKNOWN = "UNKNOWN"
+ARTIFACT_KINDS = (
+    ARTIFACT_KIND_CONNECTION, ARTIFACT_KIND_SINGLE_PART, ARTIFACT_KIND_UNKNOWN,
+)
 # In the exact execution order of verify_drawing_artifact(): the hash is
 # computed for every located artifact (even an empty one), then the
 # remaining checks stop at the first failure.
@@ -213,6 +230,26 @@ class ArtifactCheck:
 
 
 @dataclass(frozen=True)
+class VerifiedArtifact:
+    """One artifact's independent verification record, in dispatch order.
+
+    `artifact_kind` is CONNECTION for the primary artifact, SINGLE_PART when the caller
+    supplied identity expectations for an additional artifact, and UNKNOWN otherwise.
+    `checks`/`failures` are this artifact's own; one artifact's failure never changes
+    another's record.
+    """
+    artifact_path: Path
+    artifact_kind: str
+    verification_status: str
+    artifact_format: str | None
+    file_size_bytes: int | None
+    sha256: str | None
+    page_count: int | None
+    checks: tuple[ArtifactCheck, ...]
+    failures: tuple[ArtifactCheck, ...]
+
+
+@dataclass(frozen=True)
 class ArtifactVerificationResult:
     """
     The immutable verification manifest of one 7AF dispatch: the
@@ -239,6 +276,10 @@ class ArtifactVerificationResult:
     failures: tuple[ArtifactCheck, ...]
     summary: tuple[str, ...]
     reference_identity: ReferenceDataIdentity | None = None
+    #: Every artifact independently verified, in dispatch order. The singular fields above
+    #: describe the PRIMARY artifact; an existing single-artifact result carries the one
+    #: primary record here when it has one.
+    artifacts: tuple[VerifiedArtifact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -413,7 +454,7 @@ def _artifact_result(
     )
 
 
-def verify_drawing_artifact(
+def _verify_single_artifact(
     dispatch_result: DrawingDispatchResult,
     *,
     assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None = None,
@@ -764,11 +805,414 @@ def verify_drawing_artifact(
     )
 
 
+def _one_file_dispatch(dispatch_result: DrawingDispatchResult, path: Path) -> DrawingDispatchResult:
+    """A one-file view of the same dispatch, for the UNCHANGED per-artifact verifier."""
+    return dataclasses.replace(
+        dispatch_result, generated_files=(path,), single_part_expectations=())
+
+
+def _single_part_identity_check(
+    path: Path, expectation: SinglePartArtifactExpectation,
+) -> ArtifactCheck:
+    """Whether the part sheet's own title-block text carries the expected identity fields.
+
+    Presence only: no dimension is measured, no engineering value is judged. A missing or
+    unreadable artifact is FAILED; the generic checks already name the underlying cause.
+    """
+    try:
+        text = " ".join(_extract_pdf_text(PdfReader(path)).split())
+    except Exception as error:  # noqa: BLE001 — identity cannot be read from an unreadable file
+        return _check(
+            CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+            f"the single-part artifact could not be read for identity ({type(error).__name__}: "
+            f"{error}); no identity is asserted.",
+        )
+
+    expected = [f"MARK {expectation.piece_mark}"]
+    if expectation.section is not None:
+        expected.append(f"SECTION {expectation.section}")
+    if expectation.length_mm is not None:
+        expected.append(f"LENGTH {float(expectation.length_mm):g} mm")
+    if expectation.quantity is not None:
+        expected.append(f"QTY {expectation.quantity}")
+
+    # A component-plate part sheet must carry the reviewed plate/hole evidence. The values
+    # are the dispatch's own measured expectations (plate bounds, hole groups, edge/spacing
+    # chains and preserved source references); this is PRESENCE evidence, never a claim that
+    # the drawn geometry is dimensionally correct beyond the reviewed source.
+    plate_expected: list[str] = []
+    if expectation.member_hole_detail_required:
+        if expectation.plate_dimensions_mm is not None:
+            xlen, ylen, zlen = (
+                float(value) for value in expectation.plate_dimensions_mm)
+            plate_expected.append(
+                f"FACE: {xlen:g} × {ylen:g} × {zlen:g} mm")
+        else:
+            plate_expected.append("FACE:")
+        plate_expected.append("HOLES:")
+        plate_expected.extend(
+            f"{count} × Ø{float(diameter):g}"
+            for count, diameter in expectation.hole_groups)
+        if expectation.chain_values_mm:
+            plate_expected.append("PATTERN:")
+            plate_expected.extend(
+                f" {float(value):g} " for value in expectation.chain_values_mm)
+        if expectation.member_hole_centres_mm:
+            plate_expected.append(
+                "CENTRES: " + " | ".join(
+                    f"({float(x):g}, {float(y):g})"
+                    for x, y in expectation.member_hole_centres_mm))
+        if expectation.member_hole_provenance is not None:
+            plate_expected.append(
+                f"REVIEW PROVENANCE: {expectation.member_hole_provenance}")
+        if expectation.member_hole_consistency_status is not None:
+            plate_expected.append(
+                "ASSEMBLY/DETAIL CONSISTENCY: "
+                f"{expectation.member_hole_consistency_status}")
+    elif expectation.plate_detail_required:
+        if expectation.plate_dimensions_mm is not None:
+            xlen, ylen, zlen = (
+                float(value) for value in expectation.plate_dimensions_mm)
+            plate_expected.append(
+                f"PLATE: {xlen:g} × {ylen:g} × {zlen:g} mm")
+        else:
+            plate_expected.append("PLATE:")
+        if expectation.no_holes:
+            plate_expected.append("HOLES: NONE (REVIEWED NO_HOLES)")
+        else:
+            plate_expected.append("HOLES:")
+            plate_expected.extend(
+                f"{count} × Ø{float(diameter):g}"
+                for count, diameter in expectation.hole_groups)
+        if not expectation.no_holes:
+            if expectation.single_hole_centre_mm is not None:
+                x, y = expectation.single_hole_centre_mm
+                plate_expected.append(
+                    f"PATTERN: 1 HOLE X={float(x):g} Y={float(y):g}")
+            else:
+                plate_expected.append("PATTERN:")
+                plate_expected.extend(
+                    f" {float(value):g} " for value in expectation.chain_values_mm)
+
+    if expectation.member_hole_detail_required or expectation.plate_detail_required:
+        plate_expected.extend(expectation.source_references)
+        if expectation.source_document_sha256 is not None:
+            plate_expected.append(expectation.source_document_sha256)
+        if expectation.source_mass_kg is not None:
+            plate_expected.append(
+                f"SOURCE MASS {float(expectation.source_mass_kg):.1f} kg")
+        if expectation.source_area_m2 is not None:
+            plate_expected.append(
+                f"SOURCE AREA {float(expectation.source_area_m2):.2f} m²")
+
+    missing = [value for value in (*expected, *plate_expected) if value not in text]
+    if missing:
+        return _check(
+            CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+            f"the single-part artifact text does not contain the expected identity/plate "
+            f"evidence: {missing}; dimensional or engineering correctness is NOT evaluated "
+            "here.",
+        )
+    return _check(
+        CHECK_IDENTITY_VERIFIABLE, CHECK_PASSED,
+        f"the single-part artifact text carries every expected identity field "
+        f"({len(expected)})"
+        + (f" and every expected plate/hole evidence item ({len(plate_expected)})"
+           if plate_expected else "")
+        + "; identity/evidence presence only — dimensional or engineering correctness is "
+        "NOT evaluated here.",
+    )
+
+
+def _artifact_status(checks: Sequence[ArtifactCheck]) -> str:
+    statuses = {check.status for check in checks}
+    if CHECK_FAILED in statuses:
+        return VERIFICATION_STATUS_FAILED
+    if CHECK_NOT_VERIFIABLE_FROM_ARTIFACT in statuses:
+        return VERIFICATION_STATUS_NOT_VERIFIABLE
+    return VERIFICATION_STATUS_VERIFIED
+
+
+def _section_decision_binding_check(
+    expectation: SinglePartArtifactExpectation,
+    current_section_bindings: Mapping | None,
+) -> ArtifactCheck | None:
+    """M66F — is this part's recorded decision/catalogue binding still current?
+
+    An expectation with no recorded binding predates the M66F contract and gets no check
+    (existing behaviour unchanged). An expectation WITH a binding can only be called current
+    if the caller supplied the current governing binding for the same member/piece. Absence
+    of that current binding is NOT_VERIFIABLE, never PASSED: an artifact must not keep
+    appearing current merely because its bytes still hash.
+    """
+    recorded = getattr(expectation, "section_decision_binding", None)
+    if recorded is None:
+        return None
+    recorded_digest = catalogue_binding_digest(recorded)
+    if recorded_digest is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_FAILED,
+            "the part expectation records a section-decision binding without a valid digest; "
+            "it cannot be revalidated.",
+        )
+    if current_section_bindings is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "the part carries a recorded section-decision binding, but no current governing "
+            "binding was supplied; the artifact must be revalidated before it is presented as "
+            "current.",
+        )
+    key = getattr(expectation, "member_id", None) or expectation.piece_mark
+    current = current_section_bindings.get(key)
+    current_digest = catalogue_binding_digest(current)
+    if current_digest is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            f"no current section-decision binding is available for {key!r}; the artifact "
+            "must be revalidated before it is presented as current.",
+        )
+    if current_digest != recorded_digest:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_FAILED,
+            f"the part was produced under section-decision binding {recorded_digest}, but "
+            f"the governing binding is {current_digest}; the artifact is STALE until "
+            "regenerated or explicitly revalidated.",
+        )
+    return _check(
+        CHECK_SECTION_DECISION_BINDING, CHECK_PASSED,
+        f"the part's recorded section-decision binding matches the governing binding "
+        f"({recorded_digest}).",
+    )
+
+
+def _additional_artifact(
+    dispatch_result: DrawingDispatchResult,
+    path: Path,
+    *,
+    artifact_kind: str,
+    expectation: SinglePartArtifactExpectation | None,
+    current_section_bindings: Mapping | None = None,
+) -> VerifiedArtifact:
+    """Verify one ADDITIONAL artifact independently, reusing the unchanged per-file checks.
+
+    The existing verifier is invoked on a one-file view with no assembly; its connection
+    filename check and assembly-correspondence check do not apply to an additional artifact
+    and are removed. A single-part artifact's identity is then checked against the caller's
+    expectations; an artifact with no expectation gets identity NOT_VERIFIABLE.
+    """
+    base = verify_drawing_artifact(_one_file_dispatch(dispatch_result, path))
+    checks = [
+        check for check in base.checks
+        if check.code not in (
+            CHECK_IDENTITY_VERIFIABLE,
+            CHECK_GEOMETRY_FIELDS_VERIFIABLE,
+        )
+    ]
+    if not any(check.status == CHECK_FAILED for check in checks):
+        if artifact_kind == ARTIFACT_KIND_SINGLE_PART:
+            checks.append(_single_part_identity_check(path, expectation))
+            binding_check = _section_decision_binding_check(
+                expectation, current_section_bindings)
+            if binding_check is not None:
+                checks.append(binding_check)
+        else:
+            checks.append(_check(
+                CHECK_IDENTITY_VERIFIABLE, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                "no identity expectation was supplied for this additional artifact; it was "
+                "verified for integrity only and its identity is NOT asserted.",
+            ))
+    checks = tuple(checks)
+    return VerifiedArtifact(
+        artifact_path=path,
+        artifact_kind=artifact_kind,
+        verification_status=_artifact_status(checks),
+        artifact_format=base.artifact_format,
+        file_size_bytes=base.file_size_bytes,
+        sha256=base.sha256,
+        page_count=base.page_count,
+        checks=checks,
+        failures=tuple(check for check in checks if check.status == CHECK_FAILED),
+    )
+
+
+def _verify_every_artifact(
+    dispatch_result: DrawingDispatchResult,
+    *,
+    assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None,
+    single_part_expectations: Sequence[SinglePartArtifactExpectation],
+    current_section_bindings: Mapping | None = None,
+) -> ArtifactVerificationResult:
+    """Verify every recorded artifact; the primary keeps the existing singular fields."""
+    files = tuple(dispatch_result.generated_files)
+    expectations: dict[Path, SinglePartArtifactExpectation] = {}
+    for expectation in single_part_expectations:
+        if not isinstance(expectation, SinglePartArtifactExpectation):
+            raise TypeError(
+                "single_part_expectations must hold SinglePartArtifactExpectation records "
+                f"(got {type(expectation).__name__}).")
+        if not isinstance(expectation.piece_mark, str) or not expectation.piece_mark.strip():
+            raise ValueError("a single-part expectation requires a non-empty piece_mark.")
+        if expectation.section is not None and (
+            not isinstance(expectation.section, str) or not expectation.section.strip()
+        ):
+            raise ValueError("a single-part expectation's section must be a non-empty string.")
+        if expectation.length_mm is not None and (
+            isinstance(expectation.length_mm, bool)
+            or not isinstance(expectation.length_mm, (int, float))
+        ):
+            raise ValueError("a single-part expectation's length_mm must be a number.")
+        if expectation.quantity is not None and (
+            isinstance(expectation.quantity, bool)
+            or not isinstance(expectation.quantity, int) or expectation.quantity < 1
+        ):
+            raise ValueError(
+                "a single-part expectation's quantity must be a positive whole number.")
+        path = Path(expectation.path)
+        if path in expectations:
+            raise ValueError(f"more than one single-part expectation names {path}.")
+        if path not in files:
+            raise ValueError(
+                f"the single-part expectation names {path}, which the dispatch did not record.")
+        if path == files[0]:
+            raise ValueError(
+                "the first recorded artifact is the PRIMARY connection artifact and cannot "
+                "be named by a single-part expectation.")
+        expectations[path] = expectation
+
+    primary_base = verify_drawing_artifact(
+        _one_file_dispatch(dispatch_result, files[0]),
+        assembly=assembly,
+    )
+    records: list[VerifiedArtifact] = [VerifiedArtifact(
+        artifact_path=files[0],
+        artifact_kind=ARTIFACT_KIND_CONNECTION,
+        verification_status=primary_base.verification_status,
+        artifact_format=primary_base.artifact_format,
+        file_size_bytes=primary_base.file_size_bytes,
+        sha256=primary_base.sha256,
+        page_count=primary_base.page_count,
+        checks=primary_base.checks,
+        failures=primary_base.failures,
+    )]
+    for path in files[1:]:
+        expectation = expectations.get(path)
+        records.append(_additional_artifact(
+            dispatch_result, path,
+            artifact_kind=ARTIFACT_KIND_SINGLE_PART if expectation is not None
+            else ARTIFACT_KIND_UNKNOWN,
+            expectation=expectation,
+            current_section_bindings=current_section_bindings,
+        ))
+
+    statuses = {record.verification_status for record in records}
+    if VERIFICATION_STATUS_FAILED in statuses:
+        overall_status = VERIFICATION_STATUS_FAILED
+    elif VERIFICATION_STATUS_NOT_VERIFIABLE in statuses:
+        overall_status = VERIFICATION_STATUS_NOT_VERIFIABLE
+    else:
+        overall_status = VERIFICATION_STATUS_VERIFIED
+
+    primary = records[0]
+    summary_lines = [
+        ARTIFACT_VERIFICATION_SCOPE_STATEMENT,
+        f"verification_status = {overall_status}",
+        f"dispatch_output_status = {dispatch_result.output_status}",
+    ]
+    parts = [f"artifact = {primary.artifact_path}"]
+    if primary.file_size_bytes is not None:
+        parts.append(f"{primary.file_size_bytes} bytes")
+    if primary.sha256 is not None:
+        parts.append(f"sha256 = {primary.sha256}")
+    if primary.page_count is not None:
+        parts.append(f"{primary.page_count} page(s)")
+    summary_lines.append(", ".join(parts))
+    summary_lines.append(
+        f"note: the manifest records {len(files)} generated files; verification inspected "
+        "every recorded artifact")
+    for index, record in enumerate(records[1:], start=2):
+        summary_lines.append(
+            f"artifact[{index}] = {record.artifact_path}, kind = {record.artifact_kind}, "
+            f"{record.verification_status}, sha256 = {record.sha256}, "
+            f"{record.page_count} page(s)")
+    return ArtifactVerificationResult(
+        connection_id=dispatch_result.connection_id,
+        dispatch_output_status=dispatch_result.output_status,
+        verification_status=overall_status,
+        artifact_path=primary.artifact_path,
+        artifact_format=primary.artifact_format,
+        file_size_bytes=primary.file_size_bytes,
+        sha256=primary.sha256,
+        page_count=primary.page_count,
+        checks=primary.checks,
+        failures=primary.failures,
+        summary=tuple(summary_lines),
+        reference_identity=dispatch_result.reference_identity,
+        artifacts=tuple(records),
+    )
+
+
+def verify_drawing_artifact(
+    dispatch_result: DrawingDispatchResult,
+    *,
+    assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None = None,
+    single_part_expectations: Sequence[SinglePartArtifactExpectation] = (),
+    current_section_bindings: Mapping | None = None,
+) -> ArtifactVerificationResult:
+    """Verify EVERY artifact the dispatch recorded; the primary keeps its existing fields.
+
+    A single artifact with no expectations takes the unchanged single-artifact verifier and
+    gains only a one-entry `artifacts` tuple. More than one artifact — or any supplied
+    single-part expectation — verifies every file independently.
+    """
+    if not isinstance(dispatch_result, DrawingDispatchResult):
+        raise TypeError(
+            f"dispatch_result must be the genuine DrawingDispatchResult (got "
+            f"{type(dispatch_result).__name__}); verification inspects what 7AF actually "
+            "recorded, never anything else."
+        )
+    if assembly is not None and not isinstance(
+        assembly, (ReviewedTwoMemberConnectionAssembly, ReviewedMultiMemberConnectionAssembly)
+    ):
+        raise TypeError(
+            f"assembly must be a ReviewedTwoMemberConnectionAssembly or a "
+            f"ReviewedMultiMemberConnectionAssembly (got {type(assembly).__name__}); "
+            "correspondence is verified against the genuine reviewed assembly only."
+        )
+
+    if dispatch_result.output_status == OUTPUT_STATUS_GENERATED and (
+        dispatch_result.generated_files
+        and (len(dispatch_result.generated_files) > 1 or single_part_expectations)
+    ):
+        return _verify_every_artifact(
+            dispatch_result,
+            assembly=assembly,
+            single_part_expectations=single_part_expectations,
+            current_section_bindings=current_section_bindings,
+        )
+
+    result = _verify_single_artifact(dispatch_result, assembly=assembly)
+    if result.artifact_path is None:
+        return result
+    record = VerifiedArtifact(
+        artifact_path=result.artifact_path,
+        artifact_kind=ARTIFACT_KIND_CONNECTION,
+        verification_status=result.verification_status,
+        artifact_format=result.artifact_format,
+        file_size_bytes=result.file_size_bytes,
+        sha256=result.sha256,
+        page_count=result.page_count,
+        checks=result.checks,
+        failures=result.failures,
+    )
+    return dataclasses.replace(result, artifacts=(record,))
+
+
 def verify_project_drawing_outputs(
     project_dispatch_result: ProjectDrawingDispatchResult,
     assemblies: Mapping[
         str, ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly
     ] | None = None,
+    current_section_bindings: Mapping | None = None,
 ) -> ProjectArtifactVerificationResult:
     """
     Verifies every artifact the genuine 7AF project dispatch recorded,
@@ -804,6 +1248,7 @@ def verify_project_drawing_outputs(
             verification_result=verify_drawing_artifact(
                 outcome.dispatch_result,
                 assembly=assembly_by_id.get(outcome.review_package_id),
+                current_section_bindings=current_section_bindings,
             ),
         )
         for outcome in project_dispatch_result.connection_outputs

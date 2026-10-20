@@ -154,6 +154,9 @@ def test_no_injected_approval_parameters():
     assert set(single) == {
         "gate_result", "pipeline_result", "output_dir", "requested_formats",
         "drawing_entry", "multi_member_drawing_entry", "pdf_kwargs",
+        # M66F — OPT-IN single-part member marks. They select which member sheets to
+        # generate; they inject no approval and no engineering decision.
+        "single_part_member_mark", "single_part_member_marks",
     }
     assert set(project) == {
         "project_gate_result", "pipeline_results", "output_dir", "requested_formats",
@@ -477,6 +480,10 @@ def test_drawing_dispatch_module_imports_are_pure():
         "app.cad_engine.multi_member_connection",        # the multi-member assembly type (7AV)
         "app.cad_engine.reviewed_connection_assembly",   # the genuine assembly type
         "app.cad_engine.reviewed_connection_drawing_gate",  # the existing 7S drawing entry — the only generation seam
+        # M66F — the existing single-part sheet entry, imported lazily only when a caller
+        # explicitly requests a member part. It is the same drawing generator, not a new
+        # generation authority; the purity/no-network intent is unchanged.
+        "app.drawing_generator.interface",
         "collections.abc",
         "dataclasses",
         "pathlib",

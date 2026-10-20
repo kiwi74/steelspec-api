@@ -523,6 +523,10 @@ def test_drawing_output_verification_module_imports_are_pure():
     assert imported == {
         "app.cad_engine.automation_pipeline",         # the reference-data identity type only (7AA)
         "app.cad_engine.drawing_dispatch",           # the genuine 7AF manifest types/statuses only
+        # M66F — the pure identity module supplies `catalogue_binding_digest` for the
+        # SECTION_DECISION_BINDING check. It is standard-library-only and opens no client,
+        # so the verification module remains pure; the exact set is widened deliberately.
+        "app.cad_engine.member_section_identities",
         "app.cad_engine.multi_member_connection",    # the multi-member assembly type (7AV)
         "app.cad_engine.reviewed_connection_assembly",  # the genuine assembly type only
         "collections.abc",

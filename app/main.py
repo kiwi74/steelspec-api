@@ -132,6 +132,13 @@ from app.cad_engine.project_workflow import (
     WorkflowStageFailureError,
 )
 from app.production_fabrication_artifact import ArtifactRefused
+from app.production_member_identities import (
+    MemberIdentityRefused,
+    MemberSectionDecisionRequest,
+    MemberSectionDecisionResponse,
+    RefusalResponse,
+    record_member_identity,
+)
 from app.production_review.project_review_claim import ClaimRefused
 from app.production_review.project_workflow_resumption import (
     ResolutionTaskRefused,
@@ -1506,3 +1513,91 @@ def production_document_selected_drawing(
         )
 
     return selection
+
+
+def _status_for_member_identity_refusal(code: str) -> int:
+    """The status a stated identity refusal is answered with, by the refusal's own code."""
+    if code == "MEMBER_DECISION_REFUSED_STORE_UNAVAILABLE":
+        return 503
+    if code in ("MEMBER_IDENTITY_REFUSED_MEMBER_UNKNOWN",
+                "MEMBER_IDENTITY_REFUSED_MEMBER_MISMATCH",
+                "MEMBER_IDENTITY_REFUSED_MEMBER_NOT_SELECTED",
+                "MEMBER_IDENTITY_REFUSED_SOURCE_CONTEXT_UNAVAILABLE",
+                "MEMBER_IDENTITY_REFUSED_DRAWING_NOT_OWNED",
+                "MEMBER_IDENTITY_REFUSED_DOCUMENT_NOT_OWNED"):
+        return 404
+    if code in ("MEMBER_IDENTITY_REFUSED_STALE_REVISION",
+                "MEMBER_IDENTITY_REFUSED_DUPLICATE",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_UNKNOWN",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_CROSS_MEMBER",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_NOT_GOVERNING",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_REQUIRED",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_DUPLICATE",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_CYCLE",
+                "MEMBER_IDENTITY_REFUSED_DECISION_AMBIGUOUS",
+                "MEMBER_IDENTITY_REFUSED_CLAIM"):
+        return 409
+    if code.startswith("MEMBER_IDENTITY_INPUT_REFUSED_"):
+        return 422
+    return 422
+
+
+@app.post(
+    "/production/review/{project_id}/section-identities",
+    response_model=MemberSectionDecisionResponse,
+    responses={
+        403: {"model": RefusalResponse,
+              "description": "The reviewer is not authorized for this project."},
+        404: {"model": RefusalResponse,
+              "description": "The member, drawing, document or prior decision is not "
+                             "recorded for this project."},
+        409: {"model": RefusalResponse,
+              "description": "The decision conflicts with the current review state or the "
+                             "supersession chain."},
+        422: {"model": RefusalResponse,
+              "description": "The request body is missing a required field, names an "
+                             "unknown/server-owned field, or carries an invalid value; "
+                             "FastAPI request-validation errors also use 422."},
+        503: {"model": RefusalResponse,
+              "description": "The decision store or the M66F columns are not available in "
+                             "this deployment."},
+    },
+)
+def production_member_identity_decision(
+    project_id: str,
+    body: MemberSectionDecisionRequest,
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about ONE member's section identity.
+
+    The typed request documents the client-owned contract. The runtime service still
+    validates every business rule, including the fields the server owns; a request naming
+    one of those fields is refused rather than silently corrected. `supersedes_decision_id`
+    is the one client-named prior required for an explicit correction: the server validates
+    that it is the CURRENT governing decision for this exact member and derives the new
+    sequence. Nothing below the route decides a gate or a status.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_member_identity(
+            project_id, reviewer=reviewer.user_id, body=body.model_dump(),
+        )
+    except MemberIdentityRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_member_identity_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "member_id": decision.get("member_id"),
+        "member_mark": decision.get("member_mark"),
+        "decision_kind": decision.get("decision_kind"),
+        "resolved_section_name": decision.get("resolved_section_name"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "decision_sequence": decision.get("decision_sequence"),
+        "supersedes_decision_id": decision.get("supersedes_decision_id"),
+        "catalogue_binding_digest": (
+            (decision.get("catalogue_binding") or {}).get("digest")
+            if isinstance(decision.get("catalogue_binding"), dict) else None),
+        "recorded_at": decision.get("recorded_at"),
+    }
