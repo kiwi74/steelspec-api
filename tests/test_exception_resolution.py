@@ -130,10 +130,12 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_PLATE,
     TASK_RESOLVE_CONFLICT,
     TASK_REVIEW_MALFORMED_FIELDS,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
     TASK_SELECT_MEMBER,
+    TASK_SELECT_CONNECTION_TYPE,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,
     TASK_SELECT_POSITION,
     ConnectionExceptionTasks,
@@ -249,8 +251,8 @@ def test_mixed_project_represents_every_connection_with_counts_verbatim():
     assert [g.decision for g in package.connection_tasks] == [
         AUTOMATION_DECISION_AUTO, AUTOMATION_DECISION_CONFIRM, AUTOMATION_DECISION_REVIEW,
     ]
-    assert [len(g.tasks) for g in package.connection_tasks] == [0, 1, 3]
-    assert package.open_task_count == 4
+    assert [len(g.tasks) for g in package.connection_tasks] == [0, 1, 4]
+    assert package.open_task_count == 5
     assert (package.connections_total, package.auto_count, package.confirm_count, package.review_count) == (3, 1, 1, 1)
 
 
@@ -312,13 +314,16 @@ def test_REVIEW_connection_tasks_cover_every_blocker_in_stable_order():
     assert group.blockers == outcome.blockers          # the complete 7Z findings, verbatim
     assert [t.task_type for t in group.tasks] == [
         TASK_PROVIDE_HOLE_DIAMETER, TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION,
+        TASK_REVIEW_MEMBER_VALUES,
     ]
     # Every blocker code appears in at least one task; nothing is hidden.
     assert {c for t in group.tasks for c in t.blocker_codes} == {b.code for b in group.blockers} == {
         AUTOMATION_BLOCKER_HOLE_DIAMETER, AUTOMATION_BLOCKER_SPECIFICATION, AUTOMATION_BLOCKER_VALIDATION,
     }
     # The task ids are deterministic and sequential per connection.
-    assert [t.task_id for t in group.tasks] == ["RP-0001-T01", "RP-0001-T02", "RP-0001-T03"]
+    assert [t.task_id for t in group.tasks] == [
+        "RP-0001-T01", "RP-0001-T02", "RP-0001-T03", "RP-0001-T04",
+    ]
 
     # The nominal bolt size the AI extracted is shown exactly — and is never a diameter.
     holes_task = _tasks(group)[TASK_PROVIDE_HOLE_DIAMETER]
@@ -345,7 +350,9 @@ def test_missing_review_status_is_a_workflow_task_not_an_engineering_shortcut():
     _, package = _build(_collection(fixture))
     group = package.connection_tasks[0]
 
-    assert [t.task_type for t in group.tasks] == [TASK_COMPLETE_REVIEW, TASK_REVIEW_SPECIFICATION]
+    assert [t.task_type for t in group.tasks] == [
+        TASK_COMPLETE_REVIEW, TASK_REVIEW_SPECIFICATION, TASK_REVIEW_MEMBER_VALUES,
+    ]
     complete = _tasks(group)[TASK_COMPLETE_REVIEW]
     assert complete.blocker_codes == (AUTOMATION_BLOCKER_REVIEW_STATUS,)
     assert complete.current_ai_value == "in_review"    # the current workflow state, verbatim
@@ -356,7 +363,7 @@ def test_missing_review_status_is_a_workflow_task_not_an_engineering_shortcut():
 
     # Approving resolves exactly the workflow gap; everything else is unchanged.
     resolved = apply_human_resolution(package, _answer(complete, None, evidence="checked D15"))
-    assert resolved.open_task_count == 1
+    assert resolved.open_task_count == 2
     supplement = build_resolved_supplement(fixture, [_find_resolution(resolved, complete)])
     assert supplement.review_status == REVIEW_STATUS_APPROVED
     # The genuine chain now passes: the fixture's engineering fields were ALREADY complete and
@@ -394,7 +401,7 @@ def test_individual_tasks_appear_when_not_all_three_are_blocked():
     package = create_review_package(reviewed.extraction, reviewed.supplement, known_member_marks=None)
     _, built = _build(_collection(package, known_member_marks=None))
     group = built.connection_tasks[0]
-    assert [t.task_type for t in group.tasks] == [TASK_SELECT_MEMBER]
+    assert [t.task_type for t in group.tasks] == [TASK_SELECT_MEMBER, TASK_REVIEW_MEMBER_VALUES]
     member_task = _tasks(group)[TASK_SELECT_MEMBER]
     assert member_task.blocker_codes == (AUTOMATION_BLOCKER_MEMBER_IDENTITY,)
     assert member_task.answer_type == ANSWER_MEMBER_SELECTION
@@ -405,6 +412,7 @@ def test_individual_tasks_appear_when_not_all_three_are_blocked():
     group = built.connection_tasks[0]
     assert [t.task_type for t in group.tasks] == [
         TASK_SELECT_POSITION, TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION,
+        TASK_REVIEW_MEMBER_VALUES,
     ]
     position_task = _tasks(group)[TASK_SELECT_POSITION]
     assert position_task.blocker_codes == (AUTOMATION_BLOCKER_POSITION,)
@@ -416,6 +424,7 @@ def test_individual_tasks_appear_when_not_all_three_are_blocked():
     group = built.connection_tasks[0]
     assert [t.task_type for t in group.tasks] == [
         TASK_SELECT_ATTACHMENT, TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION,
+        TASK_REVIEW_MEMBER_VALUES,
     ]
     attachment_task = _tasks(group)[TASK_SELECT_ATTACHMENT]
     assert attachment_task.blocker_codes == (AUTOMATION_BLOCKER_ATTACHMENT,)
@@ -579,7 +588,7 @@ def test_apply_human_resolution_records_exactly_one_resolution_and_mutates_nothi
 
     # The original package is untouched.
     assert _tasks(package.connection_tasks[0])[TASK_PROVIDE_HOLE_DIAMETER].status == STATUS_OPEN
-    assert package.open_task_count == 3
+    assert package.open_task_count == 4
 
     # The new package has exactly this one task RESOLVED with its resolution; the others are the SAME objects.
     new_group = resolved.connection_tasks[0]
@@ -588,7 +597,7 @@ def test_apply_human_resolution_records_exactly_one_resolution_and_mutates_nothi
     assert new_task.resolution.answer == _holes()
     assert new_task.resolution.evidence == "D15 detail"
     assert _tasks(new_group)[TASK_REVIEW_SPECIFICATION] is other
-    assert resolved.open_task_count == 2
+    assert resolved.open_task_count == 3
     assert "RP-0001-T01: RESOLVED (PROVIDE_HOLE_DIAMETER)." in resolved.summary
 
 
@@ -668,12 +677,26 @@ def test_exception_resolution_module_imports_are_pure():
         "collections.abc",
         "dataclasses",
         "typing",
+        "app.cad_engine.attachment_placement",         # M59 pure placement record/validator
+        # M5A — the PURE reviewed bolt call-out contract (stdlib + reviewed_core + source_address).
+        "app.cad_engine.bolt_specification",
+        "app.cad_engine.plate_outline",       # M7 pure reviewed-outline contract
+        "app.cad_engine.reviewed_core",                # the shared provenance vocabulary only
+        "app.cad_engine.source_address",               # M2 pure address value/evidence object
         "app.cad_engine.automation_gate",              # 7Z vocabulary/types only — never its evaluate functions
         "app.cad_engine.automation_pipeline",          # the preserved-failure type only
+        "app.cad_engine.connection_identifier",        # M67H — the one safe-segment rule
+        # M8B — the reviewed component-placement answer's PURE record/decoder contract.
+        "app.cad_engine.component_placements",
         "app.cad_engine.connection_review_package",    # the EXISTING 7W correction representation
+        "app.cad_engine.hole_feature_binding",         # the located feature's binding-key literal only
+        "app.cad_engine.hole_state",                   # the explicit reviewed NO_HOLES literal only
+        "app.cad_engine.member_hole_group",            # the reviewed member-hole contract/validator only
         "app.cad_engine.project_automation",           # the 7AB result/scope types
         "app.cad_engine.project_connection_review",    # the 7X collection type
         "app.cad_engine.reviewed_connection_specification",  # provenance/review-status vocabulary
+        # M64 — the PURE SHS/PFC welded specification/validation (no CadQuery).
+        "app.cad_engine.welded_shs_pfc_spec",
     }
 
 
@@ -730,7 +753,10 @@ def test_resolutions_flow_into_the_existing_7W_supplement_and_the_gates_redecide
         current = apply_human_resolution(current, _answer(task, answer, evidence="D15 detail"))
         resolutions.append(_find_resolution(current, task))
 
-    assert current.open_task_count == 0
+    # The three chosen resolutions are recorded; the member-review task this connection also
+    # carries is NOT among them and remains open, which is the honest state — the fixture
+    # resolves plate/holes/location, not its members.
+    assert current.open_task_count == 1
     # All three resolutions are recorded; the acknowledgments carried no payload.
     by_id = {r.task_id: r for r in resolutions}
     assert by_id[tasks[TASK_PROVIDE_HOLE_DIAMETER].task_id].answer == _holes()
@@ -895,6 +921,7 @@ def _without_identity(fixture):
         ConnectionReviewSupplement(
             review_status=supplement.review_status,
             connected_member_marks=supplement.connected_member_marks,
+            connection_type=supplement.connection_type,
             position=supplement.position,
             plate=supplement.plate,
             holes=supplement.holes,
@@ -917,7 +944,12 @@ def test_candidate_without_a_connection_identity_gets_exactly_one_identity_task(
     assert task.blocker_codes == ()
     assert task.current_ai_value is None
     assert task.allowed_choices == ()
-    assert group.tasks[-1].task_id == task.task_id
+    # Appended AFTER every 7Z blocker task, which is the claim this line has always made.
+    # It is no longer the LAST task: since MVP member review, the member-review task is
+    # appended after it by the same rule.
+    blocker_tasks = [t for t in group.tasks if t.blocker_codes]
+    assert group.tasks.index(task) > max(group.tasks.index(t) for t in blocker_tasks)
+    assert group.tasks[-1].task_type == TASK_REVIEW_MEMBER_VALUES
 
     # A supplement that already carries an identity gets no such task.
     _, built = _build(_collection(_reviewed_package()))
@@ -966,12 +998,18 @@ def test_connection_identity_payload_validation_rejects_non_identifiers(bad):
 ARKLES_TASK_TYPES = (
     TASK_COMPLETE_REVIEW,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,
+    # M47 — the raw candidates have no reviewed connection/joint type.
+    TASK_SELECT_CONNECTION_TYPE,
     TASK_PROVIDE_PLATE,
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_LOCATION,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_PROVIDE_CONNECTION_IDENTITY,
+    # MVP member review — declared here by the same convention, and it IS emitted for the
+    # real Arkles rev-0 connections: their AI-read member references match no known project
+    # member, so the members they claim to join need review.
+    TASK_REVIEW_MEMBER_VALUES,
 )
 ARKLES_AI_MARKS = (
     ["stringer 140x45 H4 SG8", "structure"],
@@ -1017,13 +1055,17 @@ def test_real_arkles_deterministic_task_set_represents_all_three_candidates():
     for group in package.connection_tasks:
         assert [t.task_type for t in group.tasks] == list(ARKLES_TASK_TYPES)
         assert [t.task_id for t in group.tasks] == [
-            f"{group.review_package_id}-T{index:02d}" for index in range(1, 9)
+            f"{group.review_package_id}-T{index:02d}"
+            for index in range(1, len(ARKLES_TASK_TYPES) + 1)
         ]
 
-    # 3 candidates x 8 tasks: the attention count is derived, never asserted.
-    assert sum(len(g.tasks) for g in package.connection_tasks) == 24
-    assert package.open_task_count == 24
-    assert "SteelSpec found 24 task(s) that need your attention." in package.summary
+    # 3 candidates x the declared task set: the attention count is derived, never asserted.
+    assert sum(len(g.tasks) for g in package.connection_tasks) == 3 * len(ARKLES_TASK_TYPES)
+    assert package.open_task_count == 3 * len(ARKLES_TASK_TYPES)
+    assert (
+        f"SteelSpec found {3 * len(ARKLES_TASK_TYPES)} task(s) that need your attention."
+        in package.summary
+    )
     assert (package.connections_total, package.auto_count, package.confirm_count, package.review_count) == (3, 0, 0, 3)
 
     # Deterministic: rebuilding from the same inputs is identical.
@@ -1076,7 +1118,9 @@ def test_real_arkles_approval_alone_never_resolves_missing_information():
     for group in package.connection_tasks:
         complete = _tasks(group)[TASK_COMPLETE_REVIEW]
         current = apply_human_resolution(current, _answer(complete, None))
-    assert current.open_task_count == 24 - 3  # 21 unresolved tasks remain (engineering + connection identity)
+    # Every task but the three approvals stays open — the engineering fields, the
+    # connection identity, and the member review.
+    assert current.open_task_count == 3 * len(ARKLES_TASK_TYPES) - 3
 
     # The approved supplement still carries NONE of the engineering fields — approval granted nothing.
     for candidate in intake.collection.candidates:

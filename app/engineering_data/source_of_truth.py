@@ -128,12 +128,19 @@ def map_live_section_to_local(row: Mapping[str, Any]) -> dict[str, Any]:
       - EA leg_size -> width (the local builder field for the leg
         dimension; the adapted row carries width/thickness, exactly
         the local EA row shape, and no leg_size);
-      - all other fields and families pass through verbatim.
+      - an EA row that ALREADY carries `width` and no `leg_size` is
+        the local canonical shape and passes through unchanged — the
+        adapter is idempotent and can sit on the live boundary without
+        rejecting the local rows the engine already accepts;
+      - all other fields and families pass through verbatim. In
+        particular PL is never renamed to FL (or vice versa): the only
+        family projection is the explicit FLAT -> FL entry, and a `PL`
+        row stays PL.
 
-    Fail-closed: a live EA row without a leg_size is refused — the
-    adapter never guesses a leg dimension. Names are carried verbatim
-    (live names keep their own spelling; naming conventions are a
-    separate, deliberately unresolved decision).
+    Fail-closed: an EA row with NEITHER a leg_size NOR a width is
+    refused — the adapter never guesses a leg dimension. Names are
+    carried verbatim (live names keep their own spelling; naming
+    conventions are a separate, deliberately unresolved decision).
     """
     if not isinstance(row, Mapping):
         raise TypeError(
@@ -145,9 +152,11 @@ def map_live_section_to_local(row: Mapping[str, Any]) -> dict[str, Any]:
     if family == "EA":
         leg_size = row.get("leg_size")
         if leg_size is None:
+            if row.get("width") is not None:
+                return out
             raise ValueError(
-                "a live EA row without a leg_size cannot be adapted; the adapter "
-                "never guesses a leg dimension."
+                "a live EA row without a leg_size (and without a canonical width) cannot "
+                "be adapted; the adapter never guesses a leg dimension."
             )
         out["width"] = leg_size
         out.pop("leg_size", None)

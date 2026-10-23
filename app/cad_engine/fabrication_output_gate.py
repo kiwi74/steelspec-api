@@ -439,6 +439,7 @@ def evaluate_project_fabrication_output_gate(
     pipeline_results: Mapping[str, AutomationPipelineResult],
     *,
     require_confirmation_by_package_id: Mapping[str, Sequence[str]] | None = None,
+    recorded_gates_by_package_id: Mapping[str, FabricationOutputGateResult] | None = None,
 ) -> ProjectFabricationOutputGateResult:
     """
     The project-level fabrication-output permission: evaluates the
@@ -472,8 +473,10 @@ def evaluate_project_fabrication_output_gate(
             f"pipeline_results must be a mapping of review_package_id -> AutomationPipelineResult "
             f"(got {type(pipeline_results).__name__})."
         )
+    recorded_gates = dict(recorded_gates_by_package_id or {})
     expected_ids = [outcome.review_package_id for outcome in project_result.connection_results]
-    if sorted(pipeline_results) != sorted(expected_ids):
+    if sorted(pipeline_results) != sorted(
+            pid for pid in expected_ids if pid not in recorded_gates):
         raise ValueError(
             "pipeline_results must align one-to-one with the project result's connection_results by "
             "review_package_id; fabrication-output evidence of one connection can never be applied to "
@@ -492,7 +495,8 @@ def evaluate_project_fabrication_output_gate(
             review_package_id=outcome.review_package_id,
             submission_index=outcome.submission_index,
             source_identity=outcome.source_identity,
-            gate_result=evaluate_fabrication_output_gate(
+            gate_result=recorded_gates.get(outcome.review_package_id)
+            or evaluate_fabrication_output_gate(
                 pipeline_results[outcome.review_package_id],
                 require_confirmation=confirmation_items.get(outcome.review_package_id, ()),
             ),

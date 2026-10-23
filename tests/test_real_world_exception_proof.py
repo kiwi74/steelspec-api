@@ -76,6 +76,7 @@ from app.cad_engine.drawing_output_verification import (
     verify_project_drawing_outputs,
 )
 from app.cad_engine.exception_resolution import (
+    MEMBER_REVIEW_STATUS_CONFIRMED,
     STATUS_OPEN,
     STATUS_RESOLVED,
     TASK_COMPLETE_REVIEW,
@@ -83,8 +84,10 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_LOCATION,
     TASK_PROVIDE_PLATE,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
+    TASK_SELECT_CONNECTION_TYPE,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,
     HumanResolution,
     build_exception_resolution_package,
@@ -155,6 +158,8 @@ HUMAN_SUPPLIED_ATTACHMENTS = [
 ]
 HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE = {
     TASK_COMPLETE_REVIEW: None,
+    # M47 — the reviewed joint type is an explicit human selection.
+    TASK_SELECT_CONNECTION_TYPE: "BOLTED",
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT: (
         HUMAN_SUPPLIED_MEMBER_MARKS, HUMAN_SUPPLIED_POSITION, tuple(HUMAN_SUPPLIED_ATTACHMENTS),
     ),
@@ -164,6 +169,18 @@ HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE = {
     TASK_REVIEW_SPECIFICATION: None,
     TASK_REVIEW_VALIDATION: None,
     TASK_PROVIDE_CONNECTION_IDENTITY: HUMAN_SUPPLIED_CONNECTION_ID,
+    # MVP member review. The lengths are the SAME ones HUMAN_SUPPLIED_MEMBER_ROWS already
+    # carries, deliberately: the seam overlays the reviewed length onto a copy of the row,
+    # so supplying a different number here would change this fixture's geometry rather than
+    # exercise the seam. Reusing them proves the overlay is faithful — the solid this proof
+    # has always produced is the solid it still produces.
+    TASK_REVIEW_MEMBER_VALUES: {
+        mark: {
+            "status": MEMBER_REVIEW_STATUS_CONFIRMED,
+            "length_mm": HUMAN_SUPPLIED_MEMBER_ROWS[mark]["length_mm"],
+        }
+        for mark in HUMAN_SUPPLIED_MEMBER_MARKS
+    },
 }
 
 assert set(HUMAN_SUPPLIED_MEMBER_MARKS) <= set(real_known_marks()) or not ARKLES_REAL_AI_EXTRACTION
@@ -511,8 +528,17 @@ def test_E_unknown_member_mark_is_refused_and_grants_nothing(tmp_path):
     assert result.passed is False
     selected = _outcome(result, SELECTED_PACKAGE_ID)
     assert selected.rerun_decision == AUTOMATION_DECISION_REVIEW
-    assert len(selected.resolutions_refused) == 1
-    assert "ZZZ-NOT-A-MEMBER" in selected.resolutions_refused[0].reason
+    # TWO refusals, and the second is the honest consequence of the first. The corrupted
+    # member answer restates the connection as (L2, ZZZ-NOT-A-MEMBER); the member-review
+    # answer still names L3, which this submission no longer claims. A member the
+    # connection does not join is not its to review, so that answer is refused as well —
+    # by the existing per-resolution machinery, named, and without raising.
+    assert len(selected.resolutions_refused) == 2, [
+        r.reason for r in selected.resolutions_refused
+    ]
+    reasons = " ".join(r.reason for r in selected.resolutions_refused)
+    assert "ZZZ-NOT-A-MEMBER" in reasons
+    assert "not members of this connection" in reasons
     assert selected.artifact_path is None
     assert not list(tmp_path.rglob("*.pdf"))
 

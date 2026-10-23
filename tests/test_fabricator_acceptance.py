@@ -350,7 +350,9 @@ class TestRequestValidity:
     def test_no_verdict_injection_parameters(self):
         signature = inspect.signature(fa.evaluate_fabricator_acceptance)
         assert set(signature.parameters) == {
-            "fabrication_package", "acceptance_answers", "expected_revision"}
+            "fabrication_package", "acceptance_answers", "expected_revision",
+            "requirement_inventory"}
+        assert signature.parameters["requirement_inventory"].default is None
         for name in signature.parameters:
             assert name not in ("force", "force_accept", "status", "approved",
                                 "fabrication_ready", "override")
@@ -491,7 +493,7 @@ class TestRealArklesJourney:
         assert "VERIFIED" in trace["verification_7ag"]
         assert "GENERATED" in trace["dispatch_7af"]
         assert trace["source_artifact"].endswith(".pdf")
-        assert trace["rerun_7ad"].startswith("8 recorded human resolution(s)")
+        assert trace["rerun_7ad"].startswith("10 recorded human resolution(s)")
         assert trace["ai_observations"] == "preserved verbatim in the package audit"
 
     def test_report_lines_are_plain_and_factual(self, genuine):

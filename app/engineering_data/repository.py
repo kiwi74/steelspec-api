@@ -612,6 +612,119 @@ def member_rows_for_project(project_id: str) -> list[dict]:
     ) or []
 
 
+def member_geometry_rows_for_project(project_id: str) -> list[dict]:
+    """Every persisted steel member with the fields CAD geometry needs (M66).
+
+    `member_rows_for_project` is the J21 EVIDENCE-IDENTITY read: its five columns are
+    fingerprinted and must not change. This reader is the GEOMETRY-CONTEXT read beside it —
+    the same rows, identified by the same `id`, with the length and raw/family fields the
+    existing member adapter and SHS/PFC builder consume. It is never used to compute the
+    evidence digest; a caller binding it to a revision must first match the fingerprint rows
+    by `id` and then recompute the geometry, so a changed context is refused rather than
+    silently combined with a historical record.
+    """
+    return (
+        supabase.table("steel_members")
+        .select(
+            "id,mark,section_name,section_name_raw,section_family,length_mm,quantity,"
+            "review_status"
+        )
+        .eq("project_id", project_id)
+        .execute()
+        .data
+    ) or []
+
+
+def member_decision_context_rows_for_project(project_id: str) -> list[dict]:
+    """The persisted members a section-identity decision can address, in a STABLE order.
+
+    M66F. `member_rows_for_project` is the J21 evidence-identity read and is deliberately
+    left unchanged. This reader carries the scope facts a decision needs — the member's own
+    id, raw source token, source drawing/page and review state — and orders by `created_at`
+    then `id`, so the row a mark consolidates on is deterministic. A decision must name one
+    of these rows; a duplicate mark therefore cannot be resolved by a decision for its
+    sibling.
+    """
+    return (
+        supabase.table("steel_members")
+        .select(
+            "id,project_id,mark,section_name,section_name_raw,section_family,length_mm,"
+            "quantity,grade,review_status,total_weight_kg,source_drawing_id,source_page,"
+            "created_at"
+        )
+        .eq("project_id", project_id)
+        .order("created_at")
+        .order("id")
+        .execute()
+        .data
+    ) or []
+
+
+def member_section_decisions_for_project(
+    project_id: str, *, review_revision: int | None = None
+) -> list[dict]:
+    """Every recorded human section-identity decision of this project (J63E1).
+
+    Delegated to the decision store, imported on use so importing this module does not pull a
+    second client into a process that never reads one. The reconstruction reads decisions
+    through this seam, exactly as it reads member rows; a double that does not expose this
+    read states no decision, which is the pre-J63E1 behaviour.
+    """
+    from app.engineering_data.member_section_decision_repository import (
+        member_section_decisions_for_project as _read,
+    )
+
+    return list(_read(project_id, review_revision=review_revision))
+
+
+def read_plate_joint_decisions(project_id: str, *, plate_mark: str | None = None):
+    """This project's recorded plate-joint decisions, WITH whether the store answered (J63J1).
+
+    Delegated to the decision store, imported on use. Unlike the two reads around it, this one
+    does NOT flatten an unreadable store into an empty history: it returns the store's own
+    `JointDecisionRead`, whose `store_read` is False when the store could not be opened at all —
+    so the plate-joint readiness gate FAILS CLOSED instead of reading "no decisions". The store's
+    absence (an unapplied migration) and a genuinely empty history are different states, and this
+    seam keeps them different.
+    """
+    from app.engineering_data.plate_joint_decision_repository import (
+        read_plate_joint_decisions as _read,
+    )
+
+    return _read(project_id, plate_mark=plate_mark)
+
+
+def member_position_decisions_for_project(
+    project_id: str, *, review_revision: int | None = None
+) -> list[dict]:
+    """Every recorded human placement decision of this project (J63E2).
+
+    Delegated to the placement store, imported on use. The reconstruction reads decisions
+    through this seam; a double that does not expose this read states no decision, which is the
+    pre-J63E2 behaviour (the member stays unplaced).
+    """
+    from app.engineering_data.member_position_decision_repository import (
+        member_position_decisions_for_project as _read,
+    )
+
+    return list(_read(project_id, review_revision=review_revision))
+
+
+def current_project_coordinate_frame(project_id: str) -> dict | None:
+    """The ONE coordinate frame in force for this project, or None (J63E6).
+
+    Delegated to the frame store, imported on use. The reconstruction reads the frame in force
+    through this seam and excludes any placement that does not reference it; a store that does
+    not expose this read states no frame, so no placement is applied.
+    """
+    from app.engineering_data.project_coordinate_frame_repository import (
+        current_frame_rows_for_project,
+    )
+
+    rows = current_frame_rows_for_project(project_id)
+    return dict(rows[0]) if len(rows) == 1 else None
+
+
 def connection_rows_for_project(project_id: str) -> list[dict]:
     """Every persisted connection of this project, with the review state it states."""
     return (

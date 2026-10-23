@@ -135,7 +135,7 @@ __all__ = [
     "CandidateReview", "ProjectConnectionReviewSummary", "ReadyReviewedConnection",
     "create_project_connection_collection", "update_candidate_supplement", "with_known_member_marks",
     "ordered_candidates", "find_possible_duplicates", "build_project_review_summary",
-    "ready_reviewed_connections",
+    "ready_reviewed_connections", "extraction_address",
 ]
 
 STATE_BLOCKED = "BLOCKED"
@@ -197,6 +197,33 @@ class ProjectConnectionReviewCollection:
     candidates: tuple[ConnectionCandidate, ...] = ()
     known_member_marks: tuple[str, ...] | None = None
     project_id: str | None = None
+    #: MILESTONE 15 — the exact source document's SHA-256 when the caller that held the
+    #: document bytes stated one. None means no exact document identity was supplied; it is
+    #: never replaced by a filename, drawing number or project identifier.
+    source_document_sha256: str | None = None
+
+
+def extraction_address(extraction: Any) -> tuple:
+    """The address a connection's recorded value is looked up by: its drawing, page and reference.
+
+    `(source_drawing_id, source_page, detail_reference)` — the three fields an extraction states
+    about WHERE it was read, and the whole of what a source-disagreement lookup is keyed by. A
+    non-string `detail_reference` is reduced to its `repr` so the address is always comparable and
+    hashable; the SAME reduction is applied on both sides of a comparison, so an unchanged
+    reference always compares equal and a changed one never does.
+
+    Named here (rather than in either caller) because both a 7AD rerun and the 7AD caller's paired
+    re-obtain must compare the SAME address in the SAME way, and a second spelling of the rule
+    would be a second rule. Read-only: nothing is derived from it and nothing is stored.
+    """
+    reference = getattr(extraction, "detail_reference", None)
+    if reference is not None and not isinstance(reference, str):
+        reference = repr(reference)
+    return (
+        getattr(extraction, "source_drawing_id", None),
+        getattr(extraction, "source_page", None),
+        reference,
+    )
 
 
 def _review_package_id(index: int) -> str:
@@ -229,6 +256,8 @@ def create_project_connection_collection(
     known_member_marks: Collection[str] | None = None,
     source_identities: Sequence[str | None] | None = None,
     origins: Sequence[CandidateOrigin | None] | None = None,
+    source_document_sha256: str | None = None,
+    attachment_placement_required_package_ids: Collection[str] = (),
 ) -> ProjectConnectionReviewCollection:
     """
     Wraps every raw AI connection object (the shape app/pipeline.py flattens into
@@ -242,6 +271,10 @@ def create_project_connection_collection(
     They are carried VERBATIM. Nothing here recomputes one from `index`, from
     `page_num`, or from the neighbour it was submitted beside — an origin arrives
     already stated by the producer that held the page, or it does not arrive.
+
+    `attachment_placement_required_package_ids` (M60) marks the named submission-derived
+    packages as requiring an explicit reviewed attachment placement. The ids are not
+    inferred; an unknown id is refused rather than silently ignored.
     """
     if source_identities is not None and len(source_identities) != len(raw_connections):
         raise ValueError(
@@ -254,19 +287,57 @@ def create_project_connection_collection(
             "they must align one-to-one (an origin is never taken from a neighbouring candidate)."
         )
     known = None if known_member_marks is None else tuple(known_member_marks)
+    if isinstance(attachment_placement_required_package_ids, (str, bytes)) \
+            or not isinstance(attachment_placement_required_package_ids, Collection):
+        raise TypeError(
+            "attachment_placement_required_package_ids must be a collection of "
+            "submission-derived review_package_id values")
+    required_ids = tuple(attachment_placement_required_package_ids)
+    if any(not isinstance(value, str) or not value.strip() for value in required_ids):
+        raise ValueError(
+            "attachment_placement_required_package_ids must contain non-empty "
+            "review_package_id strings")
+    if len(set(required_ids)) != len(required_ids):
+        raise ValueError(
+            "attachment_placement_required_package_ids contains a duplicate id")
+    known_ids = {_review_package_id(index) for index in range(len(raw_connections))}
+    unknown = sorted(set(required_ids) - known_ids)
+    if unknown:
+        raise ValueError(
+            f"attachment_placement_required_package_ids names unknown "
+            f"review_package_id(s) {unknown}; the requirement addresses existing "
+            "candidates only.")
     candidates = []
     for index, raw in enumerate(raw_connections):
         extraction = ai_connection_to_extraction(
             raw, project_id=project_id, source_drawing_id=source_drawing_id, drawing_number=drawing_number,
         )
+        package_id = _review_package_id(index)
         candidates.append(ConnectionCandidate(
-            review_package_id=_review_package_id(index),
+            review_package_id=package_id,
             submission_index=index,
             source_identity=None if source_identities is None else source_identities[index],
-            package=create_review_package(extraction, None, known),
+            package=create_review_package(
+                extraction, None, known,
+                attachment_placement_required=package_id in set(required_ids),
+            ),
             origin=None if origins is None else origins[index],
         ))
-    return ProjectConnectionReviewCollection(tuple(candidates), known, project_id)
+    resolved_hash = None
+    if source_document_sha256 is not None:
+        if not isinstance(source_document_sha256, str):
+            raise ValueError(
+                "source_document_sha256 must be a string or None; it is a document hash, "
+                "never a filename or project identifier.")
+        resolved_hash = source_document_sha256.strip().lower()
+        if len(resolved_hash) != 64 or any(
+                character not in "0123456789abcdef" for character in resolved_hash):
+            raise ValueError(
+                "source_document_sha256 must be a 64-character SHA-256 hex digest; no hash "
+                "is invented or substituted.")
+    return ProjectConnectionReviewCollection(
+        tuple(candidates), known, project_id, resolved_hash,
+    )
 
 
 def update_candidate_supplement(

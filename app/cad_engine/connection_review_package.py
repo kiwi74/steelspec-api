@@ -119,12 +119,15 @@ the raw AI object for that reason; the unknown-member check
 discard.
 """
 import copy
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.cad_engine.weld_requirements import WeldRequirement
 from app.cad_engine.reviewed_connection_specification import (
+    CONNECTION_TYPE_WELDED,
     PROVENANCE_AI_EXTRACTED,
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
     REQUIRED_PROVENANCE_FIELDS,
@@ -180,7 +183,7 @@ READY_FOR_PIPELINE_MEANING = (
 ENGINEERING_FIELDS = REQUIRED_PROVENANCE_FIELDS + ("material",)
 
 # The only fields the current AI schema can supply values for (see module docstring).
-_AI_CAPABLE_FIELDS = ("connected_member_marks", "plate", "material")
+_AI_CAPABLE_FIELDS = ("connected_member_marks", "connection_type", "plate", "material")
 
 # The plate keys real_connection_adapter.py reads (a consistency test pins this to the adapter).
 _PLATE_DIMENSION_KEYS = ("width_mm", "depth_mm", "thickness_mm")
@@ -190,7 +193,10 @@ _KNOWN_CONNECTION_KEYS = {
     "detail_reference", "grid_reference", "connects_members", "connection_type",
     "bolts", "plates", "welds", "material", "confidence",
 }
-_PIPELINE_INJECTED_KEYS = {"page_num"}  # added by app/pipeline.py, not by the AI
+#: Keys injected by the pipeline/intake, never by the AI. The source page's own drawing
+#: number and revision are carried here so a candidate read from page 5 keeps page 5's
+#: metadata rather than inheriting page 1's (Milestone 15).
+_PIPELINE_INJECTED_KEYS = {"page_num", "source_drawing_number", "source_revision"}
 
 
 # --------------------------------------------------------------------------------------
@@ -244,6 +250,9 @@ class AIExtractedConnection:
     source_drawing_id: str | None = None
     source_page: int | None = None
     drawing_number: str | None = None
+    #: MILESTONE 15 — the revision the SOURCE PAGE stated, when it stated one. It is not
+    #: the generated drawing's own revision and is never defaulted here.
+    source_revision: str | None = None
     persisted_review_status: str | None = None
     detail_reference: Any = None
     grid_reference: Any = None
@@ -283,16 +292,34 @@ def ai_connection_to_extraction(
     source_drawing_id: str | None = None,
     source_page: int | None = None,
     drawing_number: str | None = None,
+    source_revision: str | None = None,
     persisted_review_status: str | None = None,
 ) -> AIExtractedConnection:
     """
     Wraps one raw AI connection object into an AIExtractedConnection,
     losslessly and without mutating it. `source_page` falls back to the
-    `page_num` key app/pipeline.py injects; every other identity value
-    is an explicit keyword because the AI never produces it.
+    `page_num` key app/pipeline.py injects. Milestone 15: the source page's
+    OWN `source_drawing_number` and `source_revision` injected by the intake
+    take precedence over the collection-level fallbacks, so a connection read
+    from page 5 keeps page 5's drawing identity and revision. Every other
+    identity value is an explicit keyword because the AI never produces it.
     """
     if not isinstance(raw_connection, dict):
         raise TypeError(f"raw_connection must be a dict (got {type(raw_connection).__name__}).")
+
+    # Presence of the injected key is meaningful: the intake injects it on EVERY page,
+    # including None. A page that states no drawing number/revision therefore records
+    # absence, rather than inheriting the collection-level (page 1) fallback.
+    if "source_drawing_number" in raw_connection:
+        page_drawing_number = raw_connection.get("source_drawing_number")
+        drawing_number = (page_drawing_number.strip()
+                          if isinstance(page_drawing_number, str)
+                          and page_drawing_number.strip() else None)
+    if "source_revision" in raw_connection:
+        page_revision = raw_connection.get("source_revision")
+        source_revision = (page_revision.strip()
+                           if isinstance(page_revision, str)
+                           and page_revision.strip() else None)
 
     malformed: dict[str, Any] = {}
 
@@ -320,6 +347,7 @@ def ai_connection_to_extraction(
         source_drawing_id=source_drawing_id,
         source_page=source_page if source_page is not None else raw_connection.get("page_num"),
         drawing_number=drawing_number,
+        source_revision=source_revision,
         persisted_review_status=persisted_review_status,
         detail_reference=copy.deepcopy(raw_connection.get("detail_reference")),
         grid_reference=copy.deepcopy(raw_connection.get("grid_reference")),
@@ -368,12 +396,56 @@ class ConnectionReviewSupplement:
     connection_id: str | None = None
     review_status: str | None = None
     connected_member_marks: Sequence[str] | None = None
+    #: The REVIEWED connection/joint type (one of REVIEWED_CONNECTION_TYPES), supplied by
+    #: the reviewer. The captured generic descriptor stays in the extraction/report; it is
+    #: never promoted into this field by default or confirmation.
+    connection_type: str | None = None
+    #: M49 — the complete REVIEWED welded T-joint mapping. It is a separate reviewed value,
+    #: not part of the END_PLATE engineering fields: its own per-field provenance is carried
+    #: inside the mapping, and the dedicated welded dispatcher validates it against the M48
+    #: contract. Absent means no welded specification has been reviewed.
+    welded_joint: Mapping[str, Any] | None = None
     position: str | None = None
     plate: dict[str, Any] | None = None
     holes: dict[str, Any] | None = None
     location: dict[str, Any] | None = None
     attachments: Sequence[dict[str, Any]] | None = None
     material: str | None = None
+    # MEMBER-LEVEL REVIEWED VALUES — flat mappings keyed by MEMBER MARK. They are
+    # reviewer-supplied only (there is no AI path to either), so they have no
+    # `confirmed_ai_fields` counterpart and are never inferred or defaulted: an
+    # absent mark means the reviewer said nothing about that member, and the
+    # automation seam leaves that member's row exactly as extraction wrote it.
+    member_statuses: dict[str, str] | None = None
+    member_lengths: dict[str, float] | None = None
+    # EXPLICIT REVIEWED PLATE IDENTITY — the connection plate's own piece mark
+    # and the piece mark of the part that receives the connection's hole
+    # pattern. Reviewer-supplied only (there is no AI path to either), so they
+    # have no `confirmed_ai_fields` counterpart and are never inferred. An
+    # absent value means the reviewer said nothing; it is never defaulted from
+    # the plate's dimensions or any other proxy.
+    plate_mark: str | None = None
+    hole_pattern_owner_mark: str | None = None
+    # EXPLICIT REVIEWED HOLE CENTRES, `(along_length_mm, along_width_mm)` in the
+    # same convention `plate_hole_detail.resolve_hole_placement()` returns.
+    # Reviewer-supplied only (there is no AI path), never inferred from a
+    # spacing, and absent means the existing symmetric-pattern path is unchanged.
+    plate_hole_centres: tuple[tuple[float, float], ...] | None = None
+    # OPTIONAL REVIEWED GENERAL WELD REQUIREMENT. A `WeldRequirement` is a source-stated
+    # TYPE/SIZE/TREATMENT with a named source; it carries no location, length, side or face.
+    # Reviewer-supplied only: there is no AI path to this field, so the raw extracted
+    # `welds[]` readings remain separate and never authorize it. Absent means no note.
+    weld_requirement: WeldRequirement | None = None
+    # M5A — EXPLICIT REVIEWED BOLT CALL-OUTS. Source-evidence records only: a literal
+    # call-out, its quantity/nominal designation/verbatim grade token and its source
+    # address. Never physical hardware and never a hole. Reviewer-supplied only.
+    reviewed_bolt_specifications: tuple[Any, ...] | None = None
+    # M59 — EXPLICIT REVIEWED ATTACHMENT PLACEMENTS. One record per connected member,
+    # carrying the reviewer's own offset/orientation in the project's declared frame.
+    # Reviewer-supplied only: there is no AI path, and an absent list means no placement
+    # was recorded. Each entry's exact shape is validated by
+    # `app.cad_engine.attachment_placement.attachment_placements_from_answer`.
+    attachment_placements: Sequence[dict[str, Any]] | None = None
     confirmed_ai_fields: frozenset[str] = frozenset()
 
     @property
@@ -381,8 +453,11 @@ class ConnectionReviewSupplement:
         """True once the reviewer has decided anything (connection_id alone is not a review decision)."""
         return bool(self.confirmed_ai_fields) or any(
             value is not None for value in (
-                self.review_status, self.connected_member_marks, self.position, self.plate,
+                self.review_status, self.connected_member_marks, self.connection_type,
+                self.welded_joint, self.position, self.plate,
                 self.holes, self.location, self.attachments, self.material,
+                self.plate_mark, self.hole_pattern_owner_mark, self.plate_hole_centres,
+                self.weld_requirement, self.attachment_placements,
             )
         )
 
@@ -398,17 +473,32 @@ class ConnectionReviewPackage:
     extraction: AIExtractedConnection
     supplement: ConnectionReviewSupplement = field(default_factory=ConnectionReviewSupplement)
     known_member_marks: tuple[str, ...] | None = None
+    #: M59 — THIS CONNECTION REQUIRES an explicit reviewed attachment placement. A
+    #: CALLER-SCOPE statement, not an engineering value: it says the connection's
+    #: attachment offset/orientation must be established before geometry. When True the
+    #: gate blocks until a complete placement is supplied, and 7AC offers the placement
+    #: task. False (the default) leaves every existing path unchanged.
+    attachment_placement_required: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.attachment_placement_required, bool):
+            raise TypeError(
+                "attachment_placement_required must be a bool (got "
+                f"{self.attachment_placement_required!r}); a requirement is never coerced.")
 
 
 def create_review_package(
     extraction: AIExtractedConnection,
     supplement: ConnectionReviewSupplement | None = None,
     known_member_marks: Collection[str] | None = None,
+    *,
+    attachment_placement_required: bool = False,
 ) -> ConnectionReviewPackage:
     return ConnectionReviewPackage(
         extraction=extraction,
         supplement=supplement if supplement is not None else ConnectionReviewSupplement(),
         known_member_marks=None if known_member_marks is None else tuple(known_member_marks),
+        attachment_placement_required=attachment_placement_required,
     )
 
 
@@ -546,6 +636,21 @@ def _ai_view(field_name: str, extraction: AIExtractedConnection, known: set[str]
             )
         return copy.deepcopy(plate), copy.deepcopy(plate), None, None
 
+    if field_name == "connection_type":
+        # THE CAPTURED GENERIC DESCRIPTOR. It is preserved VERBATIM as an observation, but
+        # it is NOT a confirmable reviewed type: no candidate is returned, so a reviewer
+        # cannot promote 'welded'/'unspecified' to a reviewed type by confirmation. The
+        # reviewer selects the typed joint value through SELECT_CONNECTION_TYPE.
+        value = extraction.generic_connection_type
+        if value is None:
+            return None, None, None, None
+        if not isinstance(value, str) or not value.strip():
+            return value, None, "MALFORMED_AI_FIELD", (
+                "the AI's connection_type was not a usable string")
+        return value, None, "GENERIC_CONNECTION_TYPE", (
+            "the captured connection type is a generic descriptor, not a reviewed type; "
+            "the reviewer must select the reviewed joint type explicitly")
+
     if field_name == "material":
         if "material" in extraction.malformed_fields:
             raw = copy.deepcopy(extraction.malformed_fields["material"])
@@ -564,8 +669,19 @@ def _ai_view(field_name: str, extraction: AIExtractedConnection, known: set[str]
 def _resolve(package: ConnectionReviewPackage) -> _Resolution:
     extraction, supplement = package.extraction, package.supplement
     known = set(package.known_member_marks) if package.known_member_marks is not None else None
+    # M62 — a location is DERIVED only when the connection explicitly requires attachment
+    # placement, no independent location answer was supplied, and placements are present.
+    # The actual x/y/z/rotation are derived later by the pipeline from the placed member
+    # faces; this layer records the derivation contract and its distinct provenance.
+    location_derived = bool(
+        package.attachment_placement_required
+        and supplement.location is None
+        and supplement.attachment_placements
+    )
     supplied_by_field = {
         "connected_member_marks": supplement.connected_member_marks,
+        "connection_type": supplement.connection_type,
+        "welded_joint": supplement.welded_joint,
         "position": supplement.position,
         "plate": supplement.plate,
         "holes": supplement.holes,
@@ -668,18 +784,134 @@ def _resolve(package: ConnectionReviewPackage) -> _Resolution:
             needs_supplementation=(category == CATEGORY_MISSING), note=note,
         ))
 
+    # M62 — THE DERIVED LOCATION ENTRY. The ordinary loop above saw no supplied location and
+    # marked it MISSING. When the derivation contract holds, the location requirement is
+    # satisfied by the reviewed placements, and the report states that explicitly with its
+    # OWN provenance label — never HUMAN_SUPPLEMENTED, which would claim the reviewer supplied
+    # an independent location. `values["location"]` deliberately remains absent: the numeric
+    # transform is derived by the pipeline from the actual placed faces.
+    if location_derived:
+        frame_id = None
+        for entry in supplement.attachment_placements:
+            if isinstance(entry, Mapping):
+                candidate_frame = entry.get("frame_id")
+                if isinstance(candidate_frame, str) and candidate_frame.strip():
+                    frame_id = candidate_frame
+                    break
+        derived_entry = ReviewFieldEntry(
+            field="location",
+            extraction_status=EXTRACTION_STATUS_AI_NOT_EXTRACTED,
+            # The AI extraction schema has no location value; nothing is invented here.
+            ai_value=None,
+            current_value={
+                "derived_from": "ATTACHMENT_PLACEMENTS",
+                "frame_id": frame_id,
+            },
+            provenance=PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
+            category=CATEGORY_HUMAN_SUPPLEMENTED,
+            needs_supplementation=False,
+            note=(
+                "Derived from the complete reviewed attachment placements and the actual "
+                "placed member faces. This is NOT an independently supplied connection "
+                "location; the pipeline derives the transform and blocks if the placements "
+                "do not state one."),
+        )
+        entries = [derived_entry if entry.field == "location" else entry
+                   for entry in entries]
+        provenance["location"] = PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS
+
+    # M49 — THE REVIEWED WELDED T-JOINT. It is NOT an END_PLATE engineering field: it is the
+    # complete M48 contract carried as one human-supplied value, with its own per-field
+    # provenance inside the mapping. It is shown as HUMAN_SUPPLEMENTED; the dedicated welded
+    # dispatcher, not 7V, is the authority that validates its geometry.
+    welded_joint = supplement.welded_joint
+    if welded_joint is not None:
+        entries.append(ReviewFieldEntry(
+            field="welded_joint",
+            extraction_status=EXTRACTION_STATUS_AI_NOT_EXTRACTED,
+            ai_value=None,
+            current_value=copy.deepcopy(dict(welded_joint)),
+            provenance=PROVENANCE_HUMAN_SUPPLEMENTED,
+            category=CATEGORY_HUMAN_SUPPLEMENTED,
+            needs_supplementation=False,
+            note=(
+                "The complete reviewed welded T-joint specification. Its required per-field "
+                "provenance is carried inside the mapping; the dedicated welded dispatcher "
+                "validates it and never routes it through END_PLATE."
+            ),
+        ))
+        provenance["welded_joint"] = PROVENANCE_HUMAN_SUPPLEMENTED
+
+    # MEMBER-LEVEL REVIEWED VALUES (MVP member review). Deliberately OUTSIDE the
+    # ENGINEERING_FIELDS loop above, and deliberately not added to that vocabulary:
+    # these are member-keyed, not connection-field-keyed, so `_ai_view` has nothing
+    # to say about them and there is no AI value to confirm. They carry
+    # HUMAN_SUPPLEMENTED for the same reason every other supplied value does — the
+    # reviewer supplied them — and an absent mapping carries NO provenance key at
+    # all, so "the reviewer said nothing" is never recorded as a claim.
+    member_statuses = dict(supplement.member_statuses or {})
+    member_lengths = dict(supplement.member_lengths or {})
+    if member_statuses:
+        provenance["member_statuses"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    if member_lengths:
+        provenance["member_lengths"] = PROVENANCE_HUMAN_SUPPLEMENTED
+
+    # EXPLICIT REVIEWED PLATE IDENTITY. Same rule as the member-keyed values above:
+    # present values carry HUMAN_SUPPLEMENTED (the reviewer supplied them — there is
+    # no AI path to confirm), and an absent value carries NO provenance key at all.
+    # Nothing is derived from the plate's dimensions; a plate dict alone leaves both
+    # fields absent.
+    plate_mark = supplement.plate_mark
+    hole_pattern_owner_mark = supplement.hole_pattern_owner_mark
+    plate_hole_centres = supplement.plate_hole_centres
+    if plate_mark is not None:
+        provenance["plate_mark"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    if hole_pattern_owner_mark is not None:
+        provenance["hole_pattern_owner_mark"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    if plate_hole_centres is not None:
+        provenance["plate_hole_centres"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    # The general weld requirement is a HUMAN-OWNED statement with a named source. It has no
+    # AI path at all: the extracted `welds[]` readings stay in the extraction/advisories and
+    # are never turned into this field. An absent requirement records no provenance.
+    weld_requirement = supplement.weld_requirement
+    if weld_requirement is not None:
+        provenance["weld_requirement"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    # M5A — reviewed BOLT CALL-OUTS are human-owned source evidence with no AI path.
+    reviewed_bolt_specifications = tuple(supplement.reviewed_bolt_specifications or ())
+    if reviewed_bolt_specifications:
+        provenance["reviewed_bolt_specifications"] = PROVENANCE_HUMAN_SUPPLEMENTED
+
+    # M59 — EXPLICIT REVIEWED ATTACHMENT PLACEMENTS. Reviewer-supplied only; there is no
+    # AI path, so a present list is HUMAN_SUPPLEMENTED and an absent list records no
+    # provenance. The list is copied verbatim; the gate validates its shape/coverage and
+    # the pipeline validates it against the actual assembly geometry.
+    attachment_placements = copy.deepcopy(list(supplement.attachment_placements or ()))
+    if attachment_placements:
+        provenance["attachment_placements"] = PROVENANCE_HUMAN_SUPPLEMENTED
+
     review_status = supplement.review_status if supplement.review_status is not None \
         else extraction.persisted_review_status
     spec = ReviewedConnectionSpecification(
         connection_id=supplement.connection_id,
         review_status=review_status,
         connected_member_marks=values.get("connected_member_marks") or [],
+        connection_type=values.get("connection_type"),
         position=values.get("position"),
         plate=values.get("plate"),
         holes=values.get("holes"),
         location=values.get("location"),
         attachments=values.get("attachments") or [],
         material=values.get("material"),
+        member_statuses=member_statuses,
+        member_lengths=member_lengths,
+        plate_mark=plate_mark,
+        hole_pattern_owner_mark=hole_pattern_owner_mark,
+        plate_hole_centres=plate_hole_centres,
+        weld_requirement=weld_requirement,
+        reviewed_bolt_specifications=reviewed_bolt_specifications,
+        attachment_placements=attachment_placements,
+        attachment_placement_required=package.attachment_placement_required,
+        location_derived_from_attachment_placements=location_derived,
         source_page=extraction.source_page,
         source_drawing_id=extraction.source_drawing_id,
         provenance=provenance,
@@ -738,8 +970,10 @@ def _advisories(
     notes: dict[str, str] = {}
     if extraction.generic_connection_type is not None:
         notes["generic_connection_type"] = (
-            f"AI connection type {extraction.generic_connection_type!r} is a generic descriptor, not a "
-            "complete connection definition; it selects nothing and defines no geometry."
+            f"AI connection type {extraction.generic_connection_type!r} is the CAPTURED generic "
+            "descriptor, preserved verbatim for audit. It is not a reviewed type, selects no "
+            "geometry, and is never promoted by confirmation; the reviewer selects the reviewed "
+            "connection_type explicitly."
         )
     if extraction.bolts or "bolts" in extraction.malformed_fields:
         sizes = [b.size for b in extraction.bolts if b.size is not None]
@@ -773,6 +1007,35 @@ def build_review_report(package: ConnectionReviewPackage) -> ConnectionReviewRep
     resolution = _resolve(package)
     completeness = _completeness(resolution)
     entries = resolution.entries
+    issues = resolution.issues
+
+    # M49 — A WELDED connection's completeness is NOT the END_PLATE 7V result. Until the
+    # complete reviewed welded T-joint mapping is recorded, the review remains blocked with a
+    # precise issue. The mapping's geometry is validated by the dedicated welded dispatcher;
+    # this layer only enforces its PRESENCE so the review task is visible and cannot be
+    # mistaken for a complete END_PLATE specification.
+    if resolution.spec.connection_type == CONNECTION_TYPE_WELDED:
+        if package.supplement.welded_joint is None:
+            welded_code = "WELDED_JOINT_REQUIRED"
+            welded_message = (
+                "the reviewed connection type is WELDED, but no complete reviewed "
+                "welded-joint specification is recorded. The END_PLATE specification cannot "
+                "substitute for a welded joint; supply the M48 T_JOINT_90 inputs explicitly."
+            )
+        else:
+            welded_code = "WELDED_JOINT_SEPARATE_PATH"
+            welded_message = (
+                "the reviewed connection type is WELDED. The END_PLATE 7V contract is not the "
+                "welded contract and cannot certify this joint; the complete welded mapping is "
+                "recorded and the dedicated welded dispatcher validates its geometry "
+                "separately. This review remains on the END_PLATE contract."
+            )
+        completeness = ReviewedConnectionCompletenessResult(
+            False, None, None, None, welded_message, dict(completeness.provenance),
+        )
+        issues = resolution.issues + (
+            ReviewIssue(welded_code, "welded_joint", welded_message),
+        )
 
     def names(category: str) -> tuple[str, ...]:
         return tuple(e.field for e in entries if e.category == category)
@@ -797,7 +1060,7 @@ def build_review_report(package: ConnectionReviewPackage) -> ConnectionReviewRep
         identity_missing=() if package.supplement.connection_id is not None else ("connection_id",),
         unknown_member_marks=resolution.unknown_member_marks,
         current_unknown_member_marks=resolution.current_unknown_member_marks,
-        issues=resolution.issues,
+        issues=issues,
         state=state,
         state_meaning=READY_FOR_PIPELINE_MEANING,
         completeness=completeness,

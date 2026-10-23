@@ -46,19 +46,26 @@ from pathlib import Path
 from app.cad_engine.exception_resolution import (
     ANSWER_ACKNOWLEDGMENT,
     ANSWER_APPROVE_REVIEW,
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
+    ANSWER_BOLT_CALLOUT_VALUE,
     ANSWER_ATTACHMENTS_VALUE,
     ANSWER_AUTOMATION_CONFIRMATION,
     ANSWER_CONFIRMED_FIELDS,
     ANSWER_CONNECTION_IDENTITY,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_WELDED_JOINT_VALUE,
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_MEMBER_SELECTION,
     ANSWER_PLATE_VALUE,
     ANSWER_POSITION_VALUE,
+    MEMBER_REVIEW_STATUS_CONFIRMED,
     HumanResolution,
 )
+from app.cad_engine.hole_feature_binding import BINDING_KEY, binding_from_answer
 from app.cad_engine.project_workflow import (
     ConnectionAlreadyProcessedError,
     CrossProjectResolutionError,
@@ -181,6 +188,64 @@ def _parse_attachments(text: str, task_id: str):
     return tuple(attachments)
 
 
+def _parse_attachment_placements(text: str, task_id: str):
+    """A JSON array of placement objects -> the ATTACHMENT_PLACEMENT_VALUE payload.
+
+    The shape only: the exception contract and the attachment-placement record remain
+    authoritative for every field, unit, frame and member-identity check.
+    """
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError) as invalid:
+        raise ResolutionInputError(
+            f"task {task_id}: attachment placements must be a JSON array of objects "
+            f"({invalid}).") from invalid
+    if not isinstance(payload, list) or not payload:
+        raise ResolutionInputError(
+            f"task {task_id}: at least one attachment placement object is required.")
+    if not all(isinstance(entry, dict) for entry in payload):
+        raise ResolutionInputError(
+            f"task {task_id}: every attachment placement entry must be a JSON object.")
+    return tuple(payload)
+
+
+def _parse_member_reviews(text: str, task_id: str):
+    """`member_mark|length_mm` lines -> the MEMBER_REVIEW_VALUES payload.
+
+    SHAPED here, not judged: a number that is not a number cannot be shaped and is refused
+    as input, while a number that is zero, negative or absurd is passed through unchanged
+    for the contract's own `_validate_member_review_values` to refuse — exactly as every
+    other answer in this file leaves engineering validity to the layer that owns it.
+
+    The status written is `confirmed` and it is not read from the form. It is the only
+    member review_status the answer records, so a reviewer who types a length for a member
+    has confirmed that member; there is no second choice to offer and none is invented.
+    """
+    reviews = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split("|", 1)
+        if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+            raise ResolutionInputError(
+                f"task {task_id}: member line {line!r} must be 'member_mark|length_mm'."
+            )
+        mark = parts[0].strip()
+        try:
+            length_mm = float(parts[1].strip())
+        except ValueError:
+            raise ResolutionInputError(
+                f"task {task_id}: member {mark!r} has length {parts[1].strip()!r}, which is not "
+                "a number. A length is typed as the drawing states it; it is never estimated, "
+                "never converted and never derived from the drawing's scale."
+            ) from None
+        reviews[mark] = {"status": MEMBER_REVIEW_STATUS_CONFIRMED, "length_mm": length_mm}
+    if not reviews:
+        raise ResolutionInputError(f"task {task_id}: at least one member review is required.")
+    return reviews
+
+
 def _parse_mapping(text: str, task_id: str):
     mapping = {}
     for line in text.splitlines():
@@ -210,6 +275,72 @@ def _comma_list(text: str, task_id: str):
     return values
 
 
+def _hole_answer(task: TaskView, form: dict, names) -> dict:
+    """The reviewed hole values, the literal source callout, and the declared source binding.
+
+    The three inputs stay separate kinds of statement and are joined here: the values mapping
+    is the reviewer's INTERPRETATION, the callout is quoted EVIDENCE (never parsed into a
+    diameter, and never taken from the AI `bolts[].size` reading), and the binding is the
+    declared source address. Shape is validated at this boundary so malformed or incomplete
+    input is refused before any workflow runs; the 7AD contract remains authoritative for
+    whether the address matches the connection's recorded source.
+    """
+    answer = _parse_mapping(form.get(names[0], ""), task.task_id)
+    raw_callout = form.get(names[1], "")
+    raw_binding = form.get(names[2], "")
+    callout = raw_callout.strip() if isinstance(raw_callout, str) else ""
+    binding_text = raw_binding.strip() if isinstance(raw_binding, str) else ""
+
+    binding = answer.get(BINDING_KEY)
+    if binding_text:
+        try:
+            declared = json.loads(binding_text)
+        except ValueError as error:
+            raise ResolutionInputError(
+                f"task {task.task_id}: the source binding must be ONE line of JSON object "
+                f"({error}).") from None
+        if not isinstance(declared, dict):
+            raise ResolutionInputError(
+                f"task {task.task_id}: the source binding must be a JSON object.")
+        if binding is not None and binding != declared:
+            raise ResolutionInputError(
+                f"task {task.task_id}: the values field and the source binding field state "
+                "different bindings; supply one.")
+        binding = declared
+
+    if binding is None:
+        if callout:
+            raise ResolutionInputError(
+                f"task {task.task_id}: a source callout is evidence for a LOCATED feature and "
+                "requires its source binding.")
+        return answer
+    if not isinstance(binding, dict):
+        raise ResolutionInputError(
+            f"task {task.task_id}: the source binding must be a JSON object.")
+
+    if callout:
+        stated = binding.get("source_callout")
+        if stated not in (None, "") and str(stated).strip() != callout:
+            raise ResolutionInputError(
+                f"task {task.task_id}: the source callout field and the binding's "
+                "source_callout disagree; supply one.")
+        binding = {**binding, "source_callout": callout}
+    if not str(binding.get("source_callout") or "").strip():
+        raise ResolutionInputError(
+            f"task {task.task_id}: a source binding must state the literal source callout "
+            "(what the drawing prints).")
+    if answer.get("centres") is None:
+        raise ResolutionInputError(
+            f"task {task.task_id}: a source binding is a statement about a LOCATED hole "
+            "feature and requires explicit centres.")
+    try:
+        binding_from_answer({BINDING_KEY: binding})
+    except ValueError as error:
+        raise ResolutionInputError(f"task {task.task_id}: {error}") from None
+    answer[BINDING_KEY] = binding
+    return answer
+
+
 def parse_task_answer(task: TaskView, form: dict) -> object:
     """One task's submitted form input -> the payload its answer_type requires.
 
@@ -223,7 +354,9 @@ def parse_task_answer(task: TaskView, form: dict) -> object:
     if task.answer_type == ANSWER_ACKNOWLEDGMENT:
         answer = text(0).strip()
         return answer or None
-    if task.answer_type in (ANSWER_CONNECTION_IDENTITY, ANSWER_POSITION_VALUE, ANSWER_MATERIAL_VALUE):
+    if task.answer_type in (
+            ANSWER_CONNECTION_IDENTITY, ANSWER_CONNECTION_TYPE_VALUE,
+            ANSWER_POSITION_VALUE, ANSWER_MATERIAL_VALUE):
         answer = text(0).strip()
         if not answer:
             raise ResolutionInputError(f"task {task.task_id}: a value is required.")
@@ -232,18 +365,68 @@ def parse_task_answer(task: TaskView, form: dict) -> object:
         return _comma_list(text(0), task.task_id)
     if task.answer_type == ANSWER_ATTACHMENTS_VALUE:
         return _parse_attachments(text(0), task.task_id)
+    if task.answer_type == ANSWER_ATTACHMENT_PLACEMENT_VALUE:
+        return _parse_attachment_placements(text(0), task.task_id)
     if task.answer_type == ANSWER_MEMBER_POSITION_ATTACHMENTS:
         marks = _comma_list(text(0), task.task_id)
         position = text(1).strip()
         if not position:
             raise ResolutionInputError(f"task {task.task_id}: a position is required.")
         return (marks, position, _parse_attachments(text(2), task.task_id))
-    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE, ANSWER_LOCATION_VALUE):
+    if task.answer_type == ANSWER_LOCATION_VALUE:
+        return _location_answer(task, form, names)
+    if task.answer_type == ANSWER_HOLES_VALUE:
+        return _hole_answer(task, form, names)
+    if task.answer_type in (
+            ANSWER_PLATE_VALUE, ANSWER_WELDED_JOINT_VALUE, ANSWER_BOLT_CALLOUT_VALUE):
         return _parse_mapping(text(0), task.task_id)
+    if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+        return _parse_member_reviews(text(0), task.task_id)
     raise ResolutionInputError(
         f"task {task.task_id} has answer type {task.answer_type!r}, which this review UI "
         "slice does not support; the connection was not resolved."
     )
+
+
+def _location_answer(task: TaskView, form: dict, names) -> dict:
+    """A location answer, with the frame identity validated at this boundary (STAGE 7J-C).
+
+    The coordinates are returned VERBATIM — never transformed, snapped, rounded or inferred. The
+    frame identity is the one the page SHOWED the reviewer, and the authority is the project's own
+    current frame read here: a stale identity (the frame changed between display and submission)
+    or one naming no frame in force is refused, and no frame is ever silently chosen.
+
+    The frame module is imported HERE rather than at module scope: `app.cad_engine.
+    connection_locations` reaches `app.production_review`, whose package binding imports this
+    module, so a module-level import would close a cycle at import time.
+    """
+    from app.cad_engine.connection_locations import (
+        LOCATION_FRAME_MISSING,
+        LOCATION_FRAME_STALE,
+        LOCATION_FRAME_UNKNOWN,
+        LOCATION_FRAME_UNREADABLE,
+        bind_location_answer_to_current_frame,
+    )
+
+    reasons = {
+        LOCATION_FRAME_MISSING: "the answer carries no coordinate-frame identity",
+        LOCATION_FRAME_UNKNOWN: "the project has no ONE declared coordinate frame in force",
+        LOCATION_FRAME_STALE: "the coordinate frame changed since this page was shown",
+        LOCATION_FRAME_UNREADABLE: "the project's coordinate frame could not be read",
+    }
+    answer = _parse_mapping(form.get(names[0], ""), task.task_id)
+    displayed = form.get(render.location_frame_input_name(task), "")
+    if isinstance(displayed, str) and displayed.strip():
+        answer["frame_id"] = displayed.strip()
+    bound, refusal = bind_location_answer_to_current_frame(
+        answer, project_id=current_workflow().project_id,
+    )
+    if refusal is not None:
+        reason = reasons.get(refusal, refusal)
+        raise ResolutionInputError(
+            f"task {task.task_id}: {reason} — refresh this review and answer again."
+        )
+    return bound
 
 
 def _resolutions_for(package_id: str, form: dict):
@@ -336,15 +519,40 @@ def render_project_page() -> str:
     return render.render_project_page(project_view())
 
 
+def _location_frame_display():
+    """`(frame_id, name)` for the project's declared frame in force, or None.
+
+    STAGE 7J-C. The reviewer must SEE which frame the coordinates will be measured in. A read
+    that fails, or a project with no ONE frame in force, yields None — the page then states that
+    no location can be recorded, rather than showing a frame that is not authoritative.
+    """
+    from app.cad_engine.connection_locations import current_project_frame
+
+    try:
+        frame = current_project_frame(current_workflow().project_id)
+    except Exception:
+        return None
+    if frame is None or not isinstance(frame.frame_id, str) or not frame.frame_id.strip():
+        return None
+    return (frame.frame_id, frame.name)
+
+
 def render_connection_page(package_id: str) -> str:
     if not is_bound():
         return render.render_unbound_page()
+    workflow = current_workflow()
     try:
-        contract = build_connection_review_contract(current_workflow(), package_id)
+        contract = build_connection_review_contract(workflow, package_id)
     except UnknownProjectPackageError as error:
         return render.render_message_page("Unknown connection", str(error))
+    # The SERVER's recorded hash of the source document. It is displayed so the reviewer can
+    # bind to the address they are actually reviewing; it is never presented as verification.
+    source_document_sha256 = getattr(
+        getattr(workflow, "collection", None), "source_document_sha256", None)
     return render.render_connection_detail_page(
-        project_view(), render_connection_view(contract)
+        project_view(), render_connection_view(contract),
+        location_frame=_location_frame_display(),
+        source_document_sha256=source_document_sha256,
     )
 
 

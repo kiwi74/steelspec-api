@@ -72,6 +72,7 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_CONNECTION_IDENTITY,
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_REVIEW_SPECIFICATION,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
     TASK_SELECT_MEMBER,
@@ -208,9 +209,12 @@ def test_rerun_runs_the_genuine_validation_and_7Z_receives_only_7R_evidence(monk
         calls.append("7R:validate")
         return real_validate(assembly)
 
-    def recording_gate(package, *, validation_passed=None, require_confirmation=()):
+    def recording_gate(package, *, validation_passed=None, require_confirmation=(),
+                       source_disagreements=()):
         calls.append(("7Z:gate", validation_passed))
-        return real_gate(package, validation_passed=validation_passed, require_confirmation=require_confirmation)
+        return real_gate(package, validation_passed=validation_passed,
+                         require_confirmation=require_confirmation,
+                         source_disagreements=source_disagreements)
 
     monkeypatch.setattr(automation_pipeline, "validate_reviewed_connection_assembly", recording_validate)
     monkeypatch.setattr(automation_pipeline, "evaluate_automation_gate", recording_gate)
@@ -352,7 +356,9 @@ def test_valid_member_answer_repairs_identity_through_the_chain():
     tasks = _tasks(group)
     built = _resolve(built, tasks[TASK_SELECT_MEMBER], KNOWN_MARKS, evidence="member schedule 7")
     # The remaining tasks of this fixture are the spec/validation acknowledgments.
-    assert set(tasks) - {TASK_SELECT_MEMBER} <= {TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION}
+    assert set(tasks) - {TASK_SELECT_MEMBER} <= {
+        TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION, TASK_REVIEW_MEMBER_VALUES,
+    }
     for task_type in (TASK_REVIEW_SPECIFICATION, TASK_REVIEW_VALIDATION):
         if task_type in tasks:
             built = _resolve(built, tasks[task_type], None)
@@ -686,7 +692,7 @@ def test_real_arkles_approval_only_stays_REVIEW_with_all_blockers_visible():
         assert outcome.decision == AUTOMATION_DECISION_REVIEW
         assert {b.code for b in outcome.before_blockers} == ARKLES_BLOCKER_CODES
         assert _blocks(outcome) == expected_after
-        assert len(outcome.remaining_task_ids) == 7  # 8 tasks: everything but the approval
+        assert len(outcome.remaining_task_ids) == 9  # 10 tasks: everything but the approval
     assert dict(rerun.before_blockers_by_code) == {code: 3 for code in ARKLES_BLOCKER_CODES}
     assert dict(rerun.after_blockers_by_code) == {code: 3 for code in expected_after}
     assert any("REVIEW -> REVIEW" in line for line in rerun.summary)
@@ -838,13 +844,27 @@ def test_resolution_rerun_module_imports_are_pure():
     assert imported == {
         "collections.abc",
         "dataclasses",
+        "typing",
+        "app.cad_engine.attachment_placement",
         "app.cad_engine.automation_gate",
         "app.cad_engine.automation_pipeline",
+        "app.cad_engine.connection_identifier",
         "app.cad_engine.connection_review_package",
         "app.cad_engine.exception_resolution",
+        # Located-hole source binding (added after the pin): a pure contract module.
+        "app.cad_engine.hole_feature_binding",
+        # M5A — the reviewed bolt call-out binding contract; pure (stdlib + reviewed_core +
+        # source_address), so the rerun can validate/bind without a drawing or CAD entry.
+        "app.cad_engine.bolt_specification",
+        # M7 — the pure reviewed plate-outline binding contract.
+        "app.cad_engine.plate_outline",
+        "app.cad_engine.reviewed_core",
         "app.cad_engine.placement",
         "app.cad_engine.project_automation",
         "app.cad_engine.project_connection_review",
+        # Pre-existing reviewed-weld-requirement seam (added before this milestone); the
+        # pin was already stale when M46 arrived.
+        "app.cad_engine.weld_requirements",
     }
     # No network, no AI, no config, no web/db/UI, no drawing, no CAD entry beyond the 7AA seam.
     assert "http" not in source.lower()

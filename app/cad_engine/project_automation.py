@@ -211,6 +211,8 @@ def evaluate_project_for_automation(
     member_placements: Mapping[str, MemberPlacement] | None = None,
     section_matcher: object = None,
     require_confirmation_by_package_id: Mapping[str, Sequence[str]] | None = None,
+    plate_joint_reader: object = None,
+    source_disagreements_by_package_id: Mapping[str, Sequence[tuple[str, str]]] | None = None,
 ) -> ProjectAutomationResult:
     """
     Runs the existing per-connection automation pipeline (7AA — which
@@ -256,6 +258,20 @@ def evaluate_project_for_automation(
             "confirmation items address existing candidates only."
         )
 
+    # SOURCE-EVIDENCE disagreements, keyed by review_package_id and supplied as PLAIN DATA (7AB
+    # imports no evidence-quality layer, by its own fence). A mis-keyed mapping is refused loudly
+    # rather than silently ignored — the same rule the confirmation map above follows, and for the
+    # same reason: a disagreement that addressed nothing would read as a connection that had none.
+    disagreement_items = source_disagreements_by_package_id or {}
+    unknown_disagreement_ids = sorted(
+        set(disagreement_items) - {c.review_package_id for c in collection.candidates})
+    if unknown_disagreement_ids:
+        raise ValueError(
+            f"source_disagreements_by_package_id names unknown review_package_id(s) "
+            f"{unknown_disagreement_ids}; source-evidence disagreements address existing "
+            "candidates only."
+        )
+
     outcomes: list[ProjectConnectionAutomationOutcome] = []
     for candidate in collection.candidates:
         pipeline_result = evaluate_reviewed_connection_for_automation(
@@ -264,6 +280,13 @@ def evaluate_project_for_automation(
             member_placements=member_placements,
             section_matcher=section_matcher,
             require_confirmation=confirmation_items.get(candidate.review_package_id, ()),
+            plate_joint_reader=plate_joint_reader,
+            # SOURCE-EVIDENCE disagreements, supplied as PLAIN DATA and addressed by the exact
+            # review_package_id. 7AB imports no evidence-quality layer (its own fence), so the
+            # caller states the pairs; a candidate the mapping does not name gets none, and a key
+            # that names no candidate was refused above — a disagreement never lands on a
+            # connection it was not stated for.
+            source_disagreements=disagreement_items.get(candidate.review_package_id, ()),
         )
         gate = pipeline_result.automation_gate_result
         outcomes.append(ProjectConnectionAutomationOutcome(

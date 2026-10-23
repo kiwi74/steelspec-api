@@ -79,6 +79,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -598,6 +599,15 @@ SNAPSHOT_REFUSED_DUPLICATE_PACKAGE_ID = "SNAPSHOT_REFUSED_DUPLICATE_PACKAGE_ID"
 # only reads codes still loses nothing.
 SNAPSHOT_REFUSED_PRIOR_REVISION_DIVERGED = "SNAPSHOT_REFUSED_PRIOR_REVISION_DIVERGED"
 
+# M67H — the durable artifact reference is either COMPLETE or ABSENT. A path without
+# its digest is not a reference, and a digest without its path is not an address.
+SNAPSHOT_REFUSED_ARTIFACT_REFERENCE = "SNAPSHOT_REFUSED_ARTIFACT_REFERENCE"
+
+# M67H — a project-scoped READ met more than one review instance at one revision and
+# was named none. Choosing one header, or merging their items, would attribute one
+# instance's artifact reference to another. The read is refused rather than guessed.
+SNAPSHOT_REFUSED_INSTANCE_AMBIGUOUS = "SNAPSHOT_REFUSED_INSTANCE_AMBIGUOUS"
+
 
 class SnapshotRefused(ValueError):
     """
@@ -610,6 +620,74 @@ class SnapshotRefused(ValueError):
         super().__init__(f"{code}: {statement}")
         self.code = code
         self.statement = statement
+
+
+# ======================================================================================
+# 4b. M67H — the durable artifact reference: a pair or nothing, never a half-address.
+# ======================================================================================
+#: The digest shape the wire already enforces (`_wire_hash`) and the M51A table already
+#: uses. Lower-case only: an upper-case digest is a different string, and storing one
+#: would make a byte-for-byte comparison fail for a reason that is only typography.
+_DURABLE_SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
+_DURABLE_PATH_MAX = 1024
+_DURABLE_LEAF = "fabrication.pdf"
+
+
+def _durable_pair(
+    path: object, sha256: object, *, where: str
+) -> tuple[str | None, str | None]:
+    """Validate ONE durable artifact reference, or refuse it by name.
+
+    The pair is COMPLETE or ABSENT. The path is the Storage object identity
+    `<owner>/<project>/<segment>/fabrication.pdf` — never a local working path,
+    never an absolute path and never a path containing a dot segment. A local
+    path in this column would present an artefact nobody outside this process
+    can open as if it were durable; that is the confusion these columns exist
+    to end.
+    """
+    if path is None and sha256 is None:
+        return None, None
+    if path is None or sha256 is None:
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: the durable artifact reference half-states its address "
+            f"(path={path!r}, sha256={sha256!r}). A path without its verified digest, "
+            "or a digest without a path, is not a reference and is never recorded",
+        )
+    if (
+        not isinstance(path, str)
+        or not path
+        or path != path.strip()
+        or len(path) > _DURABLE_PATH_MAX
+        or path.startswith("/")
+        or "\\" in path
+        or "\x00" in path
+    ):
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: {path!r} is not a durable Storage object identity; a local, "
+            "absolute or malformed path is never recorded as durable",
+        )
+    parts = path.split("/")
+    if len(parts) != 4 or any(part in ("", ".", "..") for part in parts):
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: {path!r} is not a durable Storage object identity of the form "
+            "<owner>/<project>/<segment>/fabrication.pdf",
+        )
+    if parts[-1] != _DURABLE_LEAF:
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: {path!r} does not name {_DURABLE_LEAF}; a connection artifact "
+            "reference never names another object",
+        )
+    if not isinstance(sha256, str) or not _DURABLE_SHA256.fullmatch(sha256):
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: sha256={sha256!r} is not a lower-case 64-hex digest; the "
+            "reference records the digest of the verified bytes or records nothing",
+        )
+    return path, sha256
 
 
 # ======================================================================================
@@ -632,6 +710,14 @@ class ReviewSnapshotItem:
     provenance: dict
     tasks: tuple[dict, ...]
     generated_files: tuple[str, ...]
+    #: M67H — the durable Storage identity of THIS connection's verified artifact at
+    #: this revision, and the digest of the exact bytes handed to the upload. Both are
+    #: None together (no durable artifact was produced) and defaulted so every
+    #: construction that predates M67H, including every test double, is unchanged.
+    #: They are deliberately NOT part of `ITEM_TABLE_COLUMNS`: that tuple is the J21/7AK
+    #: design declaration, and these are an additive delivery fact read with `.get()`.
+    durable_artifact_path: str | None = None
+    durable_artifact_sha256: str | None = None
 
     def __post_init__(self) -> None:
         # Payloads are snapshotted at creation (the 7AC precedent): a later mutation of the
@@ -639,6 +725,11 @@ class ReviewSnapshotItem:
         for name in ("ai_readings", "evidence", "provenance"):
             object.__setattr__(self, name, copy.deepcopy(getattr(self, name)))
         object.__setattr__(self, "tasks", copy.deepcopy(self.tasks))
+        _durable_pair(
+            self.durable_artifact_path,
+            self.durable_artifact_sha256,
+            where=f"snapshot item {self.review_package_id!r}",
+        )
 
 
 @dataclass(frozen=True)
@@ -697,6 +788,12 @@ class ReviewSnapshot:
     # table existed reads back with none either. An empty tuple here means "none are
     # recorded", which the contract states as UNCITED rather than as an absence of a claim.
     citations: tuple[ReviewFieldCitation, ...] = ()
+    #: M67H — the review instance this revision was recorded against, when the store
+    #: states one. Defaulted and last, so every positional/existing construction is
+    #: unchanged. It is the instance attribution a readback reports; it is NEVER
+    #: derived from `projects.fab_drawings_pdf_path`, which is a project-level
+    #: last-write convenience and carries no attribution.
+    review_instance_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "evidence_identity", copy.deepcopy(self.evidence_identity))
@@ -763,6 +860,11 @@ class ReviewSnapshot:
                 "provenance": copy.deepcopy(item.provenance),
                 "tasks": copy.deepcopy(list(item.tasks)),
                 "generated_files": list(item.generated_files),
+                # M67H — written together with the item row, inside the same RPC
+                # transaction as the revision. NULL is "no durable artifact was
+                # produced for this connection at this revision", never "unknown".
+                "durable_artifact_path": item.durable_artifact_path,
+                "durable_artifact_sha256": item.durable_artifact_sha256,
             }
             for item in self.items
         )
@@ -789,6 +891,10 @@ def _task_payload(task, *, where: str) -> dict:
         # it is the task model's own statement and is never re-derived from the task type
         # here, so a value the model did not state cannot appear in a stored payload.
         "field_name": task.field_name,
+        # M8F — the placement task's structured assembly reference. Written for every
+        # task (None elsewhere) so an OPEN placement task can be re-emitted without
+        # reading its question prose.
+        "assembly_reference": task.assembly_reference,
         "status": task.status,
         "resolution": None if resolution is None else {
             "task_id": resolution.task_id,
@@ -818,9 +924,79 @@ def _evidence_with_origin(
     return with_origin(evidence, origin)
 
 
+#: The versioned per-item production-stage record. It lives INSIDE the existing `evidence`
+#: JSON object, which every live writer copies whole (`v_item->'evidence'`), so it is
+#: persisted atomically with the revision without a schema change. A pre-milestone row has
+#: no key and reads as "no stage evidence recorded"; it is never synthesised.
+STAGE_EVIDENCE_KEY = "production_stages"
+
+#: The per-connection POINTER OBSERVATION record, carried inside the same stage JSON.
+#:
+#: The project pointer is one last-write column, written AFTER the revision commits, so a
+#: revision can never record its own pointer-write result and an item row is append-only.
+#: What a later scoped request CAN truthfully record is the observation it makes before
+#: overwriting the column: at revision R the column still held connection X's recorded
+#: durable path. That observation is attached to X's carried stage (a new item row of
+#: revision R), survives later overwrites, and is never read as the project's CURRENT
+#: pointer. Absence means UNKNOWN, and the package gate fails closed on it.
+POINTER_ATTESTATION_KEY = "pointer_attestation"
+POINTER_ATTESTATION_CONTRACT = "pointer_attestation.v1"
+POINTER_ATTESTATION_OBSERVATION = "PROJECT_POINTER_EQUALS_DURABLE_PATH"
+
+
+def _attach_pointer_attestation(
+    stage: Any, observation: Any, *, state, revision: int, where: str,
+) -> Any:
+    """The carried stage with this revision's pointer observation attached.
+
+    The observation is accepted only for an UNTOUCHED connection whose carried stage
+    names exactly the connection, package, producing revision and durable path the
+    observation claims. It is attached to a copy; the prior revision's object is never
+    mutated. Anything else is refused rather than recorded as attribution.
+    """
+    if not isinstance(observation, Mapping) or not isinstance(stage, Mapping):
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: the pointer observation or the carried stage is not a mapping")
+    entries = stage.get("durable_artifacts") or ()
+    primary = next(
+        (entry for entry in entries
+         if isinstance(entry, Mapping)
+         and entry.get("artifact_index", entry.get("index")) == 0),
+        None)
+    binding = stage.get("binding") or {}
+    producing = stage.get("processed_revision")
+    if (
+        observation.get("contract") != POINTER_ATTESTATION_CONTRACT
+        or observation.get("observation") != POINTER_ATTESTATION_OBSERVATION
+        or observation.get("attested") is not True
+        or observation.get("connection_id") != state.connection_id
+        or observation.get("review_package_id") != state.package_id
+        or observation.get("producing_revision") != producing
+        or observation.get("observed_at_revision") != revision
+        or observation.get("artifact_index") != 0
+        or binding.get("review_package_id") != state.package_id
+        or binding.get("connection_id") != state.connection_id
+        or binding.get("review_revision") != producing
+        or not isinstance(primary, Mapping)
+        or observation.get("durable_path") != primary.get("durable_path")
+        or observation.get("sha256") != primary.get("sha256")
+    ):
+        raise SnapshotRefused(
+            SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+            f"{where}: the pointer observation does not match the carried stage's "
+            "connection, package, producing revision, durable path or digest")
+    new_stage = copy.deepcopy(dict(stage))
+    new_stage[POINTER_ATTESTATION_KEY] = copy.deepcopy(dict(observation))
+    return new_stage
+
+
 def _item_from_stages(
     state: ProjectConnectionState, *, extraction, report, group, where: str,
     origin: CandidateOrigin | None = None,
+    durable_artifact_path: str | None = None,
+    durable_artifact_sha256: str | None = None,
+    stage_evidence: Mapping[str, Any] | None = None,
 ) -> ReviewSnapshotItem:
     """One item, built from the genuine stage results — the only way an item can exist.
 
@@ -879,6 +1055,9 @@ def _item_from_stages(
                                          where=f"{where}.evidence.detail_reference"),
             "grid_reference": _payload(extraction.grid_reference,
                                        where=f"{where}.evidence.grid_reference"),
+            **({STAGE_EVIDENCE_KEY: _payload(dict(stage_evidence),
+                                             where=f"{where}.evidence.production_stages")}
+               if stage_evidence is not None else {}),
         }, origin, where=where),
         provenance=_payload(dict(report.provenance), where=f"{where}.provenance"),
         tasks=tuple(
@@ -886,7 +1065,39 @@ def _item_from_stages(
             for index, task in enumerate(group.tasks)
         ),
         generated_files=tuple(state.generated_files),
+        durable_artifact_path=durable_artifact_path,
+        durable_artifact_sha256=durable_artifact_sha256,
     )
+
+
+def _durable_for_item(
+    prior_item: ReviewSnapshotItem | None,
+    supplied: tuple[str | None, str | None] | None,
+    *,
+    named: bool,
+    where: str,
+) -> tuple[str | None, str | None]:
+    """The durable reference ONE item records at this revision (M67H).
+
+    Three cases, and nothing between them:
+
+      * this revision NAMED the package (`named=True`): record exactly what it
+        stored, including an explicit `(None, None)`. A connection processed here
+        that produced no artifact must not keep an older address as though this
+        revision had produced that artifact again.
+      * this revision did not name it and a prior revision exists: carry the prior
+        item's pair VERBATIM. The artifact was not re-produced, so the address
+        recorded when it was produced is still its address.
+      * neither: nothing is recorded. `(None, None)` is "no durable reference at
+        this revision", never an invented one.
+    """
+    if named:
+        if supplied is None:  # defensive: the caller checked membership
+            return None, None
+        return _durable_pair(*supplied, where=where)
+    if prior_item is not None:
+        return prior_item.durable_artifact_path, prior_item.durable_artifact_sha256
+    return None, None
 
 
 def _carried_origin(
@@ -950,6 +1161,10 @@ def build_review_snapshot(
     evidence_run_ids: Sequence[str] = (),
     previous_revision: int | None = None,
     prior_items: Mapping[str, ReviewSnapshotItem] | None = None,
+    durable_references: Mapping[str, tuple[str | None, str | None]] | None = None,
+    review_instance_id: str | None = None,
+    stage_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+    pointer_observations: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ReviewSnapshot:
     """
     Builds the persistable snapshot of one genuine `ProjectWorkflowState`.
@@ -986,6 +1201,16 @@ def build_review_snapshot(
     A prior revision that cannot be read back is a refusal at the caller, never a
     fallback to None here: reconstructing "no prior" from an unreadable prior is exactly
     the substitution this argument exists to prevent.
+
+    `durable_references` (M67H) maps ONE `review_package_id` to the
+    `(durable_path, sha256)` pair this request stored for it, including the explicit
+    `(None, None)` of a connection it processed but for which it stored nothing. A
+    package NOT named here carries its prior revision's pair verbatim — its artifact
+    was not produced again, so the address recorded then is still its address. A
+    package named here records exactly what this revision stored; it never silently
+    inherits an older address for an artifact this revision did not produce.
+    `review_instance_id` (M67H) makes the returned snapshot state the chain it belongs
+    to; it is transport, never a value derived from the project pointer.
     """
     if not isinstance(workflow, ProjectWorkflowState):
         raise TypeError(
@@ -1067,9 +1292,54 @@ def build_review_snapshot(
                 "project picture.",
             )
 
+    # M67H — the supplied references must name a connection THIS revision contains. A
+    # key for another package would write one connection's artifact address onto
+    # another row, which no reader could detect afterwards.
+    if durable_references is not None:
+        unknown_refs = sorted(set(durable_references) - set(package_ids))
+        if unknown_refs:
+            raise SnapshotRefused(
+                SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+                f"durable_references names {unknown_refs}, which are not review packages of "
+                f"this revision ({sorted(package_ids)}); an artifact address is recorded "
+                "against the item it was produced for and no other",
+            )
+        for package_id, pair in durable_references.items():
+            if not isinstance(pair, tuple) or len(pair) != 2:
+                raise SnapshotRefused(
+                    SNAPSHOT_REFUSED_ARTIFACT_REFERENCE,
+                    f"durable_references[{package_id!r}] is {pair!r}, not a "
+                    "(durable_path, sha256) pair; a reference is stated whole or not at all",
+                )
+
+    if stage_evidence is not None:
+        unknown_stage = sorted(set(stage_evidence) - set(package_ids))
+        if unknown_stage:
+            raise SnapshotRefused(
+                SNAPSHOT_REFUSED_UNREPRESENTABLE,
+                f"stage_evidence names {unknown_stage}, which are not review packages of "
+                f"this revision ({sorted(package_ids)}); stage evidence is recorded against "
+                "the item it was produced for and no other",
+            )
+
     items = []
     for index, state in enumerate(workflow.connections):
         where = f"{project_id}@{revision}.{state.package_id}"
+        if durable_references is not None and state.package_id in durable_references:
+            durable_path, durable_sha = _durable_for_item(
+                prior_items[state.package_id] if prior_items is not None else None,
+                durable_references[state.package_id],
+                named=True,
+                where=f"{where}.durable_artifact",
+            )
+        elif prior_items is not None:
+            durable_path, durable_sha = _durable_for_item(
+                prior_items[state.package_id], None,
+                named=False,
+                where=f"{where}.durable_artifact",
+            )
+        else:
+            durable_path = durable_sha = None
         candidate = next(
             (c for c in collection.candidates if c.review_package_id == state.package_id), None
         )
@@ -1102,11 +1372,35 @@ def build_review_snapshot(
                 touched=state.last_processed_revision == revision,
                 where=where,
             )
+        # The stage record is written only by the revision that genuinely produced it;
+        # an untouched connection carries its prior revision's record verbatim.
+        carried_stage = None
+        if stage_evidence is not None and state.package_id in stage_evidence:
+            carried_stage = stage_evidence[state.package_id]
+        elif prior_items is not None:
+            carried_stage = prior_items[state.package_id].evidence.get(STAGE_EVIDENCE_KEY)
+        if pointer_observations is not None \
+                and state.package_id in pointer_observations:
+            # Only an UNTOUCHED connection can be attested: the addressed connection's
+            # pointer write happens after this revision commits, so no later revision can
+            # honestly attach a write receipt to it here.
+            if state.last_processed_revision == revision:
+                raise SnapshotRefused(
+                    SNAPSHOT_REFUSED_UNREPRESENTABLE,
+                    f"{where}: a pointer observation may not be attached to the "
+                    "connection this revision processed; its pointer write has not "
+                    "happened yet")
+            carried_stage = _attach_pointer_attestation(
+                carried_stage, pointer_observations[state.package_id],
+                state=state, revision=revision, where=where)
         try:
             items.append(_item_from_stages(
                 state, extraction=package.extraction,
                 report=build_review_report(package), group=group, where=where,
                 origin=origin,
+                durable_artifact_path=durable_path,
+                durable_artifact_sha256=durable_sha,
+                stage_evidence=carried_stage,
             ))
         except SnapshotRefused:
             raise
@@ -1122,6 +1416,7 @@ def build_review_snapshot(
         evidence_identity=evidence_identity(evidence_rows),
         evidence_run_ids=tuple(str(run_id) for run_id in evidence_run_ids),
         items=tuple(items),
+        review_instance_id=review_instance_id,
     )
 
 
@@ -1152,6 +1447,13 @@ def snapshot_item_from_row(row: Mapping[str, Any]) -> ReviewSnapshotItem:
         provenance=_decode(row["provenance"]),
         tasks=tuple(_decode(row["tasks"])),
         generated_files=tuple(_decode(row["generated_files"])),
+        # M67H — read with `.get`, so a row served by a deployment whose schema
+        # predates the columns reads as "no durable reference recorded" instead of
+        # failing every replay. A present NULL and an absent column are both the
+        # honest "not recorded"; neither is ever promoted from `generated_files`,
+        # which carries LOCAL working paths.
+        durable_artifact_path=row.get("durable_artifact_path"),
+        durable_artifact_sha256=row.get("durable_artifact_sha256"),
     )
 
 
@@ -1199,6 +1501,7 @@ def snapshot_from_rows(
         evidence_identity=_decode(header["evidence_identity"]),
         evidence_run_ids=tuple(_decode(header["evidence_run_ids"])),
         items=tuple(snapshot_item_from_row(row) for row in items),
+        review_instance_id=header.get("review_instance_id"),
     )
 
 
@@ -1233,6 +1536,7 @@ def _task_from_row(row: Mapping[str, Any]) -> ExceptionResolutionTask:
         # A payload that states a value outside ENGINEERING_FIELDS is REFUSED by the task
         # model itself; it is never dropped, coerced or read as "no field".
         field_name=row.get("field_name"),
+        assembly_reference=row.get("assembly_reference"),
         status=row["status"],
         resolution=None if resolution is None else HumanResolution(
             task_id=resolution["task_id"],

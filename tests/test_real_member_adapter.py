@@ -69,17 +69,20 @@ FULL_UB_SECTION = {
 # mirroring the real current steel_sections reference table.
 INCOMPLETE_PFC_SECTION = {"name": "250PFC", "family": "PFC", "weight_per_metre": 35.5}
 
-# A matched section whose family has no CAD profile builder at all (UC is
-# real-world common but genuinely unsupported by app.cad_engine.sections
-# today — see test_arkles_strand.py's P3/200UC46 rows).
-UNSUPPORTED_FAMILY_SECTION = {"name": "200UC46.2", "family": "UC", "weight_per_metre": 46.2}
+# A matched section whose family has no CAD profile builder at all. CHS is
+# carried by the live catalogue vocabulary but genuinely unsupported by
+# app.cad_engine.sections (M66 added UC; CHS/UA remain unbuilt).
+UNSUPPORTED_FAMILY_SECTION = {
+    "name": "219.1x8.0CHS", "family": "CHS", "outside_diameter": 219.1,
+    "thickness": 8.0, "weight_per_metre": 41.7,
+}
 
 
 def make_matcher() -> FakeSectionMatcher:
     return FakeSectionMatcher({
         "310UB40": FULL_UB_SECTION,
         "250PFC": INCOMPLETE_PFC_SECTION,
-        "200UC46.2": UNSUPPORTED_FAMILY_SECTION,
+        "219.1X8.0CHS": UNSUPPORTED_FAMILY_SECTION,
     })
 
 
@@ -176,7 +179,7 @@ def test_unmatched_section_is_rejected_not_substituted():
 
 
 def test_matched_but_unsupported_family_is_rejected():
-    row = make_real_member_row(section_name="200UC46.2")  # matches, but family UC has no CAD builder
+    row = make_real_member_row(section_name="219.1x8.0CHS")  # matches, but CHS has no CAD builder
     with pytest.raises(GeometryValidationError, match="no supported CAD profile builder"):
         real_member_to_validated_member(row, make_matcher())
 
@@ -459,7 +462,7 @@ def test_primary_shaped_member_with_missing_length_never_produces_a_solid():
 # === Definition-of-done 12: unsupported section on the primary-shaped fixture
 # still prevents CAD generation, no substitution ===
 def test_primary_shaped_member_with_unsupported_section_never_produces_a_solid():
-    row = make_primary_7b_row(section_name="200UC46.2")  # matched, but UC has no CAD builder
+    row = make_primary_7b_row(section_name="219.1x8.0CHS")  # matched, but CHS has no CAD builder
     with pytest.raises(GeometryValidationError, match="no supported CAD profile builder"):
         real_member_to_validated_member(row, make_matcher())
 
@@ -695,7 +698,7 @@ def test_missing_length_produces_no_pdf(tmp_path):
 
 # === Definition-of-done 16: unsupported section produces no CAD and no PDF ===
 def test_unsupported_section_produces_no_pdf(tmp_path):
-    row = make_primary_7c_row(section_name="200UC46.2")  # matched, but UC has no CAD builder
+    row = make_primary_7c_row(section_name="219.1x8.0CHS")  # matched, but CHS has no CAD builder
     out_path = tmp_path / "should_not_exist.pdf"
 
     with pytest.raises(GeometryValidationError, match="no supported CAD profile builder"):

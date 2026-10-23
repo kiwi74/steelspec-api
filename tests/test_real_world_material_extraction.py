@@ -69,8 +69,10 @@ from app.cad_engine.connection_review_package import build_review_report
 from app.cad_engine.drawing_dispatch import OUTPUT_STATUS_GENERATED
 from app.cad_engine.drawing_output_verification import VERIFICATION_STATUS_VERIFIED
 from app.cad_engine.errors import GeometryValidationError
+from app.cad_engine.plate_joint_readiness import JointDecisionRead
 from app.cad_engine.exception_resolution import (
     ANSWER_CONFIRMED_FIELDS,
+    ANSWER_MEMBER_SELECTION,
     TASK_COMPLETE_REVIEW,
     TASK_CONFIRM_AI_VALUES,
     TASK_PROVIDE_CONNECTION_IDENTITY,
@@ -80,6 +82,8 @@ from app.cad_engine.exception_resolution import (
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_SELECT_MEMBER,
     TASK_SELECT_POSITION,
     HumanResolution,
     build_exception_resolution_package,
@@ -356,12 +360,16 @@ SELBY_MEMBER_PLACEMENTS = {
 
 SELBY_ANSWERS_BY_TASK_TYPE = {
     TASK_COMPLETE_REVIEW: None,
+    # M46 — an explicit selection of the two Selby members, not a confirmation.
+    TASK_SELECT_MEMBER: ("001", "PL028"),
+    # M47 — the reviewed joint type; the captured generic descriptor is not a reviewed type.
+    TASK_SELECT_CONNECTION_TYPE: "BOLTED_AND_WELDED",
     TASK_SELECT_POSITION: "END",
     TASK_SELECT_ATTACHMENT: [
         {"member_mark": "001", "surface_reference": "END"},
         {"member_mark": "PL028", "surface_reference": "START"},
     ],
-    TASK_CONFIRM_AI_VALUES: ("connected_member_marks", "material"),
+    TASK_CONFIRM_AI_VALUES: ("material",),
     TASK_PROVIDE_PLATE: {"type": "end_plate", "thickness_mm": 12.0,
                          "width_mm": 250.0, "depth_mm": 155.0},
     # Holes that genuinely fit the 250 x 155 plate (every circle fully inside
@@ -393,10 +401,35 @@ def _conn(acceptance, package_id):
     return next(c for c in acceptance.connections if c.package_id == package_id)
 
 
-def _selby_journey(output_dir):
+def _page1_joint_decision(plate_mark):
+    """Page 1's plate joint, as the decision store holds it — the same HUMAN-SUPPLIED TEST DATA
+    convention this journey's other reviewed values use (its plate, holes, location, attachments).
+    J63J3 made a resolved joint decision a PREREQUISITE of the assembly: the pipeline reads it
+    from the store and will not place a plate without one.
+    """
+    return {
+        "project_id": SELBY_JOURNEY_PROJECT_ID, "plate_mark": plate_mark, "carrier_mark": "001",
+        "decision_kind": "RESOLVED_HUMAN",
+        "rationale": "HUMAN-SUPPLIED TEST DATA (Selby page-1 reviewer fixture)",
+        "joint_face_statement": "welded to the carrier's web, fillet all round (reviewer fixture)",
+        "datum_statement": "measured from the carrier's start end (reviewer fixture)",
+        "datum_offset_mm": None, "evidence_document_id": None, "evidence_page": None,
+        "review_revision": 0,
+    }
+
+
+def _page1_joint_decisions(plate_mark):
+    """The authoritative reader the pipeline consumes: the store's own answer for one plate."""
+    return JointDecisionRead(decisions=(_page1_joint_decision(plate_mark),), store_read=True)
+
+
+def _selby_journey(output_dir, *, reviewed_weld_requirement=None):
     """The genuine page-1 journey: real capture entry (verbatim) -> 7Y intake
     -> 7AB -> 7AC tasks -> human resolutions -> 7AD rerun -> 7AA/7Z -> 7AE ->
-    7AF -> 7AG. Returns the pieces the tests assert on."""
+    7AF -> 7AG. Returns the pieces the tests assert on.
+
+    `reviewed_weld_requirement=None` is the unchanged default; a supplied
+    `WeldRequirement` is the explicit human-review seam for the general weld note."""
     data = json.loads(CAPTURE_PATH.read_text())
     page1 = copy.deepcopy(data[0])
     marks = tuple(m["mark"] for m in page1["raw_members"])
@@ -417,10 +450,12 @@ def _selby_journey(output_dir):
         member_rows=SELBY_MEMBER_ROWS,
         member_placements=SELBY_MEMBER_PLACEMENTS,
         section_matcher=SelbySectionMatcher(),
+        plate_joint_reader=_page1_joint_decisions,
     )
     workflow = workflow_module.resolve_project_connection(
         workflow, package_id=SELBY_PACKAGE_ID,
         resolutions=_selby_reviewer_resolutions(group), output_dir=output_dir,
+        reviewed_weld_requirement=reviewed_weld_requirement,
     )
     return SimpleNamespace(page1=page1, marks=marks, intake=intake,
                            initial=initial, built=built, group=group,
@@ -485,10 +520,14 @@ class TestRealMaterialJourney:
         assert report.provenance["material"] == PROVENANCE_AI_EXTRACTED
         confirm = _tasks(selby_journey.group)[TASK_CONFIRM_AI_VALUES]
         assert confirm.answer_type == ANSWER_CONFIRMED_FIELDS
-        # both pending AI fields await confirmation; the material value is the
-        # capture's own, verbatim.
+        # The material value is the capture's own, verbatim, and remains a confirmation.
         assert dict(confirm.current_ai_value)["material"] == SELBY_MATERIAL
-        assert "connected_member_marks" in dict(confirm.current_ai_value)
+        # M46 — the member set is an EXPLICIT SELECTION, never a confirmation of the AI's
+        # candidates, so it is not on the confirm task.
+        assert "connected_member_marks" not in dict(confirm.current_ai_value)
+        member_task = _tasks(selby_journey.group)[TASK_SELECT_MEMBER]
+        assert member_task.answer_type == ANSWER_MEMBER_SELECTION
+        assert member_task.current_ai_value == ["001", "PL028"]
 
     def test_human_confirmation_yields_human_reviewed_with_value_unchanged(
             self, selby_journey):

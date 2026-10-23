@@ -105,7 +105,12 @@ def flatten_reference(pages):
         get = (lambda k, p=p: p.get(k)) if isinstance(p, dict) else (lambda k, p=p: getattr(p, k, None))
         for c in get("raw_connections") or []:
             if isinstance(c, dict):
-                flat.append({**c, "page_num": get("page_number")})
+                flat.append({
+                    **c,
+                    "page_num": get("page_number"),
+                    "source_drawing_number": get("drawing_number"),
+                    "source_revision": get("revision"),
+                })
     return flat
 
 
@@ -321,13 +326,23 @@ def test_absent_source_information_stays_absent_not_invented():
     assert set(row.source_gaps) == {"source_page", "detail_reference", "grid_reference"}
 
 
-def test_identity_comes_from_the_caller_and_the_drawing_number_from_page_one_only():
+def test_identity_comes_from_the_caller_and_each_page_keeps_its_own_drawing_number():
     intake = intake_page_extractions(synthetic_pages(), project_id="PROJECT-X", source_drawing_id="DRAWING-X")
-    ex = intake.collection.candidates[2].extraction                                 # a candidate from page 5
-    assert (ex.project_id, ex.source_drawing_id, ex.drawing_number) == ("PROJECT-X", "DRAWING-X", "S101")
-    no_page_one = [SimpleNamespace(page_number=4, drawing_number="S999",
+    first = intake.collection.candidates[0].extraction                             # page 1
+    last = intake.collection.candidates[2].extraction                              # page 5
+    assert (first.project_id, first.source_drawing_id, first.drawing_number) == (
+        "PROJECT-X", "DRAWING-X", "S101")
+    assert first.source_revision == "A"
+    # Page 5 states no drawing number/revision of its own; it does not inherit page 1's.
+    assert (last.project_id, last.source_drawing_id, last.drawing_number) == (
+        "PROJECT-X", "DRAWING-X", None)
+    assert last.source_revision is None
+
+    no_page_one = [SimpleNamespace(page_number=4, drawing_number="S999", revision="B",
                                    raw_connections=[synthetic_connection(["A", "B"], "D1")], parse_failed=False)]
-    assert intake_page_extractions(no_page_one).collection.candidates[0].extraction.drawing_number is None
+    candidate = intake_page_extractions(no_page_one).collection.candidates[0].extraction
+    assert candidate.drawing_number == "S999"
+    assert candidate.source_revision == "B"
 
 
 def test_parse_failed_pages_are_recorded_and_never_treated_as_read_and_empty():

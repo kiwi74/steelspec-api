@@ -89,8 +89,13 @@ from app.cad_engine.review_view_model import (
 )
 from app.engineering_data.connection_review_repository import (
     NO_PERSISTED_CONNECTION_REVIEW_STATE,
+    latest_recorded_revision,
     read_connection_review_state,
 )
+# Re-exported so `app.main` — which may take nothing from `app.cad_engine` but the five
+# workflow refusal TYPES — can still map this refinement to a status without a second
+# cad_engine import. Stage 7X.
+from app.cad_engine.review_instance_identity import ReviewInstanceRefused
 from app.production_recorded_readings import (
     RecordedFieldReading,
     read_recorded_field_readings,
@@ -101,6 +106,11 @@ from app.production_review.project_workflow_reconstruction import (
     reconstruct_project_workflow,
 )
 from app.review_ui import render
+from app.validation import evidence_quality
+from app.validation.evidence_quality_context import (
+    quality_for_extraction,
+    quality_for_reconstruction,
+)
 
 __all__ = [
     "ACTION_AVAILABLE",
@@ -109,7 +119,9 @@ __all__ = [
     "WorkflowReview",
     "build_workflow_review",
     "capture_history_for_drawing",
+    "ReviewInstanceRefused",
     "recorded_review_state",
+    "review_instance_for_read",
     "render_workflow_review",
     "review_store_client",
     "section_matcher_for_review",
@@ -172,6 +184,36 @@ class WorkflowReview:
     #: builds this object directly — keeps working unchanged. A composition that does not
     #: state the recorded runs states none, which is what an unrecorded project has.
     recorded_evidence_run_ids: tuple[str, ...] = ()
+    #: STAGE 3 — the SOURCE-EVIDENCE QUALITY of every extracted value the CURRENT
+    #: reconstruction carries, one row per (connection, field):
+    #: `(review_package_id, field, status, qualification)` — plain strings, composed once here
+    #: so the HTML page and the JSON wire cannot describe the same status two different ways.
+    #: A READ-ONLY SIBLING of `recorded_field_readings` (the same precedent, the same rules): it
+    #: adds no contract field, changes no snapshot, decides nothing and is read for nothing but
+    #: display. EMPTY when the reconstruction refused, and every field of a connection whose
+    #: reading nobody registered is `NOT_EVALUATED` — never agreement. Defaulted so every existing
+    #: construction, including every test double that builds this object directly, is unchanged.
+    evidence_quality: tuple[tuple[str, str, str, str], ...] = ()
+    #: STAGE 4C — the MEMBER-addressed evidence quality, one row per (member mark, field):
+    #: `(mark, field, status, qualification)`. A SEPARATE collection, not more rows in
+    #: `evidence_quality`, because that tuple's first element is a CONNECTION's package id and a
+    #: member mark is not one: mixing them would make "the address of this row" ambiguous, which
+    #: is the very confusion the address kinds exist to end. Every row is scoped to the member's
+    #: OWN mark and the page that member was READ FROM — never to a connection, a drawing's
+    #: proximity or a shared mark — so nothing here invents a member-to-connection association.
+    #: Defaulted so every existing construction, including every test double, is unchanged.
+    member_evidence: tuple[tuple[str, str, str, str], ...] = ()
+    #: M67H — the review instance the RECORDED head belongs to, when the store
+    #: states one. None for a legacy/project-scoped chain. This is an ADDITIVE
+    #: readback field; it is never derived from the project pointer (last-write,
+    #: not instance attribution) and decides nothing.
+    review_instance_id: str | None = None
+    #: M67H — one entry per recorded item that carries a durable artifact reference,
+    #: in the recorded item order. Each entry has the SAME shape as the M67G
+    #: `artifact_reference` response: scope, review_instance_id, review_revision,
+    #: review_package_id, connection_id, durable_path, sha256. An empty tuple means
+    #: this revision recorded none; it never means "look at the project pointer".
+    recorded_artifact_references: tuple[dict, ...] = ()
 
 
 # ======================================================================================
@@ -219,13 +261,69 @@ def capture_history_for_drawing(drawing_id: str):
     return page_extraction_captures_for_drawing(drawing_id)
 
 
-def recorded_review_state(project_id: str):
+def recorded_review_state(project_id: str, *, review_instance_id: str | None = None):
     """J22's own current-state read, through this module's client seam.
 
     Returning J22's own `RecordedReviewState` unchanged means the absence code and the
     revision list this surface prints are the store's, not a re-statement of them.
+
+    Stage 7X — `review_instance_id` narrows the read to ONE review instance. It is named only
+    by a caller that has already established which picture its request is about; the default
+    is `None`, which is the PROJECT-scoped read this surface has always performed and is what
+    every unnamed caller still gets. See `review_instance_for_read` for how a named document
+    becomes an instance, and why an unresolvable one REFUSES rather than falling back here.
     """
-    return read_connection_review_state(project_id, client=review_store_client())
+    return read_connection_review_state(
+        project_id, review_instance_id=review_instance_id, client=review_store_client()
+    )
+
+
+def _instance_store():
+    """The review-instance registry, imported on use like every other collaborator here."""
+    from app.engineering_data import review_instance_repository as instances
+
+    return instances
+
+
+def review_instance_for_read(
+    project_id: str, *, document_id: str | None, review_client=None, registry=None
+):
+    """The review instance a READ is about, or `None` for the project-scoped legacy read.
+
+    Stage 7X. This is the read surface's own scope resolution, and it states three things:
+
+      * A caller that named NO document gets `None` — the project-scoped read, unchanged.
+        That is not a fallback and it is not a guess: an unnamed request has never asked
+        "which document", and the project's head is the answer it has always received.
+
+      * A caller that named a document gets THAT document's instance, resolved by
+        `app.cad_engine.review_instance_identity`'s rule against the project's own registry.
+        The document has already been checked to be the project's by the route, so this
+        function is not an ownership check and does not repeat one.
+
+      * A named document whose picture the registry does NOT state is REFUSED, by the rule's
+        own refusal propagating unchanged. It is deliberately NOT answered with the project
+        head: a document-scoped request silently served the project's newest chain is exactly
+        the leak this stage closes, and a caller that is told which state was met can act,
+        while a caller served the wrong chain cannot.
+
+    `may_create=False` is stated because a GET never brings an instance into existence.
+
+    The registry is read only when a document IS named, so an unnamed read reaches no new
+    collaborator and filters on no column that a deployment might not yet have.
+    """
+    if document_id is None:
+        return None
+    instances = _instance_store() if registry is None else registry
+    head = latest_recorded_revision(project_id, client=review_client)
+    resolution = instances.resolve_for_document(
+        project_id,
+        document_id=document_id,
+        recorded_revisions=() if head is None else (head,),
+        may_create=False,
+        client=review_client,
+    )
+    return resolution.review_instance_id
 
 
 # ======================================================================================
@@ -363,6 +461,87 @@ def _evidence_statement(reading: RecordedFieldReading) -> str:
     )
 
 
+def _evidence_quality_rows(reconstructed, project_id: str) -> tuple[tuple[str, str, str, str], ...]:
+    """One row per (connection, field): `(review_package_id, field, status, qualification)`.
+
+    Composed HERE — from the reconstruction's own accumulated pages, through the accepted
+    evidence-quality context — so no renderer recomputes a reading identity and the HTML and the
+    JSON cannot describe one status two ways. EVERY field of EVERY connection the review presents
+    is emitted, the unevaluated ones included: a missing or ambiguous address is `NOT_EVALUATED`,
+    which is a STATEMENT rather than an omission, so a surface cannot silently drop it and no
+    connection can inherit another's status.
+
+    A reconstruction that refused presents no connections, so there is nothing to state and the
+    tuple is empty — the refusal is already stated in its own words elsewhere on the page.
+    """
+    if reconstructed is None:
+        return ()
+    collection = reconstructed.workflow.collection
+    if collection is None:
+        return ()
+    qualities = quality_for_reconstruction(reconstructed, project_id=project_id)
+    rows: list[tuple[str, str, str, str]] = []
+    for candidate in collection.candidates:
+        extraction = candidate.package.extraction
+        quality = quality_for_extraction(qualities, extraction)
+        page = getattr(extraction, "source_page", None)
+        reference = getattr(extraction, "detail_reference", None)
+        reference = reference if isinstance(reference, str) else None
+        for field in evidence_quality.EVIDENCE_FIELDS:
+            # A CONNECTION's address. A field stated at a MEMBER's mark fails closed here rather
+            # than being qualified by a connection whose detail reference spells the same string;
+            # its row states NOT_EVALUATED, which is the truth about this address.
+            status = quality.status_for(evidence_quality.ADDRESS_CONNECTION_DETAIL,
+                                        page, reference, field)
+            rows.append((candidate.review_package_id, field, status,
+                         evidence_quality.qualification_text(status),
+                         # STAGE 4F — the diagnostic, SEPARATE from the status and its
+                         # qualification: why a NOT_EVALUATED lookup failed, or "" for a
+                         # compared value.
+                         quality.reason_for(evidence_quality.ADDRESS_CONNECTION_DETAIL,
+                                            page, reference, field)))
+    return tuple(rows)
+
+
+def _member_evidence_rows(reconstructed, project_id: str) -> tuple[tuple[str, str, str, str], ...]:
+    """One row per (member mark, MEMBER-addressed field): `(mark, field, status, qualification)`.
+
+    Read from the reading's OWN member rows — each page's `raw_members`, at that page's number —
+    so a member's status is resolved against the member's own mark and the page it was read from,
+    and never against a connection's address, a nearby detail reference or a shared mark. The
+    member-keyed fields are exactly those DECLARED at `ADDRESS_MEMBER_MARK`; a connection-addressed
+    field is not stated here, and a member field is not stated on a connection card.
+
+    A member row with no mark carries no identity and is skipped rather than given one — the same
+    rule the pipeline applies when it consolidates members. A reconstruction that refused presents
+    no reading, so the tuple is empty.
+    """
+    if reconstructed is None:
+        return ()
+    member_fields = evidence_quality.fields_at(evidence_quality.ADDRESS_MEMBER_MARK)
+    qualities = quality_for_reconstruction(reconstructed, project_id=project_id)
+    # `.get` with the fail-closed default: a drawing the mapping does not cover states NO_EVIDENCE
+    # rather than raising, so every member row reads NOT_EVALUATED.
+    quality = qualities.get(getattr(reconstructed, "drawing_id", None), evidence_quality.NO_EVIDENCE)
+    rows: list[tuple[str, str, str, str]] = []
+    for page in reconstructed.accumulated.pages:
+        number = page.get("page_number")
+        for raw in page.get("raw_members") or ():
+            mark = raw.get("mark") if isinstance(raw, dict) else None
+            if not isinstance(mark, str) or not mark.strip():
+                continue
+            for field in member_fields:
+                # The MEMBER's own address. A wrong mark or page resolves nothing rather than
+                # borrowing a neighbour's status.
+                status = quality.status_for(
+                    evidence_quality.ADDRESS_MEMBER_MARK, number, mark, field)
+                rows.append((mark, field, status, evidence_quality.qualification_text(status),
+                             # STAGE 4F — the same diagnostic, derived the same way.
+                             quality.reason_for(evidence_quality.ADDRESS_MEMBER_MARK,
+                                                number, mark, field)))
+    return tuple(rows)
+
+
 def _recorded_reading_rows(readings: tuple[RecordedFieldReading, ...]) -> tuple:
     """Each reading as (task, field statement, evidence statement) — plain strings.
 
@@ -431,10 +610,39 @@ def review_documents(project_id: str, *, repository=None) -> list[dict]:
     ]
 
 
+def _recorded_artifact_references(state) -> tuple[dict, ...]:
+    """M67H — the durable references the recorded head actually carries.
+
+    Read off `state.snapshot.items` and nothing else. An item with no durable
+    path is OMITTED (it produced no stored artifact); it is never represented by
+    the project pointer, by `generated_files` (which can hold local working
+    paths), or by an invented digest. The shape mirrors the M67G response
+    reference so a caller can compare what it was told with what was recorded.
+    """
+    if state.snapshot is None:
+        return ()
+    # `getattr` so a duck-typed test double written before M67H still composes.
+    instance = getattr(state.snapshot, "review_instance_id", None)
+    return tuple(
+        {
+            "scope": "REVIEW_INSTANCE" if instance is not None else "PROJECT",
+            "review_instance_id": instance,
+            "review_revision": state.snapshot.review_revision,
+            "review_package_id": item.review_package_id,
+            "connection_id": item.connection_id,
+            "durable_path": item.durable_artifact_path,
+            "sha256": item.durable_artifact_sha256,
+        }
+        for item in state.snapshot.items
+        if getattr(item, "durable_artifact_path", None) is not None
+    )
+
+
 def build_workflow_review(
     project_id: str,
     *,
     document_id: str | None = None,
+    review_instance_id: str | None = None,
     section_matcher=None,
     repository=None,
     recorded_state=None,
@@ -457,7 +665,11 @@ def build_workflow_review(
     than a parameter so that a test replaces the SAME seam a request uses, instead of a
     different route through the same read.
     """
-    state = recorded_review_state(project_id) if recorded_state is None else recorded_state
+    state = (
+        recorded_review_state(project_id, review_instance_id=review_instance_id)
+        if recorded_state is None
+        else recorded_state
+    )
 
     reconstructed: ReconstructedProjectWorkflow | None = None
     refusal_code = ""
@@ -530,6 +742,19 @@ def build_workflow_review(
         persisted_view=persisted_view,
         recorded_field_readings=recorded_field_readings,
         limitations=_limitations(view, persisted_view),
+        # STAGE 3: the CURRENT reading's own evidence quality, computed here from the
+        # reconstruction's accumulated pages through the accepted context. A refusal presents no
+        # connections, so it states nothing rather than an empty verdict.
+        evidence_quality=_evidence_quality_rows(reconstructed, project_id),
+        # STAGE 4C: the MEMBER-addressed evidence, scoped to each member's own mark and page.
+        member_evidence=_member_evidence_rows(reconstructed, project_id),
+        # M67H — the recorded head's own instance and durable artifact references,
+        # carried from the snapshot the store already returned. No second read and
+        # no derivation from the reconstruction or the project pointer.
+        review_instance_id=(
+            getattr(state.snapshot, "review_instance_id", None)
+            if state.snapshot is not None else None),
+        recorded_artifact_references=_recorded_artifact_references(state),
     )
 
 
@@ -549,6 +774,8 @@ def render_workflow_review(review: WorkflowReview) -> str:
         persisted_revisions=review.persisted_revisions,
         persisted_view=review.persisted_view,
         recorded_readings=_recorded_reading_rows(review.recorded_field_readings),
+        evidence_quality=review.evidence_quality,
+        member_evidence=review.member_evidence,
         limitations=review.limitations,
         refusal_code=review.refusal_code,
         refusal_detail=review.refusal_detail,

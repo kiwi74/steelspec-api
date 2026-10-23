@@ -59,6 +59,9 @@ from app.cad_engine.connection_attachment import (
     ResolvedAttachmentSurfaces,
     resolve_connection_attachment_surfaces,
 )
+from typing import TYPE_CHECKING
+
+from app.cad_engine.attachment_placement import AttachmentPlacement
 from app.cad_engine.connection_location import ConnectionLocation
 from app.cad_engine.interface import ValidatedConnection
 from app.cad_engine.two_member_connection import GeneratedConnectionAssembly, build_two_member_connection_assembly
@@ -103,6 +106,26 @@ class ReviewedTwoMemberConnectionAssembly:
     attachment_b: ConnectionAttachment
     resolved_surfaces: ResolvedAttachmentSurfaces
     connection_geometry: GeneratedConnectionAssembly
+    #: M63 — the EXPLICIT reviewed placements this assembly's transform was derived from,
+    #: and the derived transform itself. Empty/None for every pre-M63 caller, so those
+    #: assemblies and drawings are unchanged. The drawing prints these values verbatim;
+    #: it never re-derives them from pixels or from the projected geometry.
+    attachment_placements: tuple[AttachmentPlacement, ...] = ()
+    derived_connection_transform: "DerivedConnectionTransform | None" = None
+    #: M8B — the tri-state requirement the VERIFIER needs: True means a reviewed placement
+    #: is required (so none is a failure), False means it was positively not required (the
+    #: historical pass), None means the caller cannot establish it (not verifiable).
+    attachment_placement_required: bool | None = False
+
+    def __post_init__(self) -> None:
+        if self.attachment_placement_required not in (True, False, None):
+            raise ValueError(
+                "attachment_placement_required must be True, False or None "
+                f"(got {self.attachment_placement_required!r}).")
+
+
+if TYPE_CHECKING:  # pragma: no cover — typing only; importing it here would cycle through 7P/7Q
+    from app.cad_engine.attachment_placement_geometry import DerivedConnectionTransform
 
 
 def build_reviewed_two_member_connection_assembly(

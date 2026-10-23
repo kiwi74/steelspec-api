@@ -97,6 +97,7 @@ approved or fabrication-ready.
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from app.cad_engine.attachment_placement import attachment_placement_problems
 from app.cad_engine.connection_review_package import (
     CATEGORY_MISSING,
     CATEGORY_NEEDS_CONFIRMATION,
@@ -117,9 +118,11 @@ __all__ = [
     "AUTOMATION_BLOCKER_REVIEW_STATUS", "AUTOMATION_BLOCKER_MEMBER_IDENTITY",
     "AUTOMATION_BLOCKER_PROVENANCE", "AUTOMATION_BLOCKER_POSITION", "AUTOMATION_BLOCKER_PLATE",
     "AUTOMATION_BLOCKER_HOLE_DIAMETER", "AUTOMATION_BLOCKER_LOCATION",
-    "AUTOMATION_BLOCKER_ATTACHMENT", "AUTOMATION_BLOCKER_MALFORMED_FIELDS",
+    "AUTOMATION_BLOCKER_ATTACHMENT", "AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT",
+    "AUTOMATION_BLOCKER_MALFORMED_FIELDS",
     "AUTOMATION_BLOCKER_CONFLICT", "AUTOMATION_BLOCKER_SPECIFICATION",
-    "AUTOMATION_BLOCKER_VALIDATION", "AUTOMATION_BLOCKER_CODES",
+    "AUTOMATION_BLOCKER_VALIDATION", "AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT",
+    "AUTOMATION_BLOCKER_CODES",
     "AUTOMATION_REASON_ALL_REQUIREMENTS_SATISFIED", "AUTOMATION_REASON_CONFIRMATION_REQUESTED",
     "AUTOMATION_REASON_VALIDATION_NOT_EVIDENCED", "AUTOMATION_REASON_CONFIRMABLE",
     "AUTOMATION_REASON_BLOCKED",
@@ -144,15 +147,26 @@ AUTOMATION_BLOCKER_PLATE = "AUTOMATION_BLOCKER_PLATE"
 AUTOMATION_BLOCKER_HOLE_DIAMETER = "AUTOMATION_BLOCKER_HOLE_DIAMETER"
 AUTOMATION_BLOCKER_LOCATION = "AUTOMATION_BLOCKER_LOCATION"
 AUTOMATION_BLOCKER_ATTACHMENT = "AUTOMATION_BLOCKER_ATTACHMENT"
+#: M59 — the connection requires an explicit reviewed attachment OFFSET/ORIENTATION and
+#: none (or an incomplete/inconsistent one) is recorded. Distinct from
+#: AUTOMATION_BLOCKER_ATTACHMENT, which reports the missing member/surface reference:
+#: this code is about the per-member placement relative to the connection plate.
+AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT = "AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT"
 AUTOMATION_BLOCKER_MALFORMED_FIELDS = "AUTOMATION_BLOCKER_MALFORMED_FIELDS"
 AUTOMATION_BLOCKER_CONFLICT = "AUTOMATION_BLOCKER_CONFLICT"
 AUTOMATION_BLOCKER_SPECIFICATION = "AUTOMATION_BLOCKER_SPECIFICATION"
 AUTOMATION_BLOCKER_VALIDATION = "AUTOMATION_BLOCKER_VALIDATION"
+#: A value the RECORDED SOURCE EVIDENCE contradicts, or a source-stated value the capture never
+#: recorded on a field the existing contract already requires. Distinct from PROVENANCE, which
+#: reports human ownership: a value can be HUMAN_REVIEWED and still be contradicted by the drawing.
+AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT = "AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT"
 AUTOMATION_BLOCKER_CODES = (
     AUTOMATION_BLOCKER_REVIEW_STATUS, AUTOMATION_BLOCKER_MEMBER_IDENTITY, AUTOMATION_BLOCKER_PROVENANCE,
     AUTOMATION_BLOCKER_POSITION, AUTOMATION_BLOCKER_PLATE, AUTOMATION_BLOCKER_HOLE_DIAMETER,
-    AUTOMATION_BLOCKER_LOCATION, AUTOMATION_BLOCKER_ATTACHMENT, AUTOMATION_BLOCKER_MALFORMED_FIELDS,
+    AUTOMATION_BLOCKER_LOCATION, AUTOMATION_BLOCKER_ATTACHMENT,
+    AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT, AUTOMATION_BLOCKER_MALFORMED_FIELDS,
     AUTOMATION_BLOCKER_CONFLICT, AUTOMATION_BLOCKER_SPECIFICATION, AUTOMATION_BLOCKER_VALIDATION,
+    AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT,
 )
 
 # Non-blocking reason/warning codes.
@@ -253,7 +267,9 @@ def _missing_field_message(field: str, extraction) -> str:
     if field == "holes":
         message = (
             "No reviewed hole geometry is available: an explicit numeric hole-void diameter (diameter_mm) "
-            "with quantity and spacing is required."
+            "with quantity is required. A 2- or 4-hole grid also needs spacing unless explicit centres "
+            "are supplied; a single-hole pattern needs one explicit centre and no spacing; or the reviewer "
+            "may explicitly confirm NO_HOLES. Missing hole evidence is never NO_HOLES."
         )
         sizes = [b.size for b in extraction.bolts if b.size is not None]
         if sizes:
@@ -278,6 +294,7 @@ def evaluate_automation_gate(
     *,
     validation_passed: bool | None = None,
     require_confirmation: Sequence[str] = (),
+    source_disagreements: Sequence[tuple[str, str]] = (),
 ) -> AutomationGateResult:
     """
     The automation-readiness decision for one 7W review package, built
@@ -295,6 +312,14 @@ def evaluate_automation_gate(
 
     `require_confirmation` lists explicit human confirmation items; a
     blocker-free candidate with items is CONFIRM, never AUTO.
+
+    `source_disagreements` is caller-supplied SOURCE-comparison evidence: `(field, status)` pairs
+    the caller established against the recorded source expectations (see
+    `app.validation.evidence_quality`). It is passed as PLAIN DATA, so this module imports no
+    validation layer — the caller decides with the evidence layer and hands the result in. Empty
+    (the default) means no comparison was made for this reading, which is the ordinary state and
+    changes nothing. Each pair blocks automation, DISTINCTLY from the provenance rule: a value can
+    be HUMAN_REVIEWED and still be contradicted by the drawing.
 
     Deterministic and side-effect free: never mutates `package` or
     anything it references; two calls with the same inputs return
@@ -345,6 +370,28 @@ def evaluate_automation_gate(
         if code is not None and field in missing:
             blockers.append(AutomationFinding(code, _missing_field_message(field, extraction)))
 
+    # 4b. M59 — EXPLICIT REVIEWED ATTACHMENT PLACEMENT. Only checked when the connection
+    # requires one or the reviewer supplied one; an empty list on an ordinary connection is
+    # the pre-M59 state and changes nothing. Missing/incomplete/contradictory placement is
+    # a blocker BEFORE any geometry is built.
+    placement_required = bool(package.attachment_placement_required)
+    placement_values = tuple(spec.attachment_placements or ())
+    if placement_required or placement_values:
+        placement_problems = attachment_placement_problems(
+            placement_values,
+            connected_members=spec.connected_member_marks,
+            location=spec.location,
+            require_complete=True,
+        )
+        if placement_problems:
+            blockers.append(AutomationFinding(
+                AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT,
+                ("This connection requires an explicit reviewed attachment placement, and it "
+                 "is not established: " if placement_required else
+                 "A reviewed attachment placement was supplied but is not usable: ")
+                + " ".join(placement_problems),
+            ))
+
     # 5. Malformed AI fields — the raw values are preserved verbatim and never coerced into usable fields.
     if extraction.malformed_fields:
         blockers.append(AutomationFinding(
@@ -376,6 +423,20 @@ def evaluate_automation_gate(
             AUTOMATION_BLOCKER_VALIDATION,
             "The downstream validation gate (7R — geometric consistency of the reviewed assembly) did not "
             "pass. Automated progression requires validated geometry.",
+        ))
+
+    # 9. Source-evidence quality — value(s) the caller established the RECORDED SOURCE does not
+    # support, supplied as plain `(field, status)` pairs. EMPTY is the ordinary state (nobody has
+    # recorded what the drawing states) and changes nothing. This is NOT a substitute for the
+    # provenance rule above: a value can be HUMAN_REVIEWED and still be contradicted by the
+    # drawing it was read from.
+    if source_disagreements:
+        disputed = "; ".join(f"{field}: {status}" for field, status in source_disagreements)
+        blockers.append(AutomationFinding(
+            AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT,
+            f"The recorded source evidence does not support value(s) {disputed}. A value the drawing "
+            "contradicts, or a gap on a required field, must not drive an automated output — confirm "
+            "it against the drawing or supply the reviewer's own value.",
         ))
 
     # Warnings — never blocking.
@@ -453,6 +514,12 @@ def evaluate_automation_gate(
         ),
         f"missing fields: {', '.join(sorted(missing)) or 'none'}",
         (
+            "attachment placement: required"
+            if placement_required else
+            "attachment placement: supplied" if placement_values else
+            "attachment placement: not required"
+        ),
+        (
             "validation evidence: passed" if validation_passed is True
             else "validation evidence: failed" if validation_passed is False
             else "validation evidence: not supplied"
@@ -461,6 +528,9 @@ def evaluate_automation_gate(
     ]
     if extraction.confidence is not None:
         evidence.append(f"AI confidence: {extraction.confidence!r} (never evidence of engineering approval)")
+    if source_disagreements:
+        evidence.append("source evidence: " + ", ".join(
+            f"{field}={status}" for field, status in source_disagreements))
 
     return AutomationGateResult(
         decision=decision,
@@ -476,6 +546,7 @@ def evaluate_candidate_automation(
     *,
     validation_passed: bool | None = None,
     require_confirmation: Sequence[str] = (),
+    source_disagreements: Sequence[tuple[str, str]] = (),
 ) -> AutomationGateResult:
     """
     The same automation-readiness decision for one 7X queue candidate,
@@ -483,4 +554,5 @@ def evaluate_candidate_automation(
     """
     return evaluate_automation_gate(
         candidate.package, validation_passed=validation_passed, require_confirmation=require_confirmation,
+        source_disagreements=source_disagreements,
     )

@@ -78,6 +78,7 @@ from app.cad_engine.exception_resolution import (
     TASK_CONFIRM_AI_VALUES,
     TASK_PROVIDE_CONNECTION_IDENTITY,
     TASK_PROVIDE_MATERIAL_SPECIFICATION,
+    TASK_REVIEW_MEMBER_VALUES,
     HumanResolution,
     build_exception_resolution_package,
 )
@@ -192,7 +193,11 @@ def _positive_resolutions(built):
     reviewer fixture plus the AI material explicitly CONFIRMED (Case B)."""
     group = next(g for g in built.connection_tasks if g.review_package_id == "RP-0001")
     tasks = _tasks(group)
-    expected = set(HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE) | {TASK_CONFIRM_AI_VALUES}
+    # The shared answers map carries an MVP member-review entry, but this fixture's members
+    # already carry a trustworthy length — so the CAD adapter refuses none of them and no
+    # member task is emitted here.
+    expected = (set(HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE)
+                | {TASK_CONFIRM_AI_VALUES}) - {TASK_REVIEW_MEMBER_VALUES}
     assert {t.task_type for t in group.tasks} == expected
     resolutions = []
     for task in group.tasks:
@@ -239,6 +244,9 @@ def _workflow_built_with_material_request():
 def _resolutions_with_material(built, package_id):
     """The standard reviewer fixture plus the reviewer's material answer."""
     group = next(g for g in built.connection_tasks if g.review_package_id == package_id)
+    # Unlike the synthetic positive fixture, THIS one is the real Arkles capture, whose
+    # members need review — so the shared map's MVP member-review entry IS part of this
+    # fixture's task set and needs no carve-out.
     expected = set(HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE) | {TASK_PROVIDE_MATERIAL_SPECIFICATION}
     assert {t.task_type for t in group.tasks} == expected
     resolutions = []
@@ -549,19 +557,27 @@ class TestResolutionContract:
             types = [t.task_type for t in group.tasks]
             assert TASK_PROVIDE_MATERIAL_SPECIFICATION not in types
             assert all(t.answer_type != ANSWER_MATERIAL_VALUE for t in group.tasks)
-            assert len(group.tasks) == 8
+            # The nine 7Z-blocker/identity tasks (including the reviewed connection type)
+            # plus MVP member review, which is emitted for the members the CAD adapter
+            # would refuse as they stand.
+            assert len(group.tasks) == 10
 
     @needs_real_capture
-    def test_requested_material_task_is_appended_last_with_its_own_vocabulary(self):
+    def test_requested_material_task_is_appended_after_the_blocker_tasks(self):
         _, _, default_built = _workflow_built()
         _, _, built = _workflow_built_with_material_request()
         for default_group, group in zip(default_built.connection_tasks, built.connection_tasks):
             default_types = [t.task_type for t in default_group.tasks]
             types = [t.task_type for t in group.tasks]
-            # Existing tasks keep their ids and order; material is appended last.
-            assert types[:8] == default_types
-            assert len(types) == 9
-            material_task = group.tasks[-1]
+            # Existing tasks keep their ids and order. The material task is appended
+            # directly after the nine blocker/identity tasks — before MVP member review,
+            # which the default package carries too — so the nine are unchanged and the
+            # member task keeps its place at the end.
+            assert types[:9] == default_types[:9]
+            assert len(types) == len(default_types) + 1
+            assert types.index(TASK_PROVIDE_MATERIAL_SPECIFICATION) == 9
+            assert types[-1] == TASK_REVIEW_MEMBER_VALUES == default_types[-1]
+            material_task = group.tasks[9]
             assert material_task.task_type == TASK_PROVIDE_MATERIAL_SPECIFICATION
             assert material_task.answer_type == ANSWER_MATERIAL_VALUE
             assert material_task.blocker_codes == ()  # deliberately NOT a 7Z blocker
@@ -684,6 +700,7 @@ class TestAcceptanceTracing:
         supplement = ConnectionReviewSupplement(
             review_status="approved",
             connected_member_marks=list(HUMAN_SUPPLIED_MEMBER_MARKS),
+            connection_type="BOLTED",
             position=HUMAN_SUPPLIED_POSITION,
             plate=HUMAN_SUPPLIED_PLATE,
             holes=HUMAN_SUPPLIED_HOLES,
@@ -714,9 +731,12 @@ class TestAcceptanceTracing:
 # =============================================================================
 @needs_real_capture
 class TestNegativeProof:
-    def test_initial_package_has_eight_tasks_and_no_material_route(self, negative_journey):
+    def test_initial_package_has_ten_tasks_and_no_material_route(self, negative_journey):
+        # Nine blocker/identity tasks (including the reviewed connection type) plus MVP
+        # member review (the members this fixture's connections join need a
+        # reviewer-confirmed length), and no material route.
         for group in negative_journey.built.connection_tasks:
-            assert len(group.tasks) == 8
+            assert len(group.tasks) == 10
             assert all(t.answer_type != ANSWER_MATERIAL_VALUE for t in group.tasks)
 
     def test_all_three_drawings_carry_material_not_specified(self, negative_journey):
@@ -827,7 +847,10 @@ class TestHumanSupplementedProof:
                               if t.task_type == TASK_PROVIDE_MATERIAL_SPECIFICATION]
             assert len(material_tasks) == 1
             assert material_tasks[0].answer_type == ANSWER_MATERIAL_VALUE
-            assert material_tasks[0] is group.tasks[-1]  # appended last, ids never moved
+            # Appended after the nine blocker/identity tasks; MVP member review, which
+            # every group in this package carries, still follows it. Ids never moved.
+            assert group.tasks.index(material_tasks[0]) == 9
+            assert group.tasks[-1].task_type == TASK_REVIEW_MEMBER_VALUES
 
     def test_supplied_material_reaches_the_drawing_with_human_provenance(
             self, supplemented_journey):

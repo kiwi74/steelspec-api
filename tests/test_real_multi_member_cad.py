@@ -313,7 +313,7 @@ _INVALID_MEMBER_B_CASES = [
     ("zero_length", {"length_mm": 0}, "positive number"),
     ("negative_length", {"length_mm": -100}, "positive number"),
     ("boolean_length", {"length_mm": True}, "missing or not numeric"),
-    ("unsupported_section", {"section_name": "200UC46.2"}, "no supported CAD profile builder"),
+    ("unsupported_section", {"section_name": "219.1x8.0CHS"}, "no supported CAD profile builder"),
     ("missing_section", {"section_name": None}, "no matched section name"),
     ("review_required", {"review_status": "review_required"}, "review_required"),
 ]
@@ -327,7 +327,7 @@ def test_invalid_member_rejected_without_affecting_sibling_valid_member(case_id,
     if case_id == "unsupported_section":
         matcher = FakeSectionMatcher({
             "310UB40": FULL_UB_SECTION, "250PFC": FULL_PFC_SECTION,
-            "200UC46.2": UNSUPPORTED_FAMILY_SECTION,
+            "219.1X8.0CHS": UNSUPPORTED_FAMILY_SECTION,
         })
 
     invalid_row = make_member_b_row(**overrides)

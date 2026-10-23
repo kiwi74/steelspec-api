@@ -97,8 +97,12 @@ from app.cad_engine.connection_geometry_consistency import (
     _axial_position_mm,
 )
 from app.cad_engine.connection_interface_consistency import _check_member_normal
+from typing import TYPE_CHECKING
+
+from app.cad_engine.attachment_placement import AttachmentPlacement
 from app.cad_engine.connection_location import ConnectionLocation
 from app.cad_engine.errors import GeometryValidationError
+from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
 from app.cad_engine.interface import SUPPORTED_CONNECTION_TYPES, GeneratedHole, ValidatedConnection
 from app.cad_engine.two_member_connection import _require_contact
 
@@ -142,6 +146,9 @@ class MultiMemberConnectionAssembly:
     plate: Any  # cq.Workplane, positioned in project space via `location`
     holes: list[GeneratedHole] = field(default_factory=list)
     hardware: list[Any] = field(default_factory=list)  # always [] — same documented 7K limitation
+    #: Explicit reviewed hole state; HOLE_STATE_NO_HOLES is the only value that
+    #: makes an empty `holes` list a reviewed statement rather than missing data.
+    holes_state: str | None = None
 
 
 def build_multi_member_connection_assembly(
@@ -204,18 +211,23 @@ def build_multi_member_connection_assembly(
         raise GeometryValidationError(
             f"Connection '{connection.connection_id}': END_PLATE connection has no plate data."
         )
-    if not connection.bolts:
+    no_holes = connection.holes_state == HOLE_STATE_NO_HOLES
+    if not connection.bolts and not no_holes:
         raise GeometryValidationError(
             f"Connection '{connection.connection_id}': END_PLATE connection has no bolt-hole data."
         )
 
     plate_spec = connection.plates[0]
-    holes_spec = connection.bolts[0]
+    holes_spec = connection.bolts[0] if connection.bolts \
+        else {"state": HOLE_STATE_NO_HOLES}
 
     # The pure LOCAL plate shape — the exact same algorithm the single-
-    # member and two-member builders use, never duplicated.
-    plate_solid = connection_geometry.build_end_plate_with_holes(
-        plate_spec, holes_spec, connection.connection_id,
+    # member and two-member builders use, never duplicated. Explicit
+    # reviewed hole centres, when present, are authoritative and replace
+    # the spacing-derived grid.
+    plate_solid, canonical_xy_order = connection_geometry.build_connection_plate(
+        plate_spec, holes_spec,
+        getattr(connection, "plate_hole_centres", None), connection.connection_id,
     )
 
     # Positioned into PROJECT space purely from the explicit, reviewed
@@ -229,10 +241,10 @@ def build_multi_member_connection_assembly(
     for member in members:
         _require_contact(member, positioned_plate, connection.connection_id)
 
-    canonical_xy_order = connection_geometry._compute_hole_centers(
-        float(plate_spec["width"]), float(plate_spec["height"]), holes_spec, connection.connection_id,
+    hole_records = (
+        connection_geometry._ordered_plate_hole_records(positioned_plate, canonical_xy_order)
+        if canonical_xy_order else []
     )
-    hole_records = connection_geometry._ordered_plate_hole_records(positioned_plate, canonical_xy_order)
     holes = [
         GeneratedHole(hole_id=f"hole-{i + 1}", center=(x, y, z), diameter=diameter)
         for i, (x, y, z, diameter) in enumerate(hole_records)
@@ -245,6 +257,7 @@ def build_multi_member_connection_assembly(
         plate=positioned_plate,
         holes=holes,
         hardware=[],
+        holes_state=connection.holes_state,
     )
 
 
@@ -286,6 +299,23 @@ class ReviewedMultiMemberConnectionAssembly:
     attachments: tuple[ConnectionAttachment, ...]
     resolved_surfaces: MultiMemberResolvedSurfaces
     connection_geometry: MultiMemberConnectionAssembly
+    #: M63 — the explicit reviewed placements and the derived transform, when this assembly
+    #: was built from them. Empty/None leaves every pre-M63 drawing unchanged.
+    attachment_placements: tuple[AttachmentPlacement, ...] = ()
+    derived_connection_transform: "DerivedConnectionTransform | None" = None
+    #: M8B — the tri-state requirement the VERIFIER needs (True required, False not
+    #: required, None unknown). Defaults to False so every pre-M8B assembly is unchanged.
+    attachment_placement_required: bool | None = False
+
+    def __post_init__(self) -> None:
+        if self.attachment_placement_required not in (True, False, None):
+            raise ValueError(
+                "attachment_placement_required must be True, False or None "
+                f"(got {self.attachment_placement_required!r}).")
+
+
+if TYPE_CHECKING:  # pragma: no cover — typing only; importing it here would cycle through 7P/7Q
+    from app.cad_engine.attachment_placement_geometry import DerivedConnectionTransform
 
 
 def build_reviewed_multi_member_connection_assembly(

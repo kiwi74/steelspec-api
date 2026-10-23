@@ -191,6 +191,23 @@ def _text(value, name: str) -> str:
     return value
 
 
+def _instance_id(value) -> str:
+    """A NAMED review instance. Only ever called when one was named.
+
+    `None` is not accepted here, and that is the whole point: to both functions above, `None`
+    means "no instance was named", which is the project-scoped claim and NOT the statement
+    that the claim's instance is null. Collapsing the two would silently move every existing
+    caller onto a different claim.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(
+            f"review_instance_id must be a non-empty str when it is given (got {value!r}); an "
+            "unnamed instance is stated by omitting the argument, not by passing a value that "
+            "is not one."
+        )
+    return value
+
+
 def _data(response):
     """The RPC's payload: the returned JSON object, whichever way the client wrapped it."""
     data = getattr(response, "data", response)
@@ -269,6 +286,7 @@ def acquire_project_review_claim(
     holder: str,
     *,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    review_instance_id: str | None = None,
     client=None,
 ) -> ProjectReviewClaim:
     """Take this project's review claim, or refuse and say why someone else holds it.
@@ -286,21 +304,34 @@ def acquire_project_review_claim(
     Returns the claim with its token. The token is the ONLY thing that can release it, and
     it is not recoverable: a holder that loses it cannot release, and must wait for the
     lease to expire.
+
+    `review_instance_id` (Stage 7W) is WHICH REVIEW this claim is for. A claim is taken per
+    project AND per review instance, so a reviewer working on one document's review does not
+    take the claim of another document's review — which is what made two documents of one
+    project contend for a claim they did not share. It is OPTIONAL and absent by default, and
+    an absent one is the PROJECT-SCOPED claim: the claim a project has when no picture is
+    named, which is the claim every caller before this stage took.
+
+    The argument is OMITTED from the call when it is `None`, so a caller that names no
+    instance sends exactly the argument list it sent before this parameter existed and
+    resolves, through the function's own default, to the project-scoped claim. Sending an
+    explicit null would be a different call to the REST surface and, on a deployment whose
+    claim functions predate the parameter, no call at all.
     """
     project = _text(project_id, "project_id")
     who = _text(holder, "holder")
     if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool):
         raise TypeError(f"lease_seconds must be an int (got {type(lease_seconds).__name__}).")
 
-    response = _call(
-        _client(client),
-        ACQUIRE_FUNCTION,
-        {
-            "p_project_id": project,
-            "p_holder": who,
-            "p_lease_seconds": lease_seconds,
-        },
-    )
+    params = {
+        "p_project_id": project,
+        "p_holder": who,
+        "p_lease_seconds": lease_seconds,
+    }
+    if review_instance_id is not None:
+        params["p_review_instance_id"] = _instance_id(review_instance_id)
+
+    response = _call(_client(client), ACQUIRE_FUNCTION, params)
     payload = _data(response)
     if not isinstance(payload, Mapping):
         raise RuntimeError(
@@ -317,7 +348,11 @@ def acquire_project_review_claim(
 
 
 def release_project_review_claim(
-    project_id: str, claim_token: str, *, client=None
+    project_id: str,
+    claim_token: str,
+    *,
+    review_instance_id: str | None = None,
+    client=None,
 ) -> None:
     """Release this project's claim, if this token is the one that holds it.
 
@@ -342,11 +377,16 @@ def release_project_review_claim(
     consequence of the refusal-not-idempotent choice above, and it is stated here rather than
     smoothed over with a flag, because a variant that silently swallows the refusal would put
     the same decision back into every call site without any of them knowing.
+
+    Release names the SAME instance the acquisition named (Stage 7W). A release that named a
+    different one — or none where the acquisition named one — would address a claim this token
+    does not hold, and would be refused as `CLAIM_REFUSED_NOT_HOLDER` rather than freeing the
+    claim it was meant to free. It is omitted from the call when it is `None`, exactly as the
+    acquisition omits it, so the two always address the same key.
     """
     project = _text(project_id, "project_id")
     token = _text(claim_token, "claim_token")
-    _call(
-        _client(client),
-        RELEASE_FUNCTION,
-        {"p_project_id": project, "p_claim_token": token},
-    )
+    params = {"p_project_id": project, "p_claim_token": token}
+    if review_instance_id is not None:
+        params["p_review_instance_id"] = _instance_id(review_instance_id)
+    _call(_client(client), RELEASE_FUNCTION, params)

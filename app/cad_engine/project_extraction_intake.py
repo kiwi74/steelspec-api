@@ -110,6 +110,8 @@ def intake_page_extractions(
     known_member_marks: Sequence[str] | None = None,
     drawing_set_page_count: int | None = None,
     page_analysis_run_ids: Sequence[str | None] | None = None,
+    source_document_sha256: str | None = None,
+    attachment_placement_required_package_ids: Sequence[str] = (),
 ) -> ProjectExtractionIntake:
     """
     Flattens the pages' AI connection objects exactly as app/pipeline.py does
@@ -126,6 +128,10 @@ def intake_page_extractions(
     runs (the default) records no origins at all: the positions are not left to be recovered later from the
     flattened order, which is `submission_index` and diverges from the page position as soon as a second
     page contributes a candidate.
+
+    `attachment_placement_required_package_ids` (M60) is the durable requirement recovered from recorded
+    review tasks. It names submission-derived package ids; an unknown id is refused by the collection
+    builder rather than dropped.
     """
     pages = list(pages)
     if page_analysis_run_ids is not None and len(page_analysis_run_ids) != len(pages):
@@ -157,9 +163,20 @@ def intake_page_extractions(
             entries,
             analysis_run_id=None if page_analysis_run_ids is None else page_analysis_run_ids[page_position],
         )
+        page_drawing_number = _field(page, "drawing_number")
+        page_revision = _field(page, "revision")
         for entry_position, entry in enumerate(entries):
             if isinstance(entry, dict):
-                raw_connections.append({**entry, "page_num": page_number})
+                # MILESTONE 15 — the page's OWN drawing number and revision travel with
+                # its connections. They are injected keys, never AI output, and the
+                # collection-level drawing number remains only a fallback for pages that
+                # state none. A missing revision stays missing; nothing defaults to A.
+                raw_connections.append({
+                    **entry,
+                    "page_num": page_number,
+                    "source_drawing_number": page_drawing_number,
+                    "source_revision": page_revision,
+                })
                 origins.append(page_origins[entry_position])
             else:
                 unusable.append((page_number, copy.deepcopy(entry)))
@@ -173,6 +190,12 @@ def intake_page_extractions(
         drawing_number=drawing_number,
         known_member_marks=known_member_marks,
         origins=origins,
+        source_document_sha256=source_document_sha256,
+        # M60 — the durable attachment-placement requirement recovered from the recorded
+        # review tasks. It is applied to the submission-derived package ids; an unknown id
+        # is refused by the collection builder rather than silently dropped.
+        attachment_placement_required_package_ids=(
+            tuple(attachment_placement_required_package_ids)),
     )
     return ProjectExtractionIntake(
         collection=collection,

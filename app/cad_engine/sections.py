@@ -9,8 +9,10 @@ length. One builder per section family; interface.py dispatches to
 the right one via PROFILE_BUILDERS and rejects anything unsupported.
 
 PFC and UB both need the same four dimensional fields (depth,
-flange_width, flange_thickness, web_thickness); SHS needs (width,
-thickness) and RHS needs (width, depth, thickness) — matching
+flange_width, flange_thickness, web_thickness); UC is the same genuine
+I-section and uses those same four authoritative fields — it is not
+inferred from its "UC73" name and has no extra dimension. SHS needs
+(width, thickness) and RHS needs (width, depth, thickness) — matching
 steel_sections' actual columns for hollow sections, not
 `flange_width`/etc. (those are the open-section columns); PL and FL
 (flat plate) need (width, thickness), the columns real shop drawings
@@ -116,27 +118,30 @@ def build_pfc_profile(section_properties: dict, mark: str) -> cq.Workplane:
     return cq.Workplane("XY").polyline(profile_points).close()
 
 
-def build_ub_profile(section_properties: dict, mark: str) -> cq.Workplane:
-    """
-    Builds a Universal Beam (I/H) cross-section from the section's
-    actual depth / flange_width / flange_thickness / web_thickness —
-    a true I-shape (top flange, web, bottom flange), not a
-    rectangular stand-in.
+def _build_i_profile(
+    section_properties: dict, mark: str, family_label: str,
+) -> cq.Workplane:
+    """The one parallel-flange I/H profile used by UB and UC.
 
-    Simplification (deliberate, not an oversight): steel_sections has
-    no root-radius column, so — same as the PFC builder — the internal
-    corners where the web meets each flange are drawn sharp rather
-    than filleted, and the web is centred exactly on the flange width.
+    Both are genuine I-sections whose geometry is fully determined by the same four
+    authoritative catalogue fields (depth, flange_width, flange_thickness, web_thickness).
+    The family label is the only difference, and it appears only in refusal messages — the
+    profile is never specialised by section name, and no fifth dimension is invented.
+
+    Simplification (deliberate, not an oversight): steel_sections has no root-radius
+    column, so — same as the PFC builder — the internal corners where the web meets each
+    flange are drawn sharp rather than filleted, and the web is centred exactly on the
+    flange width.
     """
     name = section_properties.get("name")
     depth, flange_width, flange_thickness, web_thickness = _require_fields(
-        section_properties, mark, "UB", PROFILE_REQUIRED_FIELDS
+        section_properties, mark, family_label, PROFILE_REQUIRED_FIELDS
     )
 
     if not (0 < web_thickness < flange_width and 0 < flange_thickness < depth / 2):
         raise GeometryValidationError(
             f"Member '{mark}': matched section '{name}' has geometrically inconsistent "
-            f"UB dimensions (depth={depth}, flange_width={flange_width}, "
+            f"{family_label} dimensions (depth={depth}, flange_width={flange_width}, "
             f"flange_thickness={flange_thickness}, web_thickness={web_thickness})."
         )
 
@@ -162,6 +167,21 @@ def build_ub_profile(section_properties: dict, mark: str) -> cq.Workplane:
         (0, flange_thickness),
     ]
     return cq.Workplane("XY").polyline(profile_points).close()
+
+
+def build_ub_profile(section_properties: dict, mark: str) -> cq.Workplane:
+    """Builds a Universal Beam (I/H) cross-section from its four authoritative dimensions."""
+    return _build_i_profile(section_properties, mark, "UB")
+
+
+def build_uc_profile(section_properties: dict, mark: str) -> cq.Workplane:
+    """Builds a Universal Column (I/H) cross-section from its four authoritative dimensions.
+
+    A UC is an I-section; its geometry needs exactly the same authoritative fields as a UB
+    (depth, flange_width, flange_thickness, web_thickness). No dimension is inferred from the
+    "UC73" name, and a weight-only or partial catalogue row is refused by `_require_fields`.
+    """
+    return _build_i_profile(section_properties, mark, "UC")
 
 
 def build_plate_profile(section_properties: dict, mark: str) -> cq.Workplane:
@@ -287,6 +307,7 @@ def build_rhs_profile(section_properties: dict, mark: str) -> cq.Workplane:
 PROFILE_BUILDERS = {
     "PFC": build_pfc_profile,
     "UB": build_ub_profile,
+    "UC": build_uc_profile,
     "SHS": build_shs_profile,
     "RHS": build_rhs_profile,
     "PL": build_plate_profile,

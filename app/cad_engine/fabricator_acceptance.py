@@ -101,9 +101,23 @@ from app.cad_engine.automation_pipeline import (
     REFERENCE_SOURCE_KINDS,
     reference_data_projection,
 )
+from app.cad_engine.drawing_output_verification import (
+    ARTIFACT_KIND_CONNECTION,
+    ARTIFACT_KIND_SINGLE_PART,
+)
 from app.cad_engine.fabrication_package import (
     PACKAGE_STATUS_READY,
     FabricationDrawingPackage,
+)
+from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
+from app.cad_engine.package_coverage import (
+    COVERED as COVERAGE_COVERED,
+    INVENTORY_COMPLETE,
+    MISSING as COVERAGE_MISSING,
+    SOURCE_ISSUE_CURRENT,
+    CoverageResult,
+    PackageInventory,
+    evaluate_package_coverage,
 )
 from app.cad_engine.multi_member_connection import MEMBER_LABEL_LETTERS, member_label
 from app.cad_engine.production_acceptance import (
@@ -125,8 +139,12 @@ __all__ = [
     "CHECKLIST_ITEM_VISUAL_CONTRADICTION", "CHECKLIST_ITEM_FABRICATION_BLOCKING",
     "CHECKLIST_ITEM_ENGINEERING_ADMIN", "CHECKLIST_ITEM_TRACEABILITY",
     "CHECKLIST_ITEM_PACKAGE_COMPLETE",
+    "CHECKLIST_ITEM_PART_MARK_IDENTIFIED", "CHECKLIST_ITEM_PART_DIMENSIONS_IDENTIFIED",
+    "CHECKLIST_ITEM_PART_DRAWING_IDENTITY", "CHECKLIST_ITEM_PART_TRACEABILITY",
+    "SINGLE_PART_CHECKLIST_ITEMS",
     "CHECKLIST_ITEMS", "DRAWING_CHECKLIST_ITEMS", "CHECKLIST_QUESTIONS",
-    "member_checklist_items", "drawing_checklist_items_for", "checklist_question",
+    "member_checklist_items", "drawing_checklist_items_for", "checklist_items_for_item",
+    "checklist_question",
     "FABRICATOR_ACCEPTANCE_SCOPE_STATEMENT",
     "FabricatorChecklistAnswer", "FabricatorDrawingAnswers", "FabricatorAcceptanceAnswers",
     "FabricatorAcceptanceFinding", "FabricatorChecklistResult", "FabricatorDrawingAcceptance",
@@ -174,6 +192,24 @@ CHECKLIST_ITEM_FABRICATION_BLOCKING = "NO_FABRICATION_BLOCKING_INFORMATION"
 CHECKLIST_ITEM_ENGINEERING_ADMIN = "ENGINEERING_ADMIN_DISTINCT"
 CHECKLIST_ITEM_TRACEABILITY = "TRACEABLE"
 CHECKLIST_ITEM_PACKAGE_COMPLETE = "PACKAGE_COMPLETE"
+
+# The single-part child-artifact checklist. A cut-member sheet is NOT a connection drawing:
+# it has no connection identity, plate, holes or member-attachment rows. Asking the
+# connection questions of it would report true absences as defects. These four items ask
+# only what the sheet itself must carry — its own mark, its dimension fields, its drawing
+# identity and its trace to the parent connection. They assert PRESENCE and IDENTITY, never
+# engineering or dimensional correctness; 7AG remains the authority on the part's identity
+# against the dispatch expectation.
+CHECKLIST_ITEM_PART_MARK_IDENTIFIED = "PART_MARK_IDENTIFIED"
+CHECKLIST_ITEM_PART_DIMENSIONS_IDENTIFIED = "PART_DIMENSIONS_IDENTIFIED"
+CHECKLIST_ITEM_PART_DRAWING_IDENTITY = "PART_DRAWING_IDENTITY_CLEAR"
+CHECKLIST_ITEM_PART_TRACEABILITY = "PART_TRACEABLE"
+SINGLE_PART_CHECKLIST_ITEMS = (
+    CHECKLIST_ITEM_PART_MARK_IDENTIFIED,
+    CHECKLIST_ITEM_PART_DIMENSIONS_IDENTIFIED,
+    CHECKLIST_ITEM_PART_DRAWING_IDENTITY,
+    CHECKLIST_ITEM_PART_TRACEABILITY,
+)
 
 CHECKLIST_ITEMS = (
     CHECKLIST_ITEM_PROJECT_IDENTIFIED,
@@ -252,6 +288,21 @@ def drawing_checklist_items_for(audit: dict) -> tuple[str, ...]:
     )
 
 
+def checklist_items_for_item(item) -> tuple[str, ...]:
+    """The checklist for ONE package item.
+
+    A primary connection drawing keeps the existing connection checklist, sized from its
+    own recorded attachment semantics. A SINGLE_PART child gets the small part checklist:
+    a cut-member sheet has no connection identity, plate, holes or member-attachment rows,
+    so the connection questions are not applicable to it. An unknown/absent kind uses the
+    connection checklist; the identity rule refuses the package separately.
+    """
+    kind = getattr(item, "artifact_kind", None)
+    if kind == ARTIFACT_KIND_SINGLE_PART:
+        return SINGLE_PART_CHECKLIST_ITEMS
+    return drawing_checklist_items_for(dict(getattr(item, "audit", ()) or ()))
+
+
 def checklist_question(item_code: str) -> str:
     """The question for one checklist item: the static wording for the
     base items, the member wording for the dynamic member rows."""
@@ -281,6 +332,14 @@ CHECKLIST_QUESTIONS = {
                                       "administrative metadata?",
     CHECKLIST_ITEM_TRACEABILITY: "Can a drawing question be traced back to the underlying review record?",
     CHECKLIST_ITEM_PACKAGE_COMPLETE: "Does the package contain exactly the expected fabrication drawings?",
+    CHECKLIST_ITEM_PART_MARK_IDENTIFIED: "Can the reviewer identify the part mark, and does "
+                                         "it match the package's recorded piece mark?",
+    CHECKLIST_ITEM_PART_DIMENSIONS_IDENTIFIED: "Can the reviewer identify the part's section, "
+                                               "length and quantity?",
+    CHECKLIST_ITEM_PART_DRAWING_IDENTITY: "Can the reviewer clearly identify the part "
+                                          "sheet's drawing identity?",
+    CHECKLIST_ITEM_PART_TRACEABILITY: "Can a part-sheet question be traced back to its "
+                                      "parent connection's review record?",
 }
 
 FABRICATOR_ACCEPTANCE_SCOPE_STATEMENT = (
@@ -303,6 +362,11 @@ _HOLE_DIAMETER_PREFIX = "Ø"
 _PLATE_LINE_LABEL = "PLATE:"
 _HOLES_LINE_LABEL = "HOLES:"
 _PATTERN_LINE_LABEL = "PATTERN:"
+_FACE_LINE_LABEL = "FACE:"
+_CENTRES_LINE_LABEL = "CENTRES:"
+#: The drawing generator's exact explicit-reviewed NO_HOLES statement. Recognition is
+#: exact; no loose text match can turn an arbitrary drawing line into a reviewed state.
+_NO_HOLES_LINE_VALUE = "NONE (REVIEWED NO_HOLES)"
 _MATERIAL_NOT_SPECIFIED = "NOT SPECIFIED"
 _STATUS_TEST = "TEST"
 _PAGE_MARKER_PATTERN = re.compile(r"\b(?:PAGE|SHEET)\b|\bOF\b")
@@ -312,7 +376,11 @@ _CONNECTION_ID_PATTERN = re.compile(r"\bCONN-[A-Z0-9-]+\b")
 # Title-block labels the generator draws as label line + value line pairs
 # (the same convention 7AR documents).
 _TITLE_BLOCK_LABELS = (
-    "DRAWING NO.", "REV", "DATE", "PROJECT", "SOURCE DRAWING",
+    "DRAWING NO.", "REV", "DATE", "PROJECT", "PROJECT NAME", "PROJECT ID",
+    "SOURCE DRAWING",
+    # A single-part child sheet's title block carries MARK and QTY; a connection
+    # sheet does not, so recognizing them changes nothing there.
+    "MARK", "QTY",
     "SECTION", "LENGTH",
     "MATERIAL", "UNITS", "SCALE", "STATUS",
 ) + tuple(
@@ -348,10 +416,13 @@ class FabricatorDrawingAnswers:
 
 @dataclass(frozen=True)
 class FabricatorAcceptanceAnswers:
-    """The complete reviewer input: per-drawing answers for the
-    drawing-level items (the fourteen base items, with the member rows
-    sized per drawing — see drawing_checklist_items_for()), and the
-    package-level answers (PACKAGE_COMPLETE)."""
+    """The complete reviewer input: per-drawing answers for each drawing's OWN checklist,
+    and the package-level answers (PACKAGE_COMPLETE).
+
+    A primary connection drawing uses the connection checklist, with the member rows sized
+    from its recorded attachment semantics (`drawing_checklist_items_for`). A SINGLE_PART
+    child sheet uses the small identity/presence checklist (`SINGLE_PART_CHECKLIST_ITEMS`).
+    `checklist_items_for_item(item)` is the one selector both the gate and a caller use."""
     drawing_answers: tuple[FabricatorDrawingAnswers, ...] = ()
     package_answers: tuple[FabricatorChecklistAnswer, ...] = ()
 
@@ -418,6 +489,17 @@ class FabricatorAcceptance:
     summary: FabricatorAcceptanceSummary
     refusal_reasons: tuple[str, ...]
     package_item_results: tuple[FabricatorChecklistResult, ...]
+    #: ADDITIVE (Milestone 14A). None exactly when no source-derived inventory was supplied.
+    #: `source_derived_completeness_evaluated` states explicitly whether the legacy
+    #: PACKAGE_COMPLETE answer was checked against an inventory.
+    package_coverage: CoverageResult | None = None
+    source_derived_completeness_evaluated: bool = False
+    #: KNOWN UNRESOLVED ENGINEERING REQUIREMENTS carried from the fabrication package.
+    #: ACCEPTED is deliverable usability only; these limitations and the false approval
+    #: flags are explicit so a successful checklist can never be read as an approval.
+    engineering_limitations: tuple[str, ...] = ()
+    engineering_approved: bool = False
+    fabrication_readiness: bool = False
 
 
 # --------------------------------------------------------------------------------------
@@ -478,6 +560,112 @@ def _reference_data_problems(
             f"the reference-data digest {digest!r} is not a lowercase sha256 hex digest"
         )
     return problems
+
+
+def _identity_refusals(package: FabricationDrawingPackage) -> list[str]:
+    """The package's artifact-identity coherence, as a list of exact refusals.
+
+    TWO KINDS OF IDENTITY, KEPT DISTINCT:
+      * ARTIFACT identity — every packaged artifact has its own unique drawing number and
+        unique source filename. A duplicate is incoherent and refused.
+      * CONNECTION identity — a PRIMARY connection drawing owns exactly one connection. A
+        SINGLE_PART artifact is a CHILD of exactly one primary connection: it repeats the
+        parent's connection_id BY DESIGN, so connection-id repetition alone is not a
+        defect. What is a defect is an orphan (a child with no parent primary), a child
+        whose recorded review package disagrees with its parent's, a child whose own audit
+        names a different package, a duplicate part mark, or an unknown artifact kind.
+
+    This proves COHERENCE ONLY. It says nothing about engineering or dimensional
+    correctness; the artifact checks and the reviewer's answers remain separate.
+    """
+    items = tuple(getattr(package, "items", ()) or ())
+    if not items:
+        return ["the package carries no drawings"]
+    refusals: list[str] = []
+
+    drawing_numbers = [item.drawing_number for item in items]
+    if len(set(drawing_numbers)) != len(items):
+        duplicates = sorted({number for number in drawing_numbers
+                             if drawing_numbers.count(number) > 1})
+        refusals.append(
+            "the package carries duplicate drawing identities — "
+            f"{', '.join(duplicates)} appear more than once")
+
+    source_filenames = [item.source_filename for item in items]
+    if len(set(source_filenames)) != len(items):
+        duplicates = sorted({name for name in source_filenames
+                             if source_filenames.count(name) > 1})
+        refusals.append(
+            "the package carries duplicate drawing identities — the same source artifact "
+            f"{', '.join(duplicates)} is packaged more than once")
+
+    primaries: list[object] = []
+    children: list[object] = []
+    for item in items:
+        kind = getattr(item, "artifact_kind", None)
+        if kind in (None, ARTIFACT_KIND_CONNECTION):
+            primaries.append(item)
+        elif kind == ARTIFACT_KIND_SINGLE_PART:
+            children.append(item)
+        else:
+            refusals.append(
+                f"artifact {getattr(item, 'drawing_number', '?')} carries unknown artifact "
+                f"kind {kind!r}; the package cannot classify it")
+
+    primary_by_connection: dict[str, object] = {}
+    for item in primaries:
+        connection_id = getattr(item, "connection_id", None)
+        if not connection_id:
+            refusals.append(
+                f"primary drawing {getattr(item, 'drawing_number', '?')} records no "
+                "connection identity")
+            continue
+        if connection_id in primary_by_connection:
+            refusals.append(
+                "the package carries duplicate drawing identities — connection "
+                f"{connection_id!r} is claimed by more than one primary drawing")
+            continue
+        primary_by_connection[connection_id] = item
+
+    seen_part_marks: dict[str, object] = {}
+    for item in children:
+        drawing_number = getattr(item, "drawing_number", "?")
+        connection_id = getattr(item, "connection_id", None)
+        piece_mark = getattr(item, "piece_mark", None)
+        if not connection_id or not isinstance(piece_mark, str) or not piece_mark.strip():
+            refusals.append(
+                f"single-part artifact {drawing_number} records no parent connection or "
+                "no piece mark; it cannot be linked to its connection drawing")
+            continue
+        parent = primary_by_connection.get(connection_id)
+        if parent is None:
+            refusals.append(
+                f"single-part artifact {drawing_number} references connection "
+                f"{connection_id!r}, but the package carries no primary drawing for that "
+                "connection — an orphan part sheet is refused")
+            continue
+        if getattr(item, "package_id", None) != getattr(parent, "package_id", None):
+            refusals.append(
+                f"single-part artifact {drawing_number} records review package "
+                f"{getattr(item, 'package_id', None)!r} but its parent connection drawing "
+                f"records {getattr(parent, 'package_id', None)!r}; a contradictory "
+                "parent-child relationship is refused")
+        audit_package_id = dict(getattr(item, "audit", ()) or ()).get("package_id")
+        if audit_package_id is not None and audit_package_id != getattr(item, "package_id", None):
+            refusals.append(
+                f"single-part artifact {drawing_number} claims parent package "
+                f"{getattr(item, 'package_id', None)!r} but its own audit records "
+                f"{audit_package_id!r}; unrelated connections cannot be combined into a "
+                "coherent-looking package")
+        key = piece_mark.strip().upper()
+        if key in seen_part_marks:
+            refusals.append(
+                "the package carries duplicate drawing identities — part mark "
+                f"{piece_mark!r} appears on both {getattr(seen_part_marks[key], 'drawing_number', '?')} "
+                f"and {drawing_number}")
+        else:
+            seen_part_marks[key] = item
+    return refusals
 
 
 def _reference_data_refusals(package: FabricationDrawingPackage) -> list[str]:
@@ -573,7 +761,9 @@ def _label_values(lines: list[str]) -> dict[str, list[str]]:
 def _info_lines(lines: list[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     for line in lines:
-        for label in (_PLATE_LINE_LABEL, _HOLES_LINE_LABEL, _PATTERN_LINE_LABEL):
+        for label in (
+                _PLATE_LINE_LABEL, _FACE_LINE_LABEL, _HOLES_LINE_LABEL,
+                _PATTERN_LINE_LABEL, _CENTRES_LINE_LABEL):
             if line.startswith(label) and label not in found:
                 found[label] = line[len(label):].strip()
     return found
@@ -668,8 +858,115 @@ def _evidence_status(item_code: str, evidence: _DrawingEvidence, package, block=
     info = evidence.info_lines
     findings: list[FabricatorAcceptanceFinding] = []
 
+    # ---- SINGLE-PART CHILD ARTIFACTS -------------------------------------------------
+    # These four checks are IDENTITY/PRESENCE checks on the part sheet itself. They do not
+    # compare the part's dimensions to an engineering expectation and make no claim about
+    # dimensional correctness: the 7AG verification already checked the part's identity
+    # against the dispatch expectation, and engineering correctness is a separate check.
+    if item_code == CHECKLIST_ITEM_PART_MARK_IDENTIFIED:
+        values = labels.get("MARK", [])
+        if not values or not values[0]:
+            return EVIDENCE_MISSING, False, ()
+        if values[0] != getattr(item, "piece_mark", None):
+            return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                item_code, FINDING_CONTRADICTION,
+                f"the part sheet identifies MARK {values[0]!r} but the package records the "
+                f"piece mark {getattr(item, 'piece_mark', None)!r}",
+            ),)
+        return EVIDENCE_PRESENT, True, ()
+
+    if item_code == CHECKLIST_ITEM_PART_DIMENSIONS_IDENTIFIED:
+        missing = [label for label in ("SECTION", "LENGTH", "QTY")
+                   if not labels.get(label) or not labels[label][0]]
+        # A component-plate detail is identified by its own PLATE: line. When that line is
+        # present, the plate's hole evidence is a PART DIMENSION too: a sheet that states
+        # the plate outline but omits its holes/pattern is missing information, not complete.
+        # Ordinary single-part sheets draw no PLATE: line and keep their existing checklist
+        # behaviour unchanged.
+        if info.get(_FACE_LINE_LABEL):
+            # An EA angle leg-face detail carries its reviewed member-hole evidence as
+            # FACE:/HOLES:/PATTERN:/CENTRES:. It is a single-part sheet, not the
+            # connection plate's hole group. Missing hole evidence stays missing.
+            if not info.get(_HOLES_LINE_LABEL):
+                missing.append(_HOLES_LINE_LABEL.rstrip(":"))
+            if not info.get(_PATTERN_LINE_LABEL) and not info.get(_CENTRES_LINE_LABEL):
+                missing.append("PATTERN/CENTRES")
+            if not missing:
+                findings.append(FabricatorAcceptanceFinding(
+                    item_code, FINDING_NOTE,
+                    "the angle leg face detail states reviewed member-face hole evidence "
+                    f"({info.get(_HOLES_LINE_LABEL)!r}).",
+                ))
+        elif info.get(_PLATE_LINE_LABEL):
+            holes_line = info.get(_HOLES_LINE_LABEL)
+            pattern_line = info.get(_PATTERN_LINE_LABEL)
+            recorded_no_holes = (
+                isinstance(evidence.recorded_holes, dict)
+                and evidence.recorded_holes.get("state") == HOLE_STATE_NO_HOLES
+            )
+            drawn_no_holes = (
+                isinstance(holes_line, str)
+                and holes_line.strip().upper() == _NO_HOLES_LINE_VALUE.upper()
+            )
+            if recorded_no_holes and drawn_no_holes and not pattern_line:
+                findings.append(FabricatorAcceptanceFinding(
+                    item_code, FINDING_NOTE,
+                    "the component plate states the explicitly reviewed NO_HOLES state; "
+                    "no hole pattern is expected.",
+                ))
+            else:
+                for label in (_HOLES_LINE_LABEL, _PATTERN_LINE_LABEL):
+                    if not info.get(label):
+                        missing.append(label.rstrip(":"))
+        if missing:
+            return EVIDENCE_MISSING, False, tuple(findings)
+        return EVIDENCE_PRESENT, True, tuple(findings)
+
+    if item_code == CHECKLIST_ITEM_PART_DRAWING_IDENTITY:
+        expected_number = f"{_DRAWING_NUMBER_PREFIX}-{getattr(item, 'piece_mark', None)}"
+        revision = labels.get("REV", [])
+        units = labels.get("UNITS", [])
+        if expected_number not in text or not revision or not revision[0] \
+                or not units or not units[0]:
+            return EVIDENCE_MISSING, False, ()
+        return EVIDENCE_PRESENT, True, ()
+
+    if item_code == CHECKLIST_ITEM_PART_TRACEABILITY:
+        audit = evidence.audit
+        required = {"package_id", "acceptance", "drawing_evidence", "ai_observations",
+                    "field_provenance", "human_decisions", "verification"}
+        if set(audit) != required or not audit.get("human_decisions"):
+            return EVIDENCE_MISSING, False, ()
+        return EVIDENCE_PRESENT, False, ()
+
     if item_code == CHECKLIST_ITEM_PROJECT_IDENTIFIED:
-        values = labels.get("PROJECT", [])
+        # A source-supported DISPLAY NAME and the internal project ID are different facts.
+        # The current multi-member block prints PROJECT NAME / PROJECT ID / SOURCE DRAWING;
+        # the legacy block prints PROJECT (the internal ID). Both shapes are accepted, and a
+        # generated PROJECT ID that contradicts the package's own project identity is a
+        # contradiction, never a pass.
+        name_values = labels.get("PROJECT NAME", [])
+        id_values = labels.get("PROJECT ID", [])
+        legacy_values = labels.get("PROJECT", [])
+        generated_id = id_values[0] if id_values and id_values[0] else None
+        if name_values and name_values[0]:
+            if package.project_id is not None and generated_id is not None \
+                    and generated_id != package.project_id:
+                return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                    item_code, FINDING_CONTRADICTION,
+                    f"the drawing's PROJECT ID {generated_id!r} does not match the package "
+                    f"project identity {package.project_id!r}",
+                ),)
+            return EVIDENCE_PRESENT, True, ()
+        if generated_id is not None:
+            if package.project_id is not None and generated_id != package.project_id:
+                return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                    item_code, FINDING_CONTRADICTION,
+                    f"the drawing's PROJECT ID {generated_id!r} does not match the package "
+                    f"project identity {package.project_id!r}",
+                ),)
+            return EVIDENCE_PRESENT, True, ()
+        values = legacy_values
         if not values or not values[0]:
             return EVIDENCE_MISSING, False, tuple(findings)
         if package.project_id is None or values[0] != package.project_id:
@@ -758,11 +1055,69 @@ def _evidence_status(item_code: str, evidence: _DrawingEvidence, package, block=
     if item_code == CHECKLIST_ITEM_HOLE_INFORMATION:
         holes_line = info.get(_HOLES_LINE_LABEL)
         pattern_line = info.get(_PATTERN_LINE_LABEL)
+        recorded = evidence.recorded_holes
+        if recorded is not None and not isinstance(recorded, dict):
+            # An empty list, a string or any other non-mapping is not a reviewed hole
+            # answer. It is missing evidence, never an inferred NO_HOLES state.
+            return EVIDENCE_MISSING, False, (FabricatorAcceptanceFinding(
+                item_code, FINDING_MISSING_INFORMATION,
+                "the recorded hole answer is not a reviewed hole mapping; no hole state "
+                "is inferred from it.",
+            ),)
+        reviewed_no_holes = (
+            isinstance(recorded, dict)
+            and recorded.get("state") == HOLE_STATE_NO_HOLES
+        )
+        drawn_no_holes = (
+            isinstance(holes_line, str)
+            and holes_line.strip().upper() == _NO_HOLES_LINE_VALUE.upper()
+        )
+
+        if isinstance(recorded, dict) and "state" in recorded and not reviewed_no_holes:
+            return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                item_code, FINDING_CONTRADICTION,
+                f"the package records an unknown hole state {recorded.get('state')!r}; "
+                "an unknown state is never read as NO_HOLES.",
+            ),)
+
+        if reviewed_no_holes:
+            extra = set(recorded) - {"state"}
+            if extra:
+                return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                    item_code, FINDING_CONTRADICTION,
+                    f"the recorded NO_HOLES state also carries {sorted(extra)}; a no-hole "
+                    "statement is not a hole pattern.",
+                ),)
+            if not drawn_no_holes:
+                return EVIDENCE_MISSING, False, (FabricatorAcceptanceFinding(
+                    item_code, FINDING_MISSING_INFORMATION,
+                    "the package records an explicitly reviewed NO_HOLES state, but the drawing "
+                    "does not state 'HOLES: NONE (REVIEWED NO_HOLES)'.",
+                ),)
+            if pattern_line:
+                return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                    item_code, FINDING_CONTRADICTION,
+                    "the package records NO_HOLES but the drawing also carries a PATTERN line; "
+                    "the deliverable contradicts the reviewed state.",
+                ),)
+            return EVIDENCE_PRESENT, True, (FabricatorAcceptanceFinding(
+                item_code, FINDING_NOTE,
+                "hole state explicitly reviewed as NO_HOLES; the drawing states "
+                "'HOLES: NONE (REVIEWED NO_HOLES)' and no hole pattern is expected.",
+            ),)
+
+        if drawn_no_holes:
+            return EVIDENCE_CONTRADICTED, True, (FabricatorAcceptanceFinding(
+                item_code, FINDING_CONTRADICTION,
+                "the drawing states 'HOLES: NONE (REVIEWED NO_HOLES)' but the package audit "
+                "records no reviewed NO_HOLES decision; the reviewed state is never inferred "
+                "from the drawing text.",
+            ),)
+
         if not holes_line or not pattern_line:
             return EVIDENCE_MISSING, False, ()
-        if evidence.recorded_holes is None:
+        if recorded is None:
             return EVIDENCE_PRESENT, True, ()
-        recorded = evidence.recorded_holes
         quantity = recorded.get("quantity")
         diameter = recorded.get("diameter_mm")
         horizontal = recorded.get("horizontal_spacing_mm")
@@ -901,6 +1256,30 @@ def _drawing_trace(item, audit: dict) -> tuple[tuple[str, str], ...]:
         for code in decision.get("blocker_codes", []):
             if code not in blocker_codes:
                 blocker_codes.append(code)
+    if getattr(item, "artifact_kind", None) == ARTIFACT_KIND_SINGLE_PART:
+        # A child part sheet has its OWN verification record. The parent's audit supplies the
+        # connection/source decisions, but its verification hash is the connection artifact's,
+        # never the part's — the two must not be conflated in the trace.
+        return (
+            ("drawing", item.drawing_number),
+            ("artifact_kind", ARTIFACT_KIND_SINGLE_PART),
+            ("piece_mark", getattr(item, "piece_mark", "") or "not recorded"),
+            ("parent_connection",
+             f"{item.connection_id} (package {audit.get('package_id', '')})"),
+            ("part_source_artifact", item.source_filename),
+            ("verification_7ag",
+             f"{item.verification_status or ''}; recorded sha256 "
+             f"{item.recorded_sha256 or ''}"),
+            ("parent_dispatch_7af", f"{item.dispatch_output_status}"),
+            ("parent_fabrication_gate_7ae", f"{acceptance.get('decision', '')}"),
+            ("parent_tasks_7ac", ", ".join(task_references)
+                                 + (f" — blocker codes: {', '.join(blocker_codes)}"
+                                    if blocker_codes else "")),
+            ("provenance", ", ".join(provenance) if provenance else "none recorded"),
+            ("parent_source_drawing",
+             f"{evidence.get('source_drawing_id', 'not recorded')} "
+             f"page {evidence.get('source_page', 'not recorded')}"),
+        )
     return (
         ("drawing", item.drawing_number),
         ("packaged_connection", f"{item.connection_id} (package {audit.get('package_id', '')})"),
@@ -923,7 +1302,13 @@ def _drawing_trace(item, audit: dict) -> tuple[tuple[str, str], ...]:
 # --------------------------------------------------------------------------------------
 # Refusals and the empty results.
 # --------------------------------------------------------------------------------------
-def _refused(package, reasons, caller_revision) -> FabricatorAcceptance:
+def _refused(
+    package,
+    reasons,
+    caller_revision,
+    *,
+    package_coverage: CoverageResult | None = None,
+) -> FabricatorAcceptance:
     return FabricatorAcceptance(
         status=ACCEPTANCE_STATUS_REFUSED,
         reason="; ".join(reasons),
@@ -939,7 +1324,55 @@ def _refused(package, reasons, caller_revision) -> FabricatorAcceptance:
         ),
         refusal_reasons=tuple(reasons),
         package_item_results=(),
+        package_coverage=package_coverage,
+        source_derived_completeness_evaluated=package_coverage is not None,
     )
+
+
+def _coverage_evidence_status(coverage: CoverageResult) -> str:
+    if coverage.status == COVERAGE_COVERED:
+        return EVIDENCE_PRESENT
+    if coverage.status == COVERAGE_MISSING:
+        return EVIDENCE_MISSING
+    return EVIDENCE_CONTRADICTED
+
+
+def _coverage_findings(coverage: CoverageResult) -> tuple[FabricatorAcceptanceFinding, ...]:
+    """Exact, deterministic observations from the source-derived coverage result."""
+    findings: list[FabricatorAcceptanceFinding] = []
+    if coverage.inventory_state != INVENTORY_COMPLETE:
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, FINDING_CONTRADICTION,
+            f"the source-derived inventory state is {coverage.inventory_state}, not "
+            f"{INVENTORY_COMPLETE}."))
+    if coverage.source_issue_status != SOURCE_ISSUE_CURRENT:
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, FINDING_CONTRADICTION,
+            f"the source issue is {coverage.source_issue_status}: "
+            f"{coverage.source_issue_note or 'no note recorded'}"))
+    for problem in coverage.package_identity_problems:
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, FINDING_CONTRADICTION, problem))
+    for item in coverage.required_results:
+        if item.status == COVERAGE_COVERED:
+            continue
+        kind = (FINDING_MISSING_INFORMATION if item.status == COVERAGE_MISSING
+                else FINDING_CONTRADICTION)
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, kind,
+            f"{item.requirement.kind} {item.requirement.identity}: {item.status} — "
+            f"{item.detail} ({item.requirement.citation})"))
+    for item in coverage.unresolved_requirement_results:
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, FINDING_CONTRADICTION,
+            f"UNRESOLVED REQUIREMENT {item.requirement.kind} "
+            f"{item.requirement.identity}: {item.detail} "
+            f"({item.requirement.citation})"))
+    for item in coverage.blocking_unresolved:
+        findings.append(FabricatorAcceptanceFinding(
+            CHECKLIST_ITEM_PACKAGE_COMPLETE, FINDING_CONTRADICTION,
+            f"UNRESOLVED {item.item_id}: {item.summary} ({item.source_citation})"))
+    return tuple(findings)
 
 
 # --------------------------------------------------------------------------------------
@@ -950,6 +1383,7 @@ def evaluate_fabricator_acceptance(
     *,
     acceptance_answers,
     expected_revision: int | None = None,
+    requirement_inventory: PackageInventory | None = None,
 ) -> FabricatorAcceptance:
     """
     Evaluates one fabricated deliverable — a READY 7AR fabrication
@@ -991,6 +1425,11 @@ def evaluate_fabricator_acceptance(
     if expected_revision is not None and (
             not isinstance(expected_revision, int) or isinstance(expected_revision, bool)):
         raise TypeError("expected_revision must be an int or None.")
+    if requirement_inventory is not None and \
+            not isinstance(requirement_inventory, PackageInventory):
+        raise TypeError(
+            "requirement_inventory must be a PackageInventory or None (got "
+            f"{type(requirement_inventory).__name__}).")
 
     package = fabrication_package
     refusals: list[str] = []
@@ -1049,7 +1488,6 @@ def evaluate_fabricator_acceptance(
         return _refused(package, provenance_refusals, expected_revision)
 
     scanned: list[tuple[object, str, tuple[str, ...], dict, dict, dict]] = []
-    identities: dict[str, set] = {"connection": set(), "drawing": set(), "source": set()}
     for item in package.items:
         if item.packaged_path is None or item.artifact_sha256 is None:
             return _refused(package, [
@@ -1077,21 +1515,22 @@ def evaluate_fabricator_acceptance(
                 f"({type(error).__name__}: {error}); a tampered PDF is refused, never "
                 "evaluated",
             ], expected_revision)
-        identities["connection"].add(item.connection_id)
-        identities["drawing"].add(item.drawing_number)
-        identities["source"].add(item.source_filename)
         lines = [line.strip() for line in text.splitlines()]
         scanned.append((
             item, _normalized(text), tuple(lines),
             _label_values(lines), _info_lines(lines), dict(item.audit),
         ))
-    if len(identities["connection"]) != len(package.items) or \
-            len(identities["drawing"]) != len(package.items) or \
-            len(identities["source"]) != len(package.items):
-        return _refused(package, [
-            "the package carries duplicate drawing identities — incoherent package "
-            "evidence is refused, never evaluated",
-        ], expected_revision)
+    identity_refusals = _identity_refusals(package)
+    if identity_refusals:
+        return _refused(package, identity_refusals, expected_revision)
+
+    # ---- Milestone 14A: source-derived coverage, when an inventory is supplied.
+    # ---- The evaluator reads the already-scanned package identity evidence and the
+    # ---- package's own PDF bytes; it writes nothing and does not change READY semantics.
+    coverage = (
+        evaluate_package_coverage(package, requirement_inventory)
+        if requirement_inventory is not None else None
+    )
 
     # ---- validate the acceptance answers: complete, unambiguous, and
     # ---- only about real checklist items and real packaged drawings.
@@ -1101,7 +1540,7 @@ def evaluate_fabricator_acceptance(
     # ---- unknown-drawing refusal stays the only extra refusal, as
     # ---- before.)
     drawing_items_by_number = {
-        item.drawing_number: drawing_checklist_items_for(dict(item.audit))
+        item.drawing_number: checklist_items_for_item(item)
         for item in package.items
     }
     package_items = {CHECKLIST_ITEM_PACKAGE_COMPLETE}
@@ -1172,13 +1611,25 @@ def evaluate_fabricator_acceptance(
             refusals.append(f"invalid answer {answer.answer!r} for {answer.checklist_item}")
         if answer.answer == ANSWER_FAIL and not (answer.finding and answer.finding.strip()):
             refusals.append(f"FAIL without a finding for {answer.checklist_item}")
+        if coverage is not None and \
+                answer.checklist_item == CHECKLIST_ITEM_PACKAGE_COMPLETE:
+            if answer.answer == ANSWER_NOT_APPLICABLE:
+                refusals.append(
+                    "NOT_APPLICABLE for PACKAGE_COMPLETE while a source-derived inventory "
+                    "is supplied; package completeness is always applicable.")
+            elif answer.answer == ANSWER_PASS and not coverage.fully_covered:
+                problems = "; ".join(coverage.exact_problems()) or coverage.status
+                refusals.append(
+                    "PASS for PACKAGE_COMPLETE refused: source-derived inventory coverage "
+                    f"is {coverage.status}: {problems}")
     if package_items - seen_package_items:
         refusals.append(
             "missing package-level acceptance answers: "
             + ", ".join(sorted(package_items - seen_package_items)))
 
     if refusals:
-        return _refused(package, refusals, expected_revision)
+        return _refused(
+            package, refusals, expected_revision, package_coverage=coverage)
 
     # ---- evidence per drawing + reconciliation against the answers.
     evidence_by_item: dict[str, dict[str, tuple]] = {}
@@ -1215,7 +1666,8 @@ def evaluate_fabricator_acceptance(
                     f"{block.drawing_number} while the evidence is {status.lower()}")
 
     if refusals:
-        return _refused(package, refusals, expected_revision)
+        return _refused(
+            package, refusals, expected_revision, package_coverage=coverage)
 
     # ---- build the per-drawing results.
     drawings: list[FabricatorDrawingAcceptance] = []
@@ -1256,14 +1708,27 @@ def evaluate_fabricator_acceptance(
         a for a in acceptance_answers.package_answers
         if a.checklist_item == CHECKLIST_ITEM_PACKAGE_COMPLETE
     )
+    if coverage is not None:
+        package_evidence_status = _coverage_evidence_status(coverage)
+        package_evaluator_findings = _coverage_findings(coverage)
+    else:
+        package_evidence_status = EVIDENCE_PRESENT
+        package_evaluator_findings = (
+            FabricatorAcceptanceFinding(
+                CHECKLIST_ITEM_PACKAGE_COMPLETE,
+                FINDING_NOTE,
+                "source-derived package completeness was not evaluated; the reviewer's "
+                "PACKAGE_COMPLETE answer is an assertion, not a coverage result.",
+            ),
+        )
     package_result = FabricatorChecklistResult(
         checklist_item=CHECKLIST_ITEM_PACKAGE_COMPLETE,
         question=CHECKLIST_QUESTIONS[CHECKLIST_ITEM_PACKAGE_COMPLETE],
         answer=package_answer.answer,
-        evidence_status=EVIDENCE_PRESENT,
+        evidence_status=package_evidence_status,
         visible_in_drawing=False,
         finding=package_answer.finding if package_answer.answer == ANSWER_FAIL else None,
-        evaluator_findings=(),
+        evaluator_findings=package_evaluator_findings,
     )
 
     if package_answer.answer == ANSWER_FAIL:
@@ -1272,11 +1737,20 @@ def evaluate_fabricator_acceptance(
                   f"{package_answer.finding}")
     elif all(d.status == ACCEPTANCE_STATUS_ACCEPTED for d in drawings):
         overall = ACCEPTANCE_STATUS_ACCEPTED
-        reason = (
-            f"every checklist item was answered PASS (or NOT_APPLICABLE where the evidence "
-            f"is absent) over present, consistent evidence for all {len(drawings)} drawing(s), "
-            "and the package is complete"
-        )
+        if coverage is not None:
+            reason = (
+                f"every checklist item was answered PASS (or NOT_APPLICABLE where the "
+                f"evidence is absent) over present, consistent evidence for all "
+                f"{len(drawings)} drawing(s), and the source-derived package inventory is "
+                "fully covered"
+            )
+        else:
+            reason = (
+                f"every checklist item was answered PASS (or NOT_APPLICABLE where the "
+                f"evidence is absent) over present, consistent evidence for all "
+                f"{len(drawings)} drawing(s), and the reviewer marked the package complete; "
+                "source-derived package completeness was not evaluated"
+            )
     else:
         overall = ACCEPTANCE_STATUS_NOT_ACCEPTED
         first_fail = next(
@@ -1321,6 +1795,10 @@ def evaluate_fabricator_acceptance(
         summary=summary,
         refusal_reasons=(),
         package_item_results=(package_result,),
+        package_coverage=coverage,
+        source_derived_completeness_evaluated=coverage is not None,
+        engineering_limitations=tuple(
+            getattr(fabrication_package, "engineering_limitations", ()) or ()),
     )
 
 
@@ -1336,6 +1814,31 @@ def fabricator_acceptance_report(acceptance: FabricatorAcceptance) -> str:
     lines.append(f"Project: {acceptance.project_id}")
     lines.append(f"Package: {_MANIFEST_FILENAME} ({acceptance.package_status})")
     lines.append(f"Revision: {acceptance.workflow_revision}")
+    lines.append("")
+    if acceptance.package_coverage is not None:
+        coverage = acceptance.package_coverage
+        lines.append(f"Source-derived coverage: {coverage.status}")
+        for problem in coverage.exact_problems():
+            lines.append(f"  {problem}")
+        if coverage.supplemental_views_evaluated:
+            lines.append(
+                "Supplemental source-reference views: evaluated separately from fabrication "
+                f"artifacts ({'covered' if coverage.supplemental_views_covered else 'not covered'})")
+    else:
+        lines.append("Source-derived package completeness: NOT EVALUATED")
+    lines.append("")
+    if acceptance.engineering_limitations:
+        lines.append("Unresolved engineering requirements:")
+        for limitation in acceptance.engineering_limitations:
+            lines.append(f"  - {limitation}")
+    else:
+        lines.append("Unresolved engineering requirements: none recorded")
+    lines.append(
+        "Engineering approved: "
+        + ("YES" if acceptance.engineering_approved else "NO"))
+    lines.append(
+        "Fabrication ready: "
+        + ("YES" if acceptance.fabrication_readiness else "NO"))
     lines.append("")
     if acceptance.status == ACCEPTANCE_STATUS_REFUSED:
         lines.append("Result: REFUSED")

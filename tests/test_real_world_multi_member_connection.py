@@ -16,8 +16,8 @@ entry verbatim, through the genuine production chain —
 — and pins every brief item, including the five negative proofs. The only
 fixtures are the reviewer's own answers (member rows, placements, section
 reference data, per-task resolutions); every value they carry is pinned to the
-source page's text layer below. No extraction JSON was rewritten and no AI
-value was improved.
+source page's text layer and the VIEW B-B detail image below. No extraction
+JSON was rewritten and no AI value was improved.
 
 CONNECTION SELECTION (brief §2). Page 5 carries TWO connections: VIEW A-A
 (005 + PL008 + CL004) and VIEW B-B (005 + PL018 + PL032 + PL025). The brief
@@ -95,6 +95,7 @@ from app.cad_engine.automation_pipeline import (
     PIPELINE_STAGES,
 )
 from app.cad_engine.drawing_dispatch import OUTPUT_STATUS_GENERATED
+from app.cad_engine.plate_joint_readiness import JointDecisionRead
 from app.cad_engine.drawing_output_verification import (
     VERIFICATION_STATUS_VERIFIED,
 )
@@ -108,6 +109,8 @@ from app.cad_engine.exception_resolution import (
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_SELECT_MEMBER,
     TASK_SELECT_POSITION,
     HumanResolution,
     build_exception_resolution_package,
@@ -132,10 +135,20 @@ from app.cad_engine.reviewed_connection_specification import (
     PROVENANCE_AI_EXTRACTED,
     PROVENANCE_HUMAN_REVIEWED,
 )
+from app.cad_engine.weld_requirements import WeldRequirement
+
+from app.accuracy.selby_sheet_005 import (
+    SOURCE_DOCUMENT_SHA256,
+    SOURCE_DRAWING_NUMBER,
+    SOURCE_REVISION,
+    find_source_document,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 CAPTURE_PATH = REPO / "tests" / "data" / "selby_square_page_extractions.json"
-REAL_PDF = Path("/Users/chad/Downloads/FABs.pdf")
+# The source is identified by SHA-256, not by one hard-coded path: the verified file may sit
+# at the SteelSpec corpus location or the older Downloads location.
+REAL_PDF = find_source_document() or Path("/Users/chad/Downloads/FABs.pdf")
 
 SELBY_PAGE_COUNT = 32
 SELBY_PAGE_5_NUMBER = 5
@@ -237,6 +250,11 @@ JOURNEY_MEMBER_PLACEMENTS = {
 
 JOURNEY_ANSWERS_BY_TASK_TYPE = {
     TASK_COMPLETE_REVIEW: None,
+    # M46 — the member set is an explicit selection, not a confirmation of the AI value.
+    TASK_SELECT_MEMBER: ("005", "PL018", "PL032", "PL025"),
+    # M47 — the source's generic "welded and bolted" descriptor is not a reviewed type; the
+    # reviewer selects the reviewed joint type explicitly.
+    TASK_SELECT_CONNECTION_TYPE: "BOLTED_AND_WELDED",
     TASK_SELECT_POSITION: "END",
     TASK_SELECT_ATTACHMENT: [
         {"member_mark": "005", "surface_reference": "END"},
@@ -244,11 +262,41 @@ JOURNEY_ANSWERS_BY_TASK_TYPE = {
         {"member_mark": "PL032", "surface_reference": "END"},
         {"member_mark": "PL025", "surface_reference": "END"},
     ],
-    TASK_CONFIRM_AI_VALUES: ("connected_member_marks", "material"),
+    TASK_CONFIRM_AI_VALUES: ("material",),
+    # EXPLICIT REVIEWED PLATE IDENTITY, from the sheet's own B-B detail:
+    # `PL018-160X10PLX298LG` / `160X10PL X 298 / 1 X PL018`, with the
+    # `2 x 18` pattern drawn on that plate. Recorded here as the reviewer's
+    # answer, not inferred from the matching plate dimensions.
     TASK_PROVIDE_PLATE: {"type": "end_plate", "thickness_mm": 10.0,
-                         "width_mm": 160.0, "depth_mm": 298.0},
-    TASK_PROVIDE_HOLE_DIAMETER: {"quantity": 2, "diameter_mm": 18.0,
-                                 "vertical_spacing_mm": 100.0},
+                         "width_mm": 160.0, "depth_mm": 298.0,
+                         "plate_mark": "PL018", "hole_pattern_owner_mark": "PL018"},
+    # EXPLICIT REVIEWED HOLE CENTRES, in `(along_length_mm, along_width_mm)`:
+    # the B-B detail's chain 96 | 140 | 62 locates the two holes at 96 and 236
+    # from the plate's left (length) edge, and the 31 | 129 chain puts them
+    # 31 mm from the top (width) edge. The previous `vertical_spacing_mm: 100.0`
+    # was not a source value and is deliberately gone: a spacing here would
+    # contradict the reviewed centres and the adapter refuses it.
+    TASK_PROVIDE_HOLE_DIAMETER: {
+        "quantity": 2, "diameter_mm": 18.0,
+        "centres": [[96.0, 31.0], [236.0, 31.0]],
+        # The located feature names the source it was read from: the B-B detail on sheet 005,
+        # page 5, and the two chains that place exactly these centres on PL018's 298 x 160 plate.
+        "source_binding": {
+            "source_callout": "2 X 18",
+            "document_sha256": SOURCE_DOCUMENT_SHA256,
+            "drawing_id": JOURNEY_SOURCE_DRAWING_ID,
+            "drawing_number": SOURCE_DRAWING_NUMBER,
+            "revision": SOURCE_REVISION,
+            "page_number": SELBY_PAGE_5_NUMBER,
+            "detail_reference": "VIEW B-B",
+            "quantity": 2, "diameter_mm": 18.0,
+            "centres": [[96.0, 31.0], [236.0, 31.0]],
+            "chain_along_length_mm": [96.0, 140.0, 62.0],
+            "chain_along_width_mm": [31.0, 129.0],
+            "plate_along_length_mm": 298.0, "plate_along_width_mm": 160.0,
+            "datum_origin": "START",
+        },
+    },
     TASK_PROVIDE_LOCATION: {"x": 0.0, "y": 0.0, "z": 5017.0,
                             "rotation_x": 0.0, "rotation_y": 0.0, "rotation_z": 0.0},
     TASK_REVIEW_SPECIFICATION: None,
@@ -260,19 +308,73 @@ JOURNEY_ANSWERS_BY_TASK_TYPE = {
 EXPECTED_TASK_TYPES = frozenset(JOURNEY_ANSWERS_BY_TASK_TYPE)
 
 
+#: The source citation carried by the two answers that record reviewed geometry.
+#: It names the drawing, page, detail, labelled plate and displayed hole pattern.
+PLATE_SOURCE_EVIDENCE = (
+    "SELBY-C1136 sheet 005, VIEW B-B, page 5: plate labelled "
+    "PL018-160X10PLX298LG; '2 X 18' holes, chain 96|140|62 along the 298 mm "
+    "plate and 31|129 across its 160 mm width."
+)
+
+
 def _journey_reviewer_resolutions(group):
     return [
-        HumanResolution(t.task_id, t.task_type, t.answer_type,
-                        copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[t.task_type]),
-                        evidence="HUMAN-SUPPLIED TEST DATA (Selby page-5 reviewer fixture)")
+        HumanResolution(
+            t.task_id, t.task_type, t.answer_type,
+            copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[t.task_type]),
+            evidence=(
+                PLATE_SOURCE_EVIDENCE
+                if t.task_type in (TASK_PROVIDE_PLATE, TASK_PROVIDE_HOLE_DIAMETER)
+                else "HUMAN-SUPPLIED TEST DATA (Selby page-5 reviewer fixture)"
+            ),
+        )
         for t in group.tasks
     ]
 
 
-def _page5_journey(output_dir):
+#: The REVIEWED general weld requirement for sheet 005, VIEW B-B, page 5. It is the source's
+#: own notes-block statement, `ALL WELDS 6 mm FWAR UNO`, read as fillet/6 mm/all-round/unless
+#: noted otherwise, and cited to the sheet it came from. It locates nothing: the model has no
+#: field for a joint, length, side or coordinate.
+REVIEWED_WELD_REQUIREMENT = WeldRequirement(
+    weld_type="fillet", size_mm=6.0, all_round=True, default_scope=True,
+    source_drawing=JOURNEY_SOURCE_DRAWING_ID, source_page=SELBY_PAGE_5_NUMBER,
+    source_notes_block="Selby Square C1136 sheet 005, notes block",
+)
+
+
+def _page5_joint_decision(plate_mark):
+    """The recorded joint decision for one of sheet 005's plates, as the decision store holds it.
+
+    J63J3 made a resolved joint decision a PREREQUISITE of the assembly — the pipeline reads it
+    from the store and will not place a plate without one. This is the same HUMAN-SUPPLIED TEST
+    DATA convention the journey's other reviewed values use (its plate, holes, location,
+    attachments): the carrier is sheet 005's own carrier mark, and nothing here is presented as
+    extraction or as verification.
+    """
+    return {
+        "project_id": JOURNEY_PROJECT_ID, "plate_mark": plate_mark, "carrier_mark": "005",
+        "decision_kind": "RESOLVED_HUMAN",
+        "rationale": "HUMAN-SUPPLIED TEST DATA (Selby page-5 reviewer fixture)",
+        "joint_face_statement": "welded to the carrier's web, fillet all round (reviewer fixture)",
+        "datum_statement": "measured from the carrier's start end (reviewer fixture)",
+        "datum_offset_mm": None, "evidence_document_id": None, "evidence_page": None,
+        "review_revision": 0,
+    }
+
+
+def _page5_joint_decisions(plate_mark):
+    """The authoritative reader the pipeline consumes: the store's own answer for one plate."""
+    return JointDecisionRead(decisions=(_page5_joint_decision(plate_mark),), store_read=True)
+
+
+def _page5_journey(output_dir, *, reviewed_weld_requirement=REVIEWED_WELD_REQUIREMENT):
     """The genuine journey: real page-5 capture (verbatim) -> 7Y intake ->
     7AB -> 7AC tasks -> human resolutions -> 7AD rerun -> 7AA/7Z -> 7AE ->
-    7AF -> 7AG. Returns the pieces the tests assert on."""
+    7AF -> 7AG. Returns the pieces the tests assert on.
+
+    The reviewed general weld requirement is passed through the explicit human-review seam;
+    `reviewed_weld_requirement=None` is the unchanged, no-note path used by the negative test."""
     page5 = _page5_capture()
     marks = tuple(m["mark"] for m in page5["raw_members"])
     full_intake = intake_page_extractions(
@@ -283,6 +385,7 @@ def _page5_journey(output_dir):
     scoped_collection = create_project_connection_collection(
         [_view_b_b_entry(page5)], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     intake = dataclasses.replace(full_intake, collection=scoped_collection)
     initial = evaluate_project_for_automation(scoped_collection, intake=intake)
@@ -295,10 +398,12 @@ def _page5_journey(output_dir):
         member_rows=JOURNEY_MEMBER_ROWS,
         member_placements=JOURNEY_MEMBER_PLACEMENTS,
         section_matcher=Page5SectionMatcher(),
+        plate_joint_reader=_page5_joint_decisions,
     )
     workflow = workflow_module.resolve_project_connection(
         workflow, package_id=JOURNEY_PACKAGE_ID,
         resolutions=_journey_reviewer_resolutions(group), output_dir=output_dir,
+        reviewed_weld_requirement=reviewed_weld_requirement,
     )
     return SimpleNamespace(
         page5=page5, marks=marks, full_intake=full_intake,
@@ -315,7 +420,7 @@ def _fabricator_answers(package):
         fa.FabricatorDrawingAnswers(
             item.drawing_number,
             tuple(fa.FabricatorChecklistAnswer(code, fa.ANSWER_PASS)
-                  for code in fa.drawing_checklist_items_for(dict(item.audit))),
+                  for code in fa.checklist_items_for_item(item)),
         )
         for item in package.items
     )
@@ -647,6 +752,7 @@ def _negative_case(name, raw_connection, answers,
     collection = create_project_connection_collection(
         [raw_connection], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     intake = dataclasses.replace(
         intake_page_extractions(
@@ -662,6 +768,7 @@ def _negative_case(name, raw_connection, answers,
     workflow = workflow_module.start_project_workflow(
         collection, intake=intake, member_rows=member_rows,
         member_placements=placements, section_matcher=matcher(),
+        plate_joint_reader=_page5_joint_decisions,
     )
     workflow = workflow_module.resolve_project_connection(
         workflow, package_id=group.review_package_id,
@@ -701,6 +808,20 @@ class TestNegativeProofs:
             "material": "300", "confidence": 75, "page_num": SELBY_PAGE_5_NUMBER,
         }
         answers = dict(JOURNEY_ANSWERS_BY_TASK_TYPE)
+        # The located feature's SOURCE BINDING names the view it was read from. This synthetic
+        # entry is its own address, so the binding is restated for it — the shared B-B view
+        # would (correctly) be refused by the binding guard.
+        holes = answers[TASK_PROVIDE_HOLE_DIAMETER]
+        answers[TASK_PROVIDE_HOLE_DIAMETER] = {
+            **holes,
+            "source_binding": {
+                **holes["source_binding"],
+                "detail_reference": synthetic["detail_reference"],
+            },
+        }
+        # M46 — the explicit selection must name THIS synthetic connection's members,
+        # not the shared B-B set (which includes PL025).
+        answers[TASK_SELECT_MEMBER] = ("005", "PL018", "PL032")
         answers[TASK_SELECT_ATTACHMENT] = [
             {"member_mark": "005", "surface_reference": "END"},
             {"member_mark": "PL018", "surface_reference": "END"},
@@ -774,11 +895,22 @@ class TestNegativeProofs:
             real_connection_to_validated_connection)
 
         marks = ["005", "PL018", "PL032", "PL025"]
+        plate_answer = JOURNEY_ANSWERS_BY_TASK_TYPE[TASK_PROVIDE_PLATE]
+        hole_answer = JOURNEY_ANSWERS_BY_TASK_TYPE[TASK_PROVIDE_HOLE_DIAMETER]
         connection = real_connection_to_validated_connection({
             "connection_id": JOURNEY_CONNECTION_ID,
             "connected_member_marks": marks, "position": "END",
-            "plates": [JOURNEY_ANSWERS_BY_TASK_TYPE[TASK_PROVIDE_PLATE]],
-            "bolts": [JOURNEY_ANSWERS_BY_TASK_TYPE[TASK_PROVIDE_HOLE_DIAMETER]],
+            # The reviewed answers in their RAW RECORD shape: plate dimensions
+            # in `plates[0]`, hole count/diameter in `bolts[0]`, and the
+            # reviewed identity/centres in their own top-level fields (exactly
+            # what build_resolved_supplement produces).
+            "plates": [{key: plate_answer[key] for key in
+                        ("type", "thickness_mm", "width_mm", "depth_mm")}],
+            "bolts": [{key: value for key, value in hole_answer.items()
+                       if key != "centres"}],
+            "plate_mark": plate_answer["plate_mark"],
+            "hole_pattern_owner_mark": plate_answer["hole_pattern_owner_mark"],
+            "plate_hole_centres": hole_answer["centres"],
             "source_page": SELBY_PAGE_5_NUMBER,
             "source_drawing_id": JOURNEY_SOURCE_DRAWING_ID,
         })
@@ -878,11 +1010,14 @@ class TestSectionBoundary:
                                    "weight_per_metre": 13.3}
 
         answers = {
-            TASK_COMPLETE_REVIEW: None, TASK_SELECT_POSITION: "END",
+            TASK_COMPLETE_REVIEW: None,
+            TASK_SELECT_MEMBER: ("005", "PL008", "CL004"),
+            TASK_SELECT_CONNECTION_TYPE: "BOLTED_AND_WELDED",
+            TASK_SELECT_POSITION: "END",
             TASK_SELECT_ATTACHMENT: [
                 {"member_mark": m, "surface_reference": "END"}
                 for m in ("005", "PL008", "CL004")],
-            TASK_CONFIRM_AI_VALUES: ("connected_member_marks", "material"),
+            TASK_CONFIRM_AI_VALUES: ("material",),
             TASK_PROVIDE_PLATE: {"type": "end_plate", "thickness_mm": 20.0,
                                  "width_mm": 180.0, "depth_mm": 340.0},
             TASK_PROVIDE_HOLE_DIAMETER: {"quantity": 4, "diameter_mm": 22.0,

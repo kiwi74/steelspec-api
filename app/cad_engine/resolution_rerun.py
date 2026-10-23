@@ -79,7 +79,8 @@ readiness, and RESOLVED still means only that the human supplied the
 requested information (see 7AC's and 7Z's own scope statements).
 """
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from typing import Any
+from dataclasses import dataclass, replace
 
 from app.cad_engine.automation_gate import (
     AUTOMATION_BLOCKER_CODES,
@@ -98,11 +99,51 @@ from app.cad_engine.connection_review_package import (
     ConnectionReviewPackage,
     create_review_package,
 )
+from app.cad_engine.weld_requirements import (
+    WeldRequirement,
+    captured_weld_token,
+    validate_weld_requirement,
+    weld_requirement_binding_reasons,
+)
+from app.cad_engine.attachment_placement import (
+    AttachmentPlacementError,
+    attachment_placements_from_answer,
+)
+from app.cad_engine.connection_identifier import validate_connection_identifier
+from app.cad_engine.hole_feature_binding import (
+    HOLE_BINDING_MALFORMED,
+    HOLE_BINDING_MISSING,
+    HoleFeatureBindingRefused,
+    binding_from_answer,
+    binding_reasons,
+)
+from app.cad_engine.bolt_specification import (
+    BOLT_BINDING_MALFORMED,
+    BoltCalloutBindingRefused,
+    BoltSpecification,
+    bolt_binding_reasons,
+    validate_bolt_specification,
+)
+from app.cad_engine.plate_outline import (
+    OUTLINE_BINDING_MALFORMED,
+    OUTLINE_BINDING_PLATE_MISSING,
+    PlateOutlineBindingRefused,
+    hole_clearance_reasons,
+    outline_binding_reasons,
+    outline_from_mapping,
+    outline_geometry_reasons,
+)
+from app.cad_engine.reviewed_core import PROVENANCE_HUMAN_SUPPLEMENTED
 from app.cad_engine.exception_resolution import (
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
     ANSWER_ATTACHMENTS_VALUE,
+    ANSWER_CONFIRMED_FIELDS,
     ANSWER_CONNECTION_IDENTITY,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_HOLES_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_MEMBER_SELECTION,
     ANSWER_POSITION_VALUE,
     CONNECTION_POSITION_CHOICES,
@@ -119,7 +160,10 @@ from app.cad_engine.project_automation import (
     PROJECT_WARNING_SCOPE_UNREPORTED,
     ProjectIntakeScope,
 )
-from app.cad_engine.project_connection_review import ProjectConnectionReviewCollection
+from app.cad_engine.project_connection_review import (
+    ProjectConnectionReviewCollection,
+    extraction_address,
+)
 
 __all__ = [
     "RESOLUTION_RERUN_SCOPE_STATEMENT",
@@ -206,7 +250,65 @@ class ResolutionRerunResult:
     scope_statement: str = RESOLUTION_RERUN_SCOPE_STATEMENT
 
 
-def _refusal_reason(task: ExceptionResolutionTask, resolution: HumanResolution) -> str | None:
+def _final_member_marks(package: ConnectionReviewPackage, tasks: Sequence[ExceptionResolutionTask]) -> tuple[str, ...]:
+    """The member marks this submission SETTLES ON: the reviewer's restatement when there
+    is one, otherwise the AI's own references.
+
+    Not a union of the two. A reviewer who restates the members has said which members this
+    connection joins, and a member-review answer written against a member the restatement
+    dropped is answering about a connection that no longer exists — refusing it is the
+    honest outcome, not merging the two sets so that it survives.
+    """
+    for task in tasks:
+        resolution = task.resolution
+        if resolution is not None and resolution.answer_type == ANSWER_MEMBER_POSITION_ATTACHMENTS:
+            return tuple(str(mark) for mark in resolution.answer[0])
+    return tuple(str(mark) for mark in (package.extraction.connected_member_references or ()))
+
+
+def _member_selection_problem(marks, allowed_choices) -> str | None:
+    """The reason a member selection is not a valid explicit answer, or None.
+
+    Shape-only and vocabulary-only: the marks must be a non-empty, duplicate-free set of at
+    least two names drawn from the task's own validated member choices. It never decides
+    whether the chosen members are geometrically or engineering-suitable — 7AA/7V/7R remain
+    the authorities for that.
+    """
+    if not isinstance(marks, (tuple, list)) or not marks:
+        return "a member selection requires at least one mark; no selection was submitted."
+    if len(marks) < 2:
+        return (
+            f"a connection requires at least two member marks; the selection {list(marks)!r} is "
+            "incomplete."
+        )
+    duplicates = sorted({mark for mark in marks if marks.count(mark) > 1})
+    if duplicates:
+        return (
+            f"duplicate member mark(s) {duplicates} are not a valid selection; each selected "
+            "member is named exactly once."
+        )
+    allowed = set(allowed_choices)
+    if not allowed:
+        return (
+            "no validated project member marks were offered for this task; a member selection "
+            "cannot be validated against an empty member context, so none is accepted."
+        )
+    invalid = sorted(mark for mark in marks if mark not in allowed)
+    if invalid:
+        return (
+            f"member mark(s) {invalid} are not among the authoritative member choices "
+            f"{sorted(allowed)}; a mark that appears nowhere in the validated member context is "
+            "never accepted."
+        )
+    return None
+
+
+def _refusal_reason(
+    task: ExceptionResolutionTask,
+    resolution: HumanResolution,
+    *,
+    final_member_marks: tuple[str, ...] = (),
+) -> str | None:
     """
     None when the recorded answer stays within its task's own
     authoritative vocabulary; otherwise the reason it is refused.
@@ -223,6 +325,16 @@ def _refusal_reason(task: ExceptionResolutionTask, resolution: HumanResolution) 
                 f"connection identity {answer!r} is not a non-empty identifier string; an "
                 "identity is never invented or defaulted."
             )
+        # M67H — the same safe-segment rule the request boundary and the drawing
+        # dispatch apply. A replayed/persisted hostile identifier is refused here
+        # rather than becoming a filename.
+        try:
+            validate_connection_identifier(answer)
+        except ValueError as refused:
+            return (
+                f"connection identity {answer!r} is not one safe identifier segment "
+                f"({refused}); an identity is never rewritten into a filename"
+            )
         return None
     if task.answer_type == ANSWER_MATERIAL_VALUE:
         if not isinstance(answer, str) or not answer.strip():
@@ -238,14 +350,52 @@ def _refusal_reason(task: ExceptionResolutionTask, resolution: HumanResolution) 
                 f"{list(CONNECTION_POSITION_CHOICES)}; a position is never inferred or invented."
             )
         return None
-    if task.answer_type == ANSWER_MEMBER_SELECTION:
-        if task.allowed_choices and any(mark not in task.allowed_choices for mark in answer):
-            invalid = [mark for mark in answer if mark not in task.allowed_choices]
+    if task.answer_type == ANSWER_CONNECTION_TYPE_VALUE:
+        if answer not in task.allowed_choices:
             return (
-                f"member mark(s) {invalid} are not among the authoritative member choices "
-                f"{list(task.allowed_choices)}; a mark that appears nowhere in the validated member "
-                "context is never accepted."
+                f"connection type {answer!r} is not one of the reviewed types "
+                f"{list(task.allowed_choices)}; a captured generic descriptor is never "
+                "promoted and an unknown type is never accepted."
             )
+        return None
+    if task.answer_type == ANSWER_MEMBER_SELECTION:
+        return _member_selection_problem(answer, task.allowed_choices)
+    if task.answer_type == ANSWER_CONFIRMED_FIELDS:
+        # A confirmation names only fields the AI actually offered on THIS task. The member
+        # set is an explicit selection, never a confirmation; a hand-crafted confirmation of
+        # it is refused so it cannot overwrite the reviewer's selection.
+        offered = {field for field, _ in (task.current_ai_value or ())}
+        unknown = sorted(field for field in answer if field not in offered)
+        if unknown:
+            return (
+                f"field(s) {unknown} are not offered by this confirmation task "
+                f"({sorted(offered)}); a field is confirmed only where the AI value is shown, "
+                "and the member set is an explicit selection, never a confirmation."
+            )
+        return None
+    if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+        # Judged against the members this SUBMISSION settles on, not the task's own choices:
+        # the member task and this one are answered in the same submission, and a reviewer
+        # who corrected the members has not thereby invalidated a review written against the
+        # reading they were shown. See `_final_member_marks`.
+        settled = set(final_member_marks)
+        unknown = sorted(mark for mark in answer if mark not in settled)
+        if unknown:
+            return (
+                f"member mark(s) {unknown} are not members of this connection "
+                f"({sorted(final_member_marks)}); a member the connection does not join is not "
+                "this connection's to review, and the answer is refused rather than recorded "
+                "against a member the submission does not claim."
+            )
+        return None
+    if task.answer_type == ANSWER_ATTACHMENT_PLACEMENT_VALUE:
+        # Shape/sanity only. Member coverage/frame/rotation are checked by the gate and the
+        # actual face-centroid/plate-face consistency by the pipeline; this re-run refuses
+        # only an answer that is not a well-formed placement record at all.
+        try:
+            attachment_placements_from_answer(answer)
+        except AttachmentPlacementError as invalid:
+            return f"attachment placement answer is malformed: {invalid}"
         return None
     if task.answer_type == ANSWER_ATTACHMENTS_VALUE:
         for entry in answer:
@@ -260,12 +410,9 @@ def _refusal_reason(task: ExceptionResolutionTask, resolution: HumanResolution) 
         return None
     if task.answer_type == ANSWER_MEMBER_POSITION_ATTACHMENTS:
         marks, position, attachments = answer
-        if task.allowed_choices and any(mark not in task.allowed_choices for mark in marks):
-            invalid = [mark for mark in marks if mark not in task.allowed_choices]
-            return (
-                f"member mark(s) {invalid} are not among the authoritative member choices "
-                f"{list(task.allowed_choices)}."
-            )
+        member_problem = _member_selection_problem(marks, task.allowed_choices)
+        if member_problem is not None:
+            return member_problem
         if position not in CONNECTION_POSITION_CHOICES:
             return (
                 f"position {position!r} is not one of the existing connection positions "
@@ -284,6 +431,168 @@ def _refusal_reason(task: ExceptionResolutionTask, resolution: HumanResolution) 
     return None
 
 
+def _located_hole_feature_binding_failures(
+    package: ConnectionReviewPackage,
+    applied: Sequence[HumanResolution],
+    supplement: Any,
+    source_document_sha256: str | None,
+) -> tuple[str, ...]:
+    """Why the reviewed located hole feature is not bound to its source, or `()`.
+
+    A located feature is present exactly when the built supplement carries an explicit reviewed
+    centre set. It must then be backed by a source binding on the answer that supplied those
+    centres, and that binding is checked against THIS connection's recorded drawing, page, view
+    and drawing number / revision, the SERVER's recorded source hash, the reviewed plate's own
+    dimensions, and the resolved chains that must place the reviewed centres.
+
+    Only `(quantity, diameter_mm, centres)` come from the answer — never the AI `bolts[]` reading.
+    The last applied hole answer that declares centres is the one whose values the supplement
+    holds (later answers override earlier ones), so that is the binding which must hold.
+    """
+    centres = getattr(supplement, "plate_hole_centres", None)
+    if centres is None:
+        return ()
+
+    located: HumanResolution | None = None
+    for resolution in applied:
+        if resolution.answer_type != ANSWER_HOLES_VALUE:
+            continue
+        if isinstance(resolution.answer, Mapping) and resolution.answer.get("centres") is not None:
+            located = resolution
+    if located is None:
+        # The supplement carries centres with no applied answer that supplies them: there is
+        # nothing to bind them to, so they are refused rather than trusted.
+        return (HOLE_BINDING_MISSING,)
+
+    try:
+        binding = binding_from_answer(located.answer)
+    except ValueError:
+        return (HOLE_BINDING_MALFORMED,)
+    if binding is None:
+        return (HOLE_BINDING_MISSING,)
+
+    holes = supplement.holes if isinstance(supplement.holes, Mapping) else {}
+    plate = supplement.plate if isinstance(supplement.plate, Mapping) else {}
+    depth = plate.get("depth_mm")
+    width = plate.get("width_mm")
+    extraction = package.extraction
+    return binding_reasons(
+        binding,
+        feature_quantity=holes.get("quantity"),
+        feature_diameter_mm=holes.get("diameter_mm"),
+        feature_centres=centres,
+        recorded_drawing_id=getattr(extraction, "source_drawing_id", None),
+        recorded_page=getattr(extraction, "source_page", None),
+        recorded_detail_reference=getattr(extraction, "detail_reference", None),
+        recorded_drawing_number=getattr(extraction, "drawing_number", None),
+        recorded_revision=getattr(extraction, "source_revision", None),
+        server_document_sha256=source_document_sha256,
+        plate_along_length_mm=(
+            depth if isinstance(depth, (int, float)) and not isinstance(depth, bool) else None),
+        plate_along_width_mm=(
+            width if isinstance(width, (int, float)) and not isinstance(width, bool) else None),
+    )
+
+
+def _bolt_callout_binding_failures(
+    package: ConnectionReviewPackage,
+    supplement: Any,
+    source_document_sha256: str | None,
+) -> tuple[str, ...]:
+    """Why a reviewed bolt CALL-OUT is not bound to its recorded source, or `()`.
+
+    A call-out reaches the supplement only through an explicit reviewed answer (the M5A
+    `BOLT_CALLOUT_VALUE`) — there is no AI path, so an entry that cannot be a
+    `BoltSpecification`, or that fails its own shape/sanity validation, is REFUSED rather than
+    trusted. Each specification is then compared with THIS connection's recorded drawing, page,
+    detail, drawing number and revision, and with the SERVER's recorded document hash.
+
+    An address match says WHERE the call-out was read. It says nothing about whether the
+    quantity, nominal designation or grade token are correct, and nothing here reads the AI
+    `bolts[]` observation. A declared hash the server cannot corroborate is a refusal, not a
+    skip.
+    """
+    specifications = tuple(getattr(supplement, "reviewed_bolt_specifications", ()) or ())
+    if not specifications:
+        return ()
+    extraction = package.extraction
+    failures: list[str] = []
+    for specification in specifications:
+        if not isinstance(specification, BoltSpecification):
+            return (BOLT_BINDING_MALFORMED,)
+        try:
+            validate_bolt_specification(specification)
+        except ValueError:
+            return (BOLT_BINDING_MALFORMED,)
+        failures.extend(bolt_binding_reasons(
+            specification,
+            recorded_drawing_id=getattr(extraction, "source_drawing_id", None),
+            recorded_page=getattr(extraction, "source_page", None),
+            recorded_detail_reference=getattr(extraction, "detail_reference", None),
+            recorded_drawing_number=getattr(extraction, "drawing_number", None),
+            recorded_revision=getattr(extraction, "source_revision", None),
+            server_document_sha256=source_document_sha256,
+        ))
+    return tuple(failures)
+
+
+def _plate_outline_binding_failures(
+    package: ConnectionReviewPackage,
+    supplement: Any,
+    source_document_sha256: str | None,
+) -> tuple[str, ...]:
+    """Why a reviewed plate outline is not bound to its plate/source, or `()`.
+
+    The outline is a source-located feature: it must name the plate it cuts, the literal
+    callout it was read from, and the source address. Its vertices must retain the plate's
+    own bounding extents, and every reviewed hole must lie wholly inside the polygon. A
+    malformed outline, a missing plate mark, a wrong address/hash, a changed envelope or a
+    hole that breaches a cut edge is refused BEFORE the package is rebuilt.
+    """
+    plate = getattr(supplement, "plate", None)
+    if not isinstance(plate, Mapping):
+        return ()
+    raw = plate.get("outline")
+    if raw is None:
+        return ()
+    try:
+        outline = outline_from_mapping(
+            raw, provenance=PROVENANCE_HUMAN_SUPPLEMENTED)
+    except ValueError:
+        return (OUTLINE_BINDING_MALFORMED,)
+    reasons: list[str] = []
+    plate_mark = getattr(supplement, "plate_mark", None)
+    if not isinstance(plate_mark, str) or not plate_mark.strip():
+        reasons.append(OUTLINE_BINDING_PLATE_MISSING)
+    width = plate.get("width_mm")
+    height = plate.get("depth_mm")
+    if isinstance(width, (int, float)) and not isinstance(width, bool) \
+            and isinstance(height, (int, float)) and not isinstance(height, bool):
+        reasons.extend(outline_geometry_reasons(
+            outline, width_mm=float(width), height_mm=float(height)))
+    centres = getattr(supplement, "plate_hole_centres", None)
+    holes = getattr(supplement, "holes", None)
+    if centres and isinstance(holes, Mapping):
+        diameter = holes.get("diameter_mm")
+        if isinstance(diameter, (int, float)) and not isinstance(diameter, bool):
+            reasons.extend(hole_clearance_reasons(
+                outline,
+                [(float(along_width), float(along_length), float(diameter) / 2)
+                 for along_length, along_width in centres],
+            ))
+    extraction = package.extraction
+    reasons.extend(outline_binding_reasons(
+        outline,
+        recorded_drawing_id=getattr(extraction, "source_drawing_id", None),
+        recorded_page=getattr(extraction, "source_page", None),
+        recorded_detail_reference=getattr(extraction, "detail_reference", None),
+        recorded_drawing_number=getattr(extraction, "drawing_number", None),
+        recorded_revision=getattr(extraction, "source_revision", None),
+        server_document_sha256=source_document_sha256,
+    ))
+    return tuple(reasons)
+
+
 def rerun_connection_after_resolutions(
     group: ConnectionExceptionTasks,
     package: ConnectionReviewPackage,
@@ -292,6 +601,11 @@ def rerun_connection_after_resolutions(
     member_placements: Mapping[str, MemberPlacement] | None = None,
     section_matcher: object = None,
     require_confirmation: Sequence[str] = (),
+    plate_joint_reader: object = None,
+    source_disagreements: Sequence[tuple[str, str]] = (),
+    reviewed_weld_requirement: WeldRequirement | None = None,
+    assembly_schedule: object = None,
+    source_document_sha256: str | None = None,
 ) -> ConnectionRerunOutcome:
     """
     Rebuilds one candidate's 7W package from the resolutions recorded
@@ -315,6 +629,11 @@ def rerun_connection_after_resolutions(
     Read-only and deterministic: nothing is mutated, and two re-runs of
     the same inputs return equal outcomes. There is deliberately no
     validation_passed parameter and no shortcut of any kind.
+
+    `reviewed_weld_requirement` is an OPTIONAL explicit human-review input. It
+    is validated and bound to THIS package's own recorded source drawing/page
+    before it enters the supplement; a malformed or mismatched requirement is
+    refused before the package is rebuilt. It is never read from the extraction.
     """
     if not isinstance(group, ConnectionExceptionTasks):
         raise TypeError(
@@ -330,11 +649,15 @@ def rerun_connection_after_resolutions(
     applied: list[HumanResolution] = []
     refused: list[RefusedResolution] = []
     resolved_ids: set[str] = set()
+    # Read ONCE, before any answer is judged, because it is a property of the SUBMISSION
+    # rather than of any one task in it: the member-review answer and the member answer that
+    # may invalidate it travel together.
+    settled_member_marks = _final_member_marks(package, group.tasks)
     for task in group.tasks:
         resolution = task.resolution
         if resolution is None:
             continue  # OPEN task — nothing recorded to apply
-        reason = _refusal_reason(task, resolution)
+        reason = _refusal_reason(task, resolution, final_member_marks=settled_member_marks)
         if reason is not None:
             refused.append(RefusedResolution(resolution, reason))
             continue
@@ -342,9 +665,117 @@ def rerun_connection_after_resolutions(
         resolved_ids.add(task.task_id)
 
     supplement = build_resolved_supplement(package, applied)
+
+    # LOCATED HOLE FEATURE BINDING. An explicit reviewed centre set is a SOURCE-LOCATED claim:
+    # it must name the document hash, drawing, page and VIEW it was read from, and the chains it
+    # cites must place exactly those centres on the plate actually being cut. A missing,
+    # malformed or conflicting binding is refused BEFORE the package is rebuilt, so nothing is
+    # applied and no artifact can be produced from unbound values. The reviewer's values are
+    # never compared with the AI `bolts[].size` reading — a nominal designation is not a diameter.
+    hole_binding_reasons = _located_hole_feature_binding_failures(
+        package, applied, supplement, source_document_sha256)
+    if hole_binding_reasons:
+        raise HoleFeatureBindingRefused(
+            hole_binding_reasons,
+            f"connection {package.extraction.source_drawing_id} page "
+            f"{package.extraction.source_page} {package.extraction.detail_reference!r}",
+        )
+
+    # REVIEWED BOLT CALL-OUT BINDING. A reviewed call-out is a SOURCE-LOCATED record: the
+    # answer declares the document hash, drawing, page, detail, drawing number and revision it
+    # was read from, and every declared term must be the SERVER's own recorded address. A
+    # missing, malformed or conflicting binding is refused BEFORE the package is rebuilt, so no
+    # artifact can print an unbound call-out. The AI `bolts[]` observation is never consulted.
+    bolt_binding_failures = _bolt_callout_binding_failures(
+        package, supplement, source_document_sha256)
+    if bolt_binding_failures:
+        raise BoltCalloutBindingRefused(
+            bolt_binding_failures,
+            f"connection {package.extraction.source_drawing_id} page "
+            f"{package.extraction.source_page} {package.extraction.detail_reference!r}",
+        )
+
+    # REVIEWED PLATE OUTLINE BINDING (M7). An outline is a source-located cut of a named
+    # plate: its vertices must retain the plate envelope, its holes must lie inside the
+    # polygon, and its declared drawing/page/detail/hash must be the server's own recorded
+    # source. Refused before the package is rebuilt, so no unbound cut can reach an artifact.
+    outline_binding_failures = _plate_outline_binding_failures(
+        package, supplement, source_document_sha256)
+    if outline_binding_failures:
+        raise PlateOutlineBindingRefused(
+            outline_binding_failures,
+            f"connection {package.extraction.source_drawing_id} page "
+            f"{package.extraction.source_page} {package.extraction.detail_reference!r}",
+        )
+
+    # OPTIONAL REVIEWED GENERAL WELD REQUIREMENT. This is an EXPLICIT human-review input, not
+    # an answer and never an AI reading: the raw extraction's `welds[]` is not consulted. It is
+    # validated for shape/sanity and bound to THIS package's own source drawing/page before it
+    # can enter the supplement; a mismatch is refused before the package is rebuilt.
+    if reviewed_weld_requirement is not None:
+        if not isinstance(reviewed_weld_requirement, WeldRequirement):
+            raise TypeError(
+                "reviewed_weld_requirement must be a WeldRequirement or None (got "
+                f"{type(reviewed_weld_requirement).__name__})."
+            )
+        validate_weld_requirement(
+            weld_type=reviewed_weld_requirement.weld_type,
+            size_mm=reviewed_weld_requirement.size_mm,
+            all_round=reviewed_weld_requirement.all_round,
+            default_scope=reviewed_weld_requirement.default_scope,
+            source_drawing=reviewed_weld_requirement.source_drawing,
+            source_page=reviewed_weld_requirement.source_page,
+            source_notes_block=reviewed_weld_requirement.source_notes_block,
+        )
+        binding = weld_requirement_binding_reasons(
+            reviewed_weld_requirement,
+            source_drawing_id=package.extraction.source_drawing_id,
+            source_page=package.extraction.source_page,
+        )
+        if binding:
+            raise ValueError(
+                "the reviewed weld requirement does not bind to this connection's source: "
+                + " ".join(binding)
+            )
+        # CONFLICT WITH THE CAPTURE. A usable captured weld reading must agree with the
+        # reviewed requirement; a contradiction or an ambiguous multi-entry capture is
+        # refused rather than resolved by preferring either value. Absence is not conflict.
+        # The extraction holds typed AIExtractedWeld records; the capture token is
+        # defined over the raw `welds[]` shape, so state that shape explicitly.
+        capture = captured_weld_token({
+            "welds": [
+                {"type": getattr(weld, "type", None),
+                 "size_mm": getattr(weld, "size_mm", None)}
+                for weld in (getattr(package.extraction, "welds", ()) or ())
+            ]
+        })
+        if capture is not None:
+            reviewed = (
+                f"{reviewed_weld_requirement.weld_type} "
+                f"{reviewed_weld_requirement.size_mm:g}")
+            if capture != reviewed:
+                raise ValueError(
+                    "the reviewed weld requirement does not agree with this connection's "
+                    f"captured weld reading: requirement {reviewed!r}, capture {capture!r}. "
+                    "A conflicting or ambiguous capture is refused, never resolved by "
+                    "preferring one value."
+                )
+        supplement = replace(supplement, weld_requirement=reviewed_weld_requirement)
+
     rebuilt = create_review_package(
         package.extraction, supplement, known_member_marks=package.known_member_marks,
+        # M59 — the requirement is a CALLER-SCOPE fact of this connection and survives the
+        # rebuild, so the rerun (site C) and the paired re-obtain (site D) gate identically.
+        attachment_placement_required=package.attachment_placement_required,
     )
+
+    # FAIL CLOSED ON A CHANGED ADDRESS. The supplied disagreements were looked up against the
+    # ORIGINAL package's `(source_drawing_id, source_page, detail_reference)`. The rebuild reuses
+    # the SAME extraction today, so the address is preserved — but if a future rebuild replaced
+    # it, the old disagreement would be applied to a value nobody compared, and a stale
+    # contradiction is worse than none. An address that differs therefore drops them entirely.
+    if extraction_address(rebuilt.extraction) != extraction_address(package.extraction):
+        source_disagreements = ()
 
     pipeline_result = evaluate_reviewed_connection_for_automation(
         rebuilt,
@@ -352,6 +783,15 @@ def rerun_connection_after_resolutions(
         member_placements=member_placements,
         section_matcher=section_matcher,
         require_confirmation=require_confirmation,
+        plate_joint_reader=plate_joint_reader,
+        # SOURCE-EVIDENCE disagreements for THIS package. The caller looks them up against the
+        # REBUILT package's own drawing/page/detail address — the rebuild reuses the SAME
+        # extraction object (`create_review_package(package.extraction, …)`), so the address the
+        # lookup used is preserved. Plain data: this module imports no validation layer.
+        source_disagreements=source_disagreements,
+        # M45 — the reviewed assembly schedule the caller named, when it named one. It is the
+        # SAME schedule the paired re-obtain receives, so both sites decide on identical inputs.
+        assembly_schedule=assembly_schedule,
     )
     gate = pipeline_result.automation_gate_result
     return ConnectionRerunOutcome(
@@ -485,6 +925,9 @@ def rerun_project_after_resolutions(
             member_placements=member_placements,
             section_matcher=section_matcher,
             require_confirmation=confirmation_items.get(group.review_package_id, ()),
+            # The SERVER's recorded source hash, not a caller claim: a located hole feature is
+            # bound to it exactly as the production resolver binds its own source identity.
+            source_document_sha256=getattr(collection, "source_document_sha256", None),
         )
         for group in exception_package.connection_tasks
     )

@@ -1,0 +1,359 @@
+{
+  "report": "STAGE 7L-K REGION AUDIT SET — LOCAL AUDIT REPORT (updated by STAGE 7L-M)",
+  "status": "LOCAL AUDIT REPORT — NOT A PRODUCTION EXTRACTION RESULT",
+  "what_this_is": "A repeatable local audit set over three rectangles of the Sarsfield structural drawing, each reviewed by eye against the rendered sheet. It records what the drawing states inside each rectangle and what the EXISTING scorecard reports for a reading of it. Nothing here is a production extraction, a database row, or a claim about what a live model would read.",
+  "not_a_production_result": [
+    "No live model call was made to produce this report; every reading is from an INJECTED client.",
+    "Nothing was written to page_extraction_captures or any other store.",
+    "Region reading is NOT integrated into app/pipeline.py and no application module imports it.",
+    "The rectangles are a human review of WHERE a value lives, not a claim about what it is."
+  ],
+  "reproduce": {
+    "command": "./.venv/bin/python -m pytest tests/test_real_world_stage7lh_human_region_proof.py -q",
+    "source_pdf": "/Users/chad/sarsfield-source/38958_60 Sarsfield Structural drawings.pdf",
+    "source_pdf_present_on_this_machine": true
+  },
+  "source_document": {
+    "path": "/Users/chad/sarsfield-source/38958_60 Sarsfield Structural drawings.pdf",
+    "sha256": "2c46c0da17574e788c0160e84085146f7312eaa4deb914fd2108a381a680deb7",
+    "sha256_verified_against_the_file_on_this_machine": true,
+    "binding": "The digest is a literal constant, never read back from whatever file is present.",
+    "coordinate_convention": "normalised MediaBox coordinates, origin TOP-LEFT, each in [0,1]"
+  },
+  "how_a_reading_is_compared": "A crop is a picture of ANNOTATIONS, so each region states the FACTS it visibly contains — one expectation per fact — and a reading is asked whether it STATES each one. Case, spacing and punctuation are folded away, and spellings a correct reading may legitimately use are recorded as data beside the fact. A fact the reading never states is NOT_IN_CAPTURE (a gap), never a pass. Detail 30 also carries region_foreign expectations: the neighbouring detail's call-outs, which that rectangle must NOT carry.",
+  "regions": [
+    {
+      "label": "schedule_c1",
+      "page_number": 3,
+      "rectangle": [
+        0.2189,
+        0.6755,
+        0.3156,
+        0.729
+      ],
+      "citation": "38958_60 Sarsfield Structural drawings.pdf page 3 image (tests/data/sarsfield_structural_page_extractions_page_images/page-3.png), reviewed rectangle (x0, y0, x1, y1) = (0.2189, 0.6755, 0.3156, 0.729): S100 COLUMN SCHEDULE: the header table and the whole 'C1   89x6 SHS' row.",
+      "expectations": [
+        {
+          "mark": "C1",
+          "field": "section",
+          "expected": "89x6 SHS",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 3 image (tests/data/sarsfield_structural_page_extractions_page_images/page-3.png), reviewed rectangle (x0, y0, x1, y1) = (0.2189, 0.6755, 0.3156, 0.729): the schedule row printing the column mark 'C1' against the size '89x6 SHS'."
+        }
+      ]
+    },
+    {
+      "label": "detail_30",
+      "page_number": 12,
+      "rectangle": [
+        0.2084,
+        0.464,
+        0.3775,
+        0.715
+      ],
+      "citation": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): S401 DETAIL 30 / 1:10 / S102: the drawn detail and its own label bubble.",
+      "expectations": [
+        {
+          "mark": "89x6 SHS",
+          "field": "region_fact",
+          "expected": "89x6 SHS",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the vertical member annotated '89x6 SHS (C1)' — quoted from the crop's own member label, and the column the schedule lists as C1."
+        },
+        {
+          "mark": "230PFC",
+          "field": "region_fact",
+          "expected": "230PFC",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the PFC drawn on the left, annotated '230PFC'."
+        },
+        {
+          "mark": "250PFC",
+          "field": "region_fact",
+          "expected": "250PFC",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the PFC drawn on the right, annotated '250PFC'."
+        },
+        {
+          "mark": "75x5 SHS",
+          "field": "region_fact",
+          "expected": "75x5 SHS",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the horizontal SHS annotating the join between the two PFCs: '75x5 SHS'."
+        },
+        {
+          "mark": "10mm CAP PL",
+          "field": "region_fact",
+          "expected": "10mm CAP PL",
+          "alternatives": [
+            "10mm cap plate"
+          ],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the cap plate call-out '10mm CAP PL 6mm FWAR TO PFC'."
+        },
+        {
+          "mark": "10mm STIFFENER",
+          "field": "region_fact",
+          "expected": "10mm STIFFENER",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the stiffener call-out '10mm STIFFENER'."
+        },
+        {
+          "mark": "6mm FWAR TO PFC",
+          "field": "region_fact",
+          "expected": "6mm FWAR TO PFC",
+          "alternatives": [
+            "6mm fillet weld to PFC",
+            "6mm weld to PFC",
+            "6mm FWAR"
+          ],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the weld call-out on the cap plate: '6mm FWAR TO PFC' — 'FWAR' being fillet weld all round, which a correct reading may expand."
+        },
+        {
+          "mark": "90x45 TOP PLATE",
+          "field": "region_foreign",
+          "expected": "90x45 TOP PLATE",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the neighbouring detail's top plate call-out '90x45 TOP PLATE M12  4.6/S BOLTS AT 800 CRS  50x50x3mm WASHERS'. It is NOT drawn in this rectangle."
+        },
+        {
+          "mark": "80x6mm CLEAT",
+          "field": "region_foreign",
+          "expected": "80x6mm CLEAT",
+          "alternatives": [
+            "80x6 CLEAT"
+          ],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2084, 0.464, 0.3775, 0.715): the neighbouring detail's cleat call-out '80x6mm CLEAT  2-M12 BOLTS  50x50x3mm WASHERS'. It is NOT drawn in this rectangle."
+        }
+      ]
+    },
+    {
+      "label": "neighbour",
+      "page_number": 12,
+      "rectangle": [
+        0.2114,
+        0.716,
+        0.3699,
+        0.8978
+      ],
+      "citation": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2114, 0.716, 0.3699, 0.8978): S401: the neighbouring timber detail, drawn between Detail 30's label bubble above and its own label below. The rectangle starts BELOW Detail 30's bubble, so this crop carries none of Detail 30's furniture, and it carries no detail reference of its own — which is why its expectations are keyed by the audit's own facts rather than by a drawing annotation. Its content is the content the capture attributes to 30/S102.",
+      "expectations": [
+        {
+          "mark": "90x45 TOP PLATE",
+          "field": "region_fact",
+          "expected": "90x45 TOP PLATE",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2114, 0.716, 0.3699, 0.8978): '90x45 TOP PLATE M12  4.6/S BOLTS AT 800 CRS  50x50x3mm WASHERS' — the top plate the timber studs are bolted through."
+        },
+        {
+          "mark": "80x6mm CLEAT",
+          "field": "region_fact",
+          "expected": "80x6mm CLEAT",
+          "alternatives": [
+            "80x6 CLEAT"
+          ],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2114, 0.716, 0.3699, 0.8978): '80x6mm CLEAT  2-M12 BOLTS  50x50x3mm WASHERS' — the cleat fixing the stud to the beam."
+        },
+        {
+          "mark": "M12 BOLTS",
+          "field": "region_fact",
+          "expected": "M12 BOLTS",
+          "alternatives": [
+            "M12"
+          ],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2114, 0.716, 0.3699, 0.8978): the M12 bolts the top plate and the cleat are both fixed with: 'M12  4.6/S BOLTS AT 800 CRS' and '2-M12 BOLTS'."
+        },
+        {
+          "mark": "90x45 DOUBLING STUD",
+          "field": "region_fact",
+          "expected": "90x45 DOUBLING STUD",
+          "alternatives": [],
+          "source_states_no_value": false,
+          "source": "38958_60 Sarsfield Structural drawings.pdf page 12 image (tests/data/sarsfield_structural_page_extractions_page_images/page-12.png), reviewed rectangle (x0, y0, x1, y1) = (0.2114, 0.716, 0.3699, 0.8978): '90x45 DOUBLING STUD WELL SPIKED'."
+        }
+      ]
+    }
+  ],
+  "scorecard_outcomes": {
+    "schedule_c1": {
+      "counts": {
+        "AGREES": 1,
+        "DISAGREES": 0,
+        "UNRESOLVED": 0,
+        "NOT_IN_CAPTURE": 0
+      },
+      "outcomes": [
+        {
+          "mark": "C1",
+          "field": "section",
+          "status": "AGREES",
+          "actual": "89x6 SHS"
+        }
+      ]
+    },
+    "detail_30": {
+      "counts": {
+        "AGREES": 9,
+        "DISAGREES": 0,
+        "UNRESOLVED": 0,
+        "NOT_IN_CAPTURE": 0
+      },
+      "outcomes": [
+        {
+          "mark": "89x6 SHS",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "89x6 SHS"
+        },
+        {
+          "mark": "230PFC",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "230PFC"
+        },
+        {
+          "mark": "250PFC",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "250PFC"
+        },
+        {
+          "mark": "75x5 SHS",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "75x5 SHS"
+        },
+        {
+          "mark": "10mm CAP PL",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "10mm CAP PL"
+        },
+        {
+          "mark": "10mm STIFFENER",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "10mm STIFFENER"
+        },
+        {
+          "mark": "6mm FWAR TO PFC",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "6mm FWAR TO PFC"
+        },
+        {
+          "mark": "90x45 TOP PLATE",
+          "field": "region_foreign",
+          "status": "AGREES",
+          "actual": null
+        },
+        {
+          "mark": "80x6mm CLEAT",
+          "field": "region_foreign",
+          "status": "AGREES",
+          "actual": null
+        }
+      ]
+    },
+    "neighbour": {
+      "counts": {
+        "AGREES": 4,
+        "DISAGREES": 0,
+        "UNRESOLVED": 0,
+        "NOT_IN_CAPTURE": 0
+      },
+      "outcomes": [
+        {
+          "mark": "90x45 TOP PLATE",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "90x45 TOP PLATE"
+        },
+        {
+          "mark": "80x6mm CLEAT",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "80x6mm CLEAT"
+        },
+        {
+          "mark": "M12 BOLTS",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "M12 BOLTS"
+        },
+        {
+          "mark": "90x45 DOUBLING STUD",
+          "field": "region_fact",
+          "status": "AGREES",
+          "actual": "90x45 DOUBLING STUD"
+        }
+      ]
+    }
+  },
+  "scorecard_outcomes_note": "Produced by the EXISTING scorecard over readings from an INJECTED client, phrased the way a model phrases this field — briefly, in its own words, NOT in the audit's. Every fact is agreement, which is exactly what Stage 7L-M exists to make possible. It is NOT evidence that a live model reads these crops correctly.",
+  "negative_controls": {
+    "the_neighbours_content_read_as_detail_30": "AGREES 0 | DISAGREES 2 | NOT_IN_CAPTURE 7",
+    "detail_30s_content_read_as_the_neighbour": "AGREES 0 | NOT_IN_CAPTURE 4",
+    "the_recorded_89x5_misread_on_the_detail": "the 89x6 SHS fact is a gap, never a pass",
+    "an_empty_reading": "NOT_IN_CAPTURE on every expectation — silence is not evidence"
+  },
+  "test_results": {
+    "command": "./.venv/bin/python -m pytest tests/test_real_world_stage7lh_human_region_proof.py -v --tb=no",
+    "total_collected": 92,
+    "passed": 92,
+    "failed": 0,
+    "exit_code": 0,
+    "live_model_calls": 0,
+    "stage_7l_h_tests_still_passing": 25,
+    "per_class": {
+      "TestAConciseReadingOfTheRightFactsAgrees": 3,
+      "TestAFailedAuditRegionReadBorrowsNothing": 6,
+      "TestAFailedRegionReadBorrowsNothing": 7,
+      "TestARegionReadCarriesItsOwnProvenance": 5,
+      "TestDetail30AndItsNeighbourAreSeparateRegions": 4,
+      "TestEachRegionIsScoredOnItsOwnReading": 6,
+      "TestEachRegionRendersFromItsOwnSheet": 8,
+      "TestHarmlessWordingDoesNotCauseFalseDisagreement": 4,
+      "TestIncorrectFactsAndCrossDetailContaminationDoNotPass": 4,
+      "TestMissingMaterialFactsDoNotPass": 3,
+      "TestNoRegionReadingBecomesAWholePageReading": 5,
+      "TestTheAuditIsBoundToTheSourceDocumentsOwnBytes": 8,
+      "TestTheAuditPinsTheThreeReviewedRectangles": 7,
+      "TestTheCropSpendsTheBudgetOnTheRegion": 4,
+      "TestTheEarlierProofsAreStillCollected": 3,
+      "TestTheFabricationMarkIdentityStaysUnresolved": 5,
+      "TestTheNeighbourStaysSeparateFromDetail30": 5,
+      "TestTheSharedScorecardAndWholePageBehaviourAreUnchanged": 3,
+      "TestTheWholePagePathIsUntouched": 2
+    }
+  },
+  "change_made_by_7l_m": {
+    "where": "app/accuracy/sarsfield_regions.py — the region expectations and their resolver",
+    "defect": "Stage 7L-L measured that Detail 30's connection expectation was one 118-character prose phrase compared by the shared scorecard's EXACT rule, so a reading that captured every fact but worded them differently scored DISAGREES — indistinguishable from a reading that had the facts wrong. The neighbour's single aggregate token had the same problem, and neither could say WHICH fact was missing.",
+    "fix": "Connection expectations became one expectation per visible FACT (region_fact), matched as a presence test over the reading's own text with case, spacing and punctuation folded away; the neighbour's call-outs are pinned on Detail 30 as region_foreign, so the recorded mis-association is REPORTED rather than inferred. The shared scorecard was NOT touched.",
+    "evidence": "TestAConciseReadingOfTheRightFactsAgrees / TestTheSharedScorecardAndWholePageBehaviourAreUnchanged"
+  },
+  "known_limitations": [
+    "The 041/043-to-C1/A006 fabrication identity is UNRESOLVED and this audit does not resolve it. No region expectation names a fabrication mark, an assembly reference, or A006, and a reading that volunteered one would simply not be evaluated.",
+    "There is NO automatic region discovery. Every rectangle is a human review of WHERE a value lives, pinned as a literal. This drawing has no text layer (zero text operators, zero fonts — the text is vector outlines), so no text-bound, tile-grid or geometry method could produce a rectangle without inferring one. Three rectangles were reviewed; the sheet has many more regions nobody has looked at.",
+    "A POSITIVE fact is a presence test, so a reading that states a DIFFERENT value for it (e.g. naming a section the drawing does not show) is reported as a GAP rather than as a contradiction. Only the foreign checks report a wrong value by name. This is the smallest remaining gap: the closed four-outcome vocabulary has no 'stated something else' verdict.",
+    "The accepted spellings beside each fact are a HAND-REVIEWED list, not a synonym engine. A correct reading that words a fact in a way nobody anticipated will report a gap until that spelling is added — which is an explicit, testable edit rather than a silent loosening.",
+    "A fact is looked for across the reading's WHOLE text surface, so it is not checked against the FIELD it was filed in. A model that files an annotation in an unexpected field is not penalised for it, which is intended, but it also means the audit does not test field discipline.",
+    "The audit is bound to one PDF by SHA-256 and to the whole document, not to a drawing number or a revision within it. A revised drawing invalidates the rectangles until re-reviewed.",
+    "No region reading is persisted anywhere, so no DISAGREES can be adjudicated after the fact without re-reading. `read_regions` returns readings to the caller.",
+    "Stub readings prove the audit's plumbing and its comparison contract. They do NOT prove that a live model reads these crops correctly."
+  ],
+  "smallest_remaining_gap": "A positively WRONG fact and an ABSENT fact are both reported as NOT_IN_CAPTURE: the closed four-outcome vocabulary has no verdict for 'the reading stated something else'. Contamination is named explicitly via region_foreign; a wrong value is a gap."
+}

@@ -49,6 +49,7 @@ from dataclasses import dataclass
 
 from app.cad_engine.automation_gate import (
     AUTOMATION_BLOCKER_ATTACHMENT,
+    AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT,
     AUTOMATION_BLOCKER_CONFLICT,
     AUTOMATION_BLOCKER_HOLE_DIAMETER,
     AUTOMATION_BLOCKER_LOCATION,
@@ -72,14 +73,20 @@ from app.cad_engine.exception_resolution import (
     TASK_CONFIRM_AUTOMATION,
     TASK_PROVIDE_CONNECTION_IDENTITY,
     TASK_PROVIDE_MATERIAL_SPECIFICATION,
+    TASK_REVIEW_MEMBER_VALUES,
+    TASK_REVIEW_SOURCE_DISAGREEMENT,
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_LOCATION,
     TASK_PROVIDE_PLATE,
+    TASK_PROVIDE_BOLT_CALLOUT,
+    TASK_PROVIDE_COMPONENT_PLACEMENTS,
+    TASK_PROVIDE_WELDED_JOINT,
     TASK_RESOLVE_CONFLICT,
     TASK_REVIEW_MALFORMED_FIELDS,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_ATTACHMENT_PLACEMENT,
     TASK_SELECT_MEMBER,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,
     TASK_SELECT_POSITION,
@@ -92,6 +99,7 @@ from app.cad_engine.project_workflow import (
 )
 from app.cad_engine.reviewed_connection_specification import (
     PROVENANCE_AI_EXTRACTED,
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
     REQUIRED_PROVENANCE_FIELDS,
@@ -129,6 +137,9 @@ PROVENANCE_LABELS = (
     PROVENANCE_AI_EXTRACTED,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
+    # M62 — the connection location is derived from reviewed attachment placements; it is
+    # human-owned but is not an independently supplied location answer.
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
 )
 
 REVIEW_CONTRACT_SCOPE_STATEMENT = (
@@ -182,6 +193,12 @@ _BLOCKER_PRESENTATION = {
         "Which member surfaces the connection attaches to needs confirmation.",
         "attachments",
     ),
+    AUTOMATION_BLOCKER_ATTACHMENT_PLACEMENT: (
+        "Provide the attachment placement",
+        "The connection's offset and orientation relative to each member is required but "
+        "is not established. No offset is defaulted to zero and no orientation is assumed.",
+        None,
+    ),
     AUTOMATION_BLOCKER_MALFORMED_FIELDS: (
         "Review the malformed values",
         "Some extracted values could not be read in their expected shape and need a human look.",
@@ -227,7 +244,11 @@ _TASK_TITLES = {
     TASK_PROVIDE_HOLE_DIAMETER: "Confirm the hole details",
     TASK_PROVIDE_LOCATION: "Provide the connection location",
     TASK_SELECT_ATTACHMENT: "Select the attachment surfaces",
+    TASK_SELECT_ATTACHMENT_PLACEMENT: "Provide the attachment placement and orientation",
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT: "Confirm members, position and attachments",
+    TASK_PROVIDE_WELDED_JOINT: "Provide the reviewed welded T-joint specification",
+    TASK_PROVIDE_BOLT_CALLOUT: "Record the source bolt call-out",
+    TASK_PROVIDE_COMPONENT_PLACEMENTS: "Record the reviewed component placements",
     TASK_CONFIRM_AI_VALUES: "Confirm the extracted values",
     TASK_REVIEW_MALFORMED_FIELDS: "Review the malformed values",
     TASK_RESOLVE_CONFLICT: "Resolve the conflicting values",
@@ -236,6 +257,8 @@ _TASK_TITLES = {
     TASK_CONFIRM_AUTOMATION: "Confirm automation",
     TASK_PROVIDE_CONNECTION_IDENTITY: "Provide the connection identity",
     TASK_PROVIDE_MATERIAL_SPECIFICATION: "Provide the material specification",
+    TASK_REVIEW_MEMBER_VALUES: "Confirm the members and supply their lengths",
+    TASK_REVIEW_SOURCE_DISAGREEMENT: "Review the source-evidence disagreement",
 }
 
 _TASK_FIELDS = {
@@ -245,8 +268,25 @@ _TASK_FIELDS = {
     TASK_PROVIDE_HOLE_DIAMETER: "holes",
     TASK_PROVIDE_LOCATION: "location",
     TASK_SELECT_ATTACHMENT: "attachments",
+    # A placement record spans member/surface/frame/offset/rotation; it addresses no one
+    # member of ENGINEERING_FIELDS as a whole, so None is the truthful statement.
+    TASK_SELECT_ATTACHMENT_PLACEMENT: None,
     TASK_PROVIDE_CONNECTION_IDENTITY: "connection_id",
     TASK_PROVIDE_MATERIAL_SPECIFICATION: "material",
+    # MVP member review. None, and it is the same honest statement the grouped tasks below
+    # make: the task's values are MEMBER-keyed (member_statuses / member_lengths), not
+    # connection-field-keyed, so it addresses no ENGINEERING_FIELD. It is listed rather
+    # than omitted because readers subscript this map by task type, and a task type that
+    # appears in the review task set must not be a KeyError there.
+    TASK_REVIEW_MEMBER_VALUES: None,
+    # The source-evidence task addresses the EVIDENCE, not one engineering field: the
+    # disagreement may name several fields, and the reviewer's acknowledgment changes no
+    # field at all. None is the truthful statement, not a gap.
+    TASK_REVIEW_SOURCE_DISAGREEMENT: None,
+    # M5A — a bolt call-out addresses SOURCE EVIDENCE, not an engineering field.
+    TASK_PROVIDE_BOLT_CALLOUT: None,
+    # M8B — placements are an assembly record, not one connection field.
+    TASK_PROVIDE_COMPONENT_PLACEMENTS: None,
     # Grouped/whole-connection tasks resolve several fields or none in particular.
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT: None,
     TASK_CONFIRM_AI_VALUES: None,

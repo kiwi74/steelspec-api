@@ -67,6 +67,7 @@ from app.cad_engine.review_contract import (
 )
 from app.cad_engine.reviewed_connection_specification import (
     PROVENANCE_AI_EXTRACTED,
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
 )
@@ -115,6 +116,10 @@ _PROVENANCE_LABELS = {
     PROVENANCE_AI_EXTRACTED: "AI extracted",
     PROVENANCE_HUMAN_REVIEWED: "Human reviewed",
     PROVENANCE_HUMAN_SUPPLEMENTED: "Human supplied",
+    # M62 — deliberately not "Human supplied": the reviewer supplied the placements, and
+    # the location was derived from them.
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS: (
+        "Derived from reviewed attachment placements"),
 }
 
 

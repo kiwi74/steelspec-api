@@ -57,16 +57,28 @@ from dataclasses import dataclass
 from pathlib import Path
 import hashlib
 
+
+class _RecordedValue:
+    """A plain attribute holder for values rebuilt from recorded JSON.
+
+    Local to this module (and stdlib-only) so the acceptance layer keeps its
+    existing import boundary: no `types`, no storage, no schema.
+    """
+    def __init__(self, **values) -> None:
+        self.__dict__.update(values)
+
 from app.cad_engine.automation_gate import AUTOMATION_DECISION_AUTO
 from app.cad_engine.automation_pipeline import ReferenceDataIdentity
 from app.cad_engine.drawing_dispatch import OUTPUT_STATUS_GENERATED
 from app.cad_engine.drawing_output_verification import (
+    ARTIFACT_KIND_CONNECTION,
     VERIFICATION_STATUS_VERIFIED,
     ArtifactCheck,
 )
 from app.cad_engine.exception_resolution import (
     ANSWER_ACKNOWLEDGMENT,
     ANSWER_APPROVE_REVIEW,
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
     ANSWER_ATTACHMENTS_VALUE,
     ANSWER_AUTOMATION_CONFIRMATION,
     ANSWER_CONFIRMED_FIELDS,
@@ -74,9 +86,13 @@ from app.cad_engine.exception_resolution import (
     ANSWER_FIELD_DECISION,
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
+    ANSWER_BOLT_CALLOUT_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_MEMBER_SELECTION,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_WELDED_JOINT_VALUE,
     ANSWER_PLATE_VALUE,
     ANSWER_POSITION_VALUE,
     FIELD_DECISION_CONFIRM_AI,
@@ -96,6 +112,7 @@ from app.cad_engine.review_contract import (
     build_connection_review_contract,
 )
 from app.cad_engine.reviewed_connection_specification import (
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
 )
@@ -114,22 +131,48 @@ PRODUCTION_ACCEPTANCE_SCOPE_STATEMENT = (
 # (`_SUPPLIED_FIELD_BY_ANSWER` in exception_resolution) so nothing here can disagree with
 # the workflow. ANSWER_FIELD_DECISION names its field inside the answer; ANSWER_CONFIRMED_FIELDS
 # names a tuple of fields; everything else supplies no engineering field.
+#
+# MVP MEMBER REVIEW is the ONE answer type whose fields are NOT in that mirrored map, and
+# the deviation is stated rather than hidden: its answer carries two MEMBER-keyed mappings,
+# and `build_resolved_supplement` writes both from its OWN branch — which runs before
+# `_SUPPLIED_FIELD_BY_ANSWER` is ever consulted, so naming them there would be unreachable
+# code rather than a second writer. They are listed HERE because this table is what the
+# acceptance gate reads to decide which fields a human decision must show human-owned
+# provenance for, and a reviewed member length is exactly such a value: it reaches the
+# geometry through the 7A seam. A test pins this row to the fields that branch actually
+# writes, so the two sides cannot drift apart.
 # --------------------------------------------------------------------------------------
 _ANSWER_FIELDS: dict[str, tuple[str, ...]] = {
     ANSWER_MEMBER_SELECTION: ("connected_member_marks",),
+    ANSWER_CONNECTION_TYPE_VALUE: ("connection_type",),
+    # M49 — the welded T-joint is a human-supplied reviewed value; its own per-field
+    # provenance lives inside the mapping.
+    ANSWER_WELDED_JOINT_VALUE: ("welded_joint",),
     ANSWER_POSITION_VALUE: ("position",),
     ANSWER_PLATE_VALUE: ("plate",),
     ANSWER_HOLES_VALUE: ("holes",),
     ANSWER_LOCATION_VALUE: ("location",),
     ANSWER_ATTACHMENTS_VALUE: ("attachments",),
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE: ("attachment_placements",),
     ANSWER_MATERIAL_VALUE: ("material",),
     ANSWER_MEMBER_POSITION_ATTACHMENTS: ("connected_member_marks", "position", "attachments"),
+    # The two fields `build_resolved_supplement`'s member-review branch writes. They are
+    # member-keyed and NOT members of ENGINEERING_FIELDS, which is why they are named here
+    # as the fields to TRACE and not added to that vocabulary (see the table's own note).
+    ANSWER_MEMBER_REVIEW_VALUES: ("member_statuses", "member_lengths"),
+    # M5A — reviewed BOLT CALL-OUTS reach the engineering record through this supplement field.
+    ANSWER_BOLT_CALLOUT_VALUE: ("reviewed_bolt_specifications",),
 }
 
 # Human-owned provenance: the only labels that prove a human decision reached the
 # engineering record. Confirming the AI value yields HUMAN_REVIEWED; supplying a value
 # yields HUMAN_SUPPLEMENTED (the existing 7W labels, re-used — nothing invented).
-_HUMAN_OWNED_PROVENANCE = frozenset((PROVENANCE_HUMAN_REVIEWED, PROVENANCE_HUMAN_SUPPLEMENTED))
+_HUMAN_OWNED_PROVENANCE = frozenset((
+    PROVENANCE_HUMAN_REVIEWED,
+    PROVENANCE_HUMAN_SUPPLEMENTED,
+    # M62 — a location derived from reviewed placements is human-owned, by a distinct label.
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
+))
 
 ACCEPTANCE_STATUS_ACCEPTED = "ACCEPTED"
 ACCEPTANCE_STATUS_NOT_ACCEPTED = "NOT_ACCEPTED"
@@ -190,6 +233,23 @@ class AcceptanceTrace:
 
 
 @dataclass(frozen=True)
+class AcceptedArtifact:
+    """One artifact's acceptance record, carried from 7AG's own per-artifact manifest.
+
+    `artifact_kind` is 7AG's kind (CONNECTION / SINGLE_PART / UNKNOWN). Every artifact the
+    dispatch recorded is REQUIRED: acceptance requires each one to be VERIFIED. Identity-only
+    single-part verification is explicitly NOT fabrication readiness; its kind and status are
+    recorded, never upgraded here.
+    """
+    path: str
+    artifact_kind: str
+    verification_status: str
+    sha256: str | None
+    page_count: int | None
+    artifact_exists: bool | None
+
+
+@dataclass(frozen=True)
 class ConnectionAcceptance:
     """
     One connection's derived acceptance. `accepted` is True exactly
@@ -225,12 +285,42 @@ class ConnectionAcceptance:
     failure_notes: tuple[str, ...]
     trace: AcceptanceTrace
     reference_identity: ReferenceDataIdentity | None = None
+    #: Every artifact 7AG verified, in dispatch order. ADDITIVE: `verified_artifact` above
+    #: remains the primary artifact and keeps its existing meaning for 7AR and every other
+    #: consumer. Every entry is required; one failing/NOT_VERIFIABLE entry fails acceptance.
+    artifacts: tuple[AcceptedArtifact, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExcludedConnection:
+    """A known connection the declared job scope did NOT evaluate.
+
+    It is reporting data only: it never enters acceptance, the artifact list or any
+    summary count. `evaluated` is always False; a consumer must not read it as "failed".
+    """
+    package_id: str
+    connection_id: str | None
+    decision: str | None
+    output_status: str | None
+    verification_status: str | None
+    reason_code: str = "EXCLUDED_OUT_OF_REQUESTED_SCOPE"
+
+    def to_manifest(self) -> dict[str, object]:
+        return {
+            "package_id": self.package_id,
+            "connection_id": self.connection_id,
+            "decision": self.decision,
+            "output_status": self.output_status,
+            "verification_status": self.verification_status,
+            "evaluated": False,
+            "reason_code": self.reason_code,
+        }
 
 
 @dataclass(frozen=True)
 class AcceptanceSummary:
-    """Project-level counts, computed from the individual connection acceptances
-    (never asserted, never a score)."""
+    """Counts over the EVALUATED set — the whole project when no scope is declared, the
+    declared in-scope connections otherwise. Computed, never asserted, never a score."""
     connections_total: int
     connections_accepted: int
     connections_not_accepted: int
@@ -245,8 +335,9 @@ class AcceptanceSummary:
 class ProductionJobAcceptance:
     """
     The final production-job proof. ACCEPTED only when the extraction
-    intake ran and produced candidates, and EVERY connection is
-    accepted on its recorded evidence. NOT_ACCEPTED otherwise, with
+    intake ran and produced candidates, and EVERY IN-SCOPE connection is
+    accepted on its recorded evidence (the whole project when no scope is
+    declared). NOT_ACCEPTED otherwise, with
     the per-connection detail naming exactly what failed. REFUSED when
     the request itself cannot be evaluated (stale caller revision, or
     a state that carries no workflow context) — a refusal never
@@ -265,6 +356,16 @@ class ProductionJobAcceptance:
     failed_package_ids: tuple[str, ...]
     verified_artifacts: tuple[str, ...]
     summary: AcceptanceSummary
+    #: KNOWN, UNRESOLVED ENGINEERING REQUIREMENTS supplied by the caller that holds the
+    #: source evidence. They are REPORTING data only: they never decide this acceptance
+    #: status, never mutate an engineering decision, and never become an approval.
+    engineering_limitations: tuple[str, ...] = ()
+    #: The declared job scope, in workflow order. None means the whole project (the
+    #: pre-existing behaviour); an empty tuple is never produced.
+    scope_package_ids: tuple[str, ...] | None = None
+    #: Known connections the declared scope did not evaluate. Empty for a project-wide
+    #: acceptance.
+    excluded_connections: tuple[ExcludedConnection, ...] = ()
 
 
 # --------------------------------------------------------------------------------------
@@ -277,6 +378,27 @@ def _resolution_fields(resolution: HumanResolution) -> tuple[str, ...]:
         return (field,)
     if resolution.answer_type == ANSWER_CONFIRMED_FIELDS:
         return tuple(resolution.answer)
+    if resolution.answer_type == ANSWER_PLATE_VALUE:
+        # The plate dimensions always. The two reviewed identity fields ONLY when this
+        # answer actually carries them — a dimensions-only plate answer must not be
+        # required to show provenance for fields it never supplied (that would change
+        # every existing plate answer's traceability). The keys are inspected in the
+        # answer VERBATIM; nothing is inferred from plate["type"] or a dimension.
+        fields = list(_ANSWER_FIELDS[ANSWER_PLATE_VALUE])
+        # 7AC's own payload validation normalises a PLATE_VALUE answer to a plain dict.
+        if isinstance(resolution.answer, dict):
+            fields.extend(
+                key for key in ("plate_mark", "hole_pattern_owner_mark")
+                if key in resolution.answer
+            )
+        return tuple(fields)
+    if resolution.answer_type == ANSWER_HOLES_VALUE:
+        # The hole dimensions always; the reviewed centres ONLY when supplied, for the
+        # same traceability reason as the plate identity fields above.
+        fields = list(_ANSWER_FIELDS[ANSWER_HOLES_VALUE])
+        if isinstance(resolution.answer, dict) and "centres" in resolution.answer:
+            fields.append("plate_hole_centres")
+        return tuple(fields)
     return _ANSWER_FIELDS.get(resolution.answer_type, ())
 
 
@@ -410,9 +532,11 @@ def _recorded_reference_identity(record: ProjectConnectionRecord) -> tuple[
         ("the 7AA automation pipeline result", record.pipeline),
     ]
     recorded = [
-        (name, stage.reference_identity)
+        (name, reference_identity)
         for name, stage in candidates
-        if stage is not None and stage.reference_identity is not None
+        if stage is not None
+        for reference_identity in (getattr(stage, "reference_identity", None),)
+        if reference_identity is not None
     ]
     if not recorded:
         return None, []
@@ -427,6 +551,167 @@ def _recorded_reference_identity(record: ProjectConnectionRecord) -> tuple[
     return first_identity, findings
 
 
+def _accepted_artifacts(verification) -> list[AcceptedArtifact]:
+    """Every artifact 7AG verified, with the on-disk corroboration of each.
+
+    A legacy 7AG result with no `artifacts` tuple yields its primary artifact as one
+    CONNECTION record, so single-artifact acceptance keeps its existing shape. Every
+    recorded artifact is REQUIRED; nothing here decides that any artifact is optional.
+    """
+    if verification is None:
+        return []
+    records = tuple(getattr(verification, "artifacts", ()) or ())
+    if not records:
+        if verification.artifact_path is None:
+            return []
+        path = str(verification.artifact_path)
+        return [AcceptedArtifact(
+            path=path,
+            artifact_kind=ARTIFACT_KIND_CONNECTION,
+            verification_status=verification.verification_status,
+            sha256=verification.sha256,
+            page_count=verification.page_count,
+            artifact_exists=Path(path).exists(),
+        )]
+    return [
+        AcceptedArtifact(
+            path=str(record.artifact_path),
+            artifact_kind=record.artifact_kind,
+            verification_status=record.verification_status,
+            sha256=record.sha256,
+            page_count=record.page_count,
+            artifact_exists=Path(str(record.artifact_path)).exists(),
+        )
+        for record in records
+    ]
+
+
+def _recorded_acceptance(
+    workflow: ProjectWorkflowState,
+    connection: ProjectConnectionState,
+    record: ProjectConnectionRecord,
+    stage: dict,
+) -> ConnectionAcceptance | None:
+    """7AQ's own recorded acceptance for a replayed connection, validated.
+
+    The acceptance was produced by this module at the revision that processed the
+    connection. Replay does not re-run 7AD/7AE/7AF/7AG; it re-reads that recorded
+    result. The projection, the binding and the artifact bytes are all checked, and
+    any disagreement is NOT accepted. None means the record is not a recognised
+    recorded acceptance (the caller then falls through to the live path).
+    """
+    payload = stage.get("acceptance")
+    binding = stage.get("binding")
+    if not isinstance(payload, dict) or not isinstance(binding, dict):
+        return None
+    findings: list[str] = []
+    if binding.get("project_id") != workflow.project_id:
+        findings.append("the recorded stage evidence names a different project.")
+    # The record names the revision that PRODUCED it, which is the connection's own
+    # last_processed_revision — not the later revision currently being composed.
+    if binding.get("review_revision") != stage.get("processed_revision"):
+        findings.append(
+            "the recorded stage evidence's binding disagrees with its processed revision.")
+    if connection.last_processed_revision != stage.get("processed_revision"):
+        findings.append(
+            "the recorded stage evidence names a different producing revision than the "
+            "visible projection.")
+    if binding.get("review_package_id") != connection.package_id:
+        findings.append("the recorded stage evidence names a different review package.")
+    if binding.get("connection_id") != connection.connection_id:
+        findings.append("the recorded stage evidence names a different connection id.")
+    if payload.get("decision") != connection.decision:
+        findings.append(
+            "the recorded acceptance decision disagrees with the visible projection.")
+    if payload.get("output_status") != connection.output_status:
+        findings.append(
+            "the recorded acceptance output status disagrees with the visible projection.")
+    if payload.get("verification_status") != connection.verification_status:
+        findings.append(
+            "the recorded acceptance verification status disagrees with the visible "
+            "projection.")
+
+    artifacts = tuple(
+        _RecordedValue(
+            path=entry.get("path"),
+            artifact_kind=entry.get("artifact_kind"),
+            verification_status=entry.get("verification_status"),
+            sha256=entry.get("sha256"),
+            page_count=entry.get("page_count"),
+            artifact_exists=(
+                bool(entry.get("path")) and Path(str(entry.get("path"))).exists()),
+        )
+        for entry in (payload.get("artifacts") or ())
+    )
+    for artifact in artifacts:
+        if artifact.artifact_exists is not True:
+            findings.append(
+                f"the recorded artifact {artifact.path!r} no longer exists on disk.")
+        elif artifact.sha256 is not None:
+            try:
+                actual = hashlib.sha256(Path(str(artifact.path)).read_bytes()).hexdigest()
+            except OSError as error:
+                findings.append(
+                    f"the recorded artifact {artifact.path!r} could not be read "
+                    f"({type(error).__name__}).")
+            else:
+                if actual != artifact.sha256:
+                    findings.append(
+                        f"the recorded artifact {artifact.path!r} no longer matches its "
+                        "recorded sha256.")
+    checks = tuple(
+        _RecordedValue(code=entry.get("code"), status=entry.get("status"))
+        for entry in (payload.get("checks") or ()))
+    failures = tuple(
+        _RecordedValue(code=entry.get("code"), status=entry.get("status"))
+        for entry in (payload.get("failures") or ()))
+    decisions = tuple(
+        _RecordedValue(
+            task_id=entry.get("task_id"),
+            task_type=entry.get("task_type"),
+            question=entry.get("question"),
+            blocker_codes=tuple(entry.get("blocker_codes") or ()),
+            answer_type=entry.get("answer_type"),
+            answer=entry.get("answer"),
+            evidence=entry.get("evidence"),
+            fields=tuple(entry.get("fields") or ()),
+            field_provenance=tuple(
+                tuple(pair) for pair in (entry.get("field_provenance") or ())),
+            applied=bool(entry.get("applied")),
+            refusal_reason=entry.get("refusal_reason"),
+        )
+        for entry in ((payload.get("trace") or {}).get("human_decisions") or ()))
+    recorded_contract = getattr(record, "recorded_contract", None)
+    trace = _RecordedValue(
+        package_id=connection.package_id,
+        connection_id=connection.connection_id,
+        evidence=getattr(recorded_contract, "evidence", None),
+        contract=recorded_contract,
+        human_decisions=decisions,
+    )
+    accepted = bool(payload.get("accepted")) and not findings
+    reason = findings[0] if findings else str(payload.get("reason") or "")
+    return ConnectionAcceptance(
+        package_id=connection.package_id,
+        connection_id=connection.connection_id,
+        accepted=accepted,
+        reason=reason,
+        decision=payload.get("decision"),
+        output_status=payload.get("output_status"),
+        verification_status=payload.get("verification_status"),
+        verified_artifact=payload.get("verified_artifact"),
+        artifact_exists=payload.get("artifact_exists"),
+        sha256=payload.get("sha256"),
+        page_count=payload.get("page_count"),
+        checks=checks,
+        failures=failures,
+        failure_notes=tuple(payload.get("failure_notes") or ()) + tuple(findings[1:]),
+        trace=trace,
+        reference_identity=None,
+        artifacts=artifacts,
+    )
+
+
 def _evaluate_connection(
     workflow: ProjectWorkflowState,
     connection: ProjectConnectionState,
@@ -435,6 +720,12 @@ def _evaluate_connection(
     """One connection's acceptance, from its recorded stage evidence only. The visible
     projection is compared against that evidence — a projection that disagrees with its
     own records is treated as tampered and NOT accepted."""
+    recorded_stage = getattr(record, "recorded_stage_evidence", None)
+    if recorded_stage is not None:
+        recorded = _recorded_acceptance(
+            workflow, connection, record, recorded_stage)
+        if recorded is not None:
+            return recorded
     findings: list[str] = []
     contract = build_connection_review_contract(workflow, connection.package_id)
     rerun = record.rerun_outcome
@@ -583,7 +874,8 @@ def _evaluate_connection(
                 f"{verification.dispatch_output_status!r} but the dispatch manifest records "
                 f"{dispatch.output_status!r}."
             )
-        if dispatch.generated_files and Path(verification.artifact_path) != Path(dispatch.generated_files[0]):
+        if dispatch.generated_files and verification.artifact_path is not None and \
+                Path(verification.artifact_path) != Path(dispatch.generated_files[0]):
             findings.append(
                 "the verification manifest names an artifact that the dispatch manifest did "
                 "not produce."
@@ -610,6 +902,55 @@ def _evaluate_connection(
                     f"manifest hash ({verification.sha256!r}); the bytes were changed after "
                     "verification."
                 )
+
+    # ---- EVERY artifact 7AG verified: each is required, none is optional ----
+    # The primary artifact's existence/hash was corroborated above; the same checks run for
+    # each additional artifact, independently. A failed or NOT_VERIFIABLE entry blocks
+    # acceptance even when the primary passed — identity-only single-part verification is
+    # recorded as such and is never read as fabrication readiness.
+    accepted_artifacts = _accepted_artifacts(verification)
+    for index, artifact in enumerate(accepted_artifacts):
+        if artifact.verification_status != VERIFICATION_STATUS_VERIFIED:
+            findings.append(
+                f"artifact {artifact.path!r} ({artifact.artifact_kind}) recorded verification "
+                f"status {artifact.verification_status!r}, not "
+                f"{VERIFICATION_STATUS_VERIFIED!r}; every recorded artifact is required.")
+        if index == 0:
+            continue
+        if dispatch is not None and Path(artifact.path) not in {
+            Path(path) for path in dispatch.generated_files
+        }:
+            findings.append(
+                f"artifact {artifact.path!r} ({artifact.artifact_kind}) was not produced by the "
+                "recorded drawing dispatch manifest.")
+        if artifact.artifact_exists is not True:
+            findings.append(
+                f"the recorded artifact {artifact.path!r} ({artifact.artifact_kind}) no longer "
+                "exists on disk.")
+        elif artifact.sha256 is not None:
+            try:
+                actual_sha256 = hashlib.sha256(Path(artifact.path).read_bytes()).hexdigest()
+            except OSError as error:
+                findings.append(
+                    f"the recorded artifact {artifact.path!r} ({artifact.artifact_kind}) could "
+                    f"not be read for corroboration ({type(error).__name__}: {error}).")
+            else:
+                if actual_sha256 != artifact.sha256:
+                    findings.append(
+                        f"the recorded artifact {artifact.path!r} ({artifact.artifact_kind}) no "
+                        f"longer matches its verification manifest hash ({artifact.sha256!r}); "
+                        "the bytes were changed after verification.")
+
+    # ---- M50 — the dedicated welded path, when this connection took it ----
+    # A verified welded build is exposed above through the same dispatch/verification
+    # manifests; it never makes the connection AUTO, so the automation/fabrication findings
+    # below still hold. A refusal is named with its own precise code instead of being left
+    # to the generic "dispatch status was BLOCKED_REVIEW" finding.
+    welded = getattr(record, "welded_dispatch", None)
+    if welded is not None and not welded.dispatched:
+        findings.append(
+            f"the dedicated welded path refused: {welded.refusal_code}: {welded.refusal_detail}"
+        )
 
     # ---- human-to-record traceability ----
     findings.extend(_traceability_findings(contract, rerun))
@@ -641,10 +982,41 @@ def _evaluate_connection(
         failure_notes=tuple(findings[1:]) if not accepted else (),
         trace=_build_trace(workflow, connection, contract, rerun),
         reference_identity=reference_identity,
+        artifacts=tuple(accepted_artifacts),
     )
 
 
-def _refused(workflow: ProjectWorkflowState, reason: str, caller_revision: int | None) -> ProductionJobAcceptance:
+def _normalize_engineering_limitations(values) -> tuple[str, ...]:
+    """Non-empty deterministic strings, in the caller's order, duplicates removed.
+
+    A limitation is REPORTING data: a caller cannot use it to supply an engineering value,
+    and this function invents nothing.
+    """
+    if values is None:
+        return ()
+    if isinstance(values, (str, bytes)):
+        raise TypeError(
+            "engineering_limitations must be a sequence of strings, never a bare string.")
+    limitations: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "every engineering limitation must be a non-empty string "
+                f"(got {value!r}).")
+        if value not in limitations:
+            limitations.append(value)
+    return tuple(limitations)
+
+
+def _refused(
+    workflow: ProjectWorkflowState,
+    reason: str,
+    caller_revision: int | None,
+    engineering_limitations: tuple[str, ...] = (),
+    *,
+    scope_package_ids: tuple[str, ...] | None = None,
+    excluded_connections: tuple[ExcludedConnection, ...] = (),
+) -> ProductionJobAcceptance:
     """A request that cannot be evaluated. Nothing is accepted, and the refusal says why."""
     return ProductionJobAcceptance(
         status=ACCEPTANCE_STATUS_REFUSED,
@@ -664,19 +1036,30 @@ def _refused(workflow: ProjectWorkflowState, reason: str, caller_revision: int |
             connections_unresolved=0, verified_artifacts=(),
             human_decisions_total=0, human_decisions_applied=0, human_decisions_refused=0,
         ),
+        engineering_limitations=engineering_limitations,
+        scope_package_ids=scope_package_ids,
+        excluded_connections=excluded_connections,
     )
 
 
 # --------------------------------------------------------------------------------------
 # The public acceptance entry.
 # --------------------------------------------------------------------------------------
-def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobAcceptance:
+def accept_production_job(
+    workflow,
+    *,
+    expected_revision=None,
+    engineering_limitations=(),
+    scope_package_ids=None,
+) -> ProductionJobAcceptance:
     """
     The final production-job proof for an existing `ProjectWorkflowState`.
 
     ACCEPTED only when the extraction intake ran and produced connection
-    candidates, and EVERY connection is accepted on its recorded stage
-    evidence (7AD rerun decision AUTO with no blockers and no remaining
+    candidates, and every IN-SCOPE connection is accepted on its recorded stage
+    evidence (the whole project when `scope_package_ids` is None; the declared
+    connections otherwise, with the rest reported as EXCLUDED and never
+    evaluated). The evidence is 7AD rerun decision AUTO with no blockers and no remaining
     tasks, 7AE gate AUTO, 7AF dispatch GENERATED with an artifact, 7AG
     verification VERIFIED with the recorded artifact still present, the
     visible projection agreeing with its records, and every applied human
@@ -690,6 +1073,11 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
     carries no workflow context (exception-resolution contract / review
     collection) to prove anything against.
 
+    `engineering_limitations` is an optional caller-supplied tuple of KNOWN UNRESOLVED
+    engineering requirements. It is carried verbatim into the acceptance result for
+    downstream reporting (package manifest, 7AS); it never changes the acceptance status
+    and never becomes an engineering approval.
+
     Reads only. Never mutates, never generates, never decides engineering,
     never touches the network, database, environment, UI or HTTP layer.
     """
@@ -701,6 +1089,8 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
     if expected_revision is not None and (
             not isinstance(expected_revision, int) or isinstance(expected_revision, bool)):
         raise TypeError("expected_revision must be an int or None.")
+    engineering_limitations = _normalize_engineering_limitations(
+        engineering_limitations)
 
     if expected_revision is not None and expected_revision != workflow.revision:
         return _refused(
@@ -709,6 +1099,7 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             f"{expected_revision}; a stale acceptance request is never satisfied by state the "
             "caller did not see.",
             expected_revision,
+            engineering_limitations,
         )
     if workflow.exception_package is None:
         return _refused(
@@ -716,6 +1107,7 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             "the workflow carries no exception-resolution contract; only states built by "
             "start_project_workflow can prove a production job.",
             expected_revision,
+            engineering_limitations,
         )
     if workflow.collection is None:
         return _refused(
@@ -723,6 +1115,7 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             "the workflow carries no review collection; only states built by "
             "start_project_workflow can prove a production job.",
             expected_revision,
+            engineering_limitations,
         )
 
     intake_scope = workflow.exception_package.intake_scope
@@ -738,11 +1131,88 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             "the workflow's connection projection and its recorded stage evidence do not "
             "align one-to-one; nothing is accepted from an inconsistent state.",
             expected_revision,
+            engineering_limitations,
         )
 
+    # ---- THE DECLARED JOB SCOPE (optional). None means the whole project, exactly as
+    # ---- before. A named scope is canonicalised to workflow order, every id must be a
+    # ---- connection of THIS workflow, duplicates and empty scopes are refused, and the
+    # ---- known out-of-scope connections are reported as EXCLUDED (never evaluated).
+    wanted: tuple[str, ...] | None = None
+    excluded_connections: tuple[ExcludedConnection, ...] = ()
+    if scope_package_ids is not None:
+        if isinstance(scope_package_ids, (str, bytes)):
+            return _refused(
+                workflow,
+                "scope_package_ids is a string rather than a list of connection package "
+                "ids; a scope names one or more connections, and is never read as one.",
+                expected_revision, engineering_limitations,
+            )
+        try:
+            supplied_scope = tuple(scope_package_ids)
+        except TypeError:
+            return _refused(
+                workflow,
+                "scope_package_ids is not iterable; a scope names one or more connection "
+                "package ids.",
+                expected_revision, engineering_limitations,
+            )
+        cleaned: list[str] = []
+        for candidate in supplied_scope:
+            if not isinstance(candidate, str) or not candidate.strip():
+                return _refused(
+                    workflow,
+                    f"scope_package_ids carries {candidate!r}; every scope member is a "
+                    "non-empty connection package id.",
+                    expected_revision, engineering_limitations,
+                )
+            package_id_candidate = candidate.strip()
+            if package_id_candidate in cleaned:
+                return _refused(
+                    workflow,
+                    f"scope_package_ids names {package_id_candidate!r} more than once; a "
+                    "scope has no cardinality ambiguity.",
+                    expected_revision, engineering_limitations,
+                )
+            cleaned.append(package_id_candidate)
+        if not cleaned:
+            return _refused(
+                workflow,
+                "scope_package_ids is empty; a job over no connection has no output, and an "
+                "empty scope is never accepted.",
+                expected_revision, engineering_limitations,
+            )
+        known_ids = tuple(connection.package_id for connection in workflow.connections)
+        unknown = tuple(pid for pid in cleaned if pid not in known_ids)
+        if unknown:
+            return _refused(
+                workflow,
+                f"scope_package_ids names {list(unknown)}, which are not connections of this "
+                f"project's current workflow ({list(known_ids)}); nothing was evaluated.",
+                expected_revision, engineering_limitations,
+            )
+        wanted = tuple(pid for pid in known_ids if pid in set(cleaned))
+        excluded_connections = tuple(
+            ExcludedConnection(
+                package_id=connection.package_id,
+                connection_id=connection.connection_id,
+                decision=connection.decision,
+                output_status=connection.output_status,
+                verification_status=connection.verification_status,
+            )
+            for connection in workflow.connections
+            if connection.package_id not in set(wanted)
+        )
+
+    pairs = tuple(zip(workflow.connections, workflow.connection_records))
+    selected_pairs = (
+        pairs if wanted is None
+        else tuple((connection, record) for connection, record in pairs
+                   if connection.package_id in set(wanted))
+    )
     connection_acceptances = tuple(
         _evaluate_connection(workflow, connection, record)
-        for connection, record in zip(workflow.connections, workflow.connection_records)
+        for connection, record in selected_pairs
     )
 
     if not extraction_sufficient:
@@ -756,13 +1226,23 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             "to accept."
         )
     elif all(acceptance.accepted for acceptance in connection_acceptances):
-        status, reason = ACCEPTANCE_STATUS_ACCEPTED, (
-            f"every connection of project {workflow.project_id!r} at revision "
-            f"{workflow.revision} is accepted on its recorded stage evidence: "
-            f"{len(connection_acceptances)} verified artifact(s), no unresolved exceptions, "
-            "and the complete audit chain from drawing evidence through every human "
-            "decision to verified output is intact."
-        )
+        if wanted is None:
+            status, reason = ACCEPTANCE_STATUS_ACCEPTED, (
+                f"every connection of project {workflow.project_id!r} at revision "
+                f"{workflow.revision} is accepted on its recorded stage evidence: "
+                f"{len(connection_acceptances)} verified artifact(s), no unresolved exceptions, "
+                "and the complete audit chain from drawing evidence through every human "
+                "decision to verified output is intact."
+            )
+        else:
+            status, reason = ACCEPTANCE_STATUS_ACCEPTED, (
+                f"every in-scope connection of project {workflow.project_id!r} at revision "
+                f"{workflow.revision} within the requested job scope is accepted on its "
+                f"recorded stage evidence: {len(connection_acceptances)} verified artifact(s), "
+                f"{len(excluded_connections)} known connection(s) excluded and NOT evaluated, "
+                "no unresolved in-scope exceptions, and the complete audit chain from drawing "
+                "evidence through every human decision to verified output is intact."
+            )
     else:
         first_failure = next(
             acceptance for acceptance in connection_acceptances if not acceptance.accepted
@@ -816,4 +1296,7 @@ def accept_production_job(workflow, *, expected_revision=None) -> ProductionJobA
             human_decisions_applied=applied_count,
             human_decisions_refused=decision_count - applied_count,
         ),
+        engineering_limitations=engineering_limitations,
+        scope_package_ids=wanted,
+        excluded_connections=excluded_connections,
     )

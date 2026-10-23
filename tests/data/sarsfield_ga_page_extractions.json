@@ -1,0 +1,2274 @@
+[
+  {
+    "page_number": 1,
+    "drawing_number": "GA1100",
+    "drawing_title": "HD PLAN",
+    "revision": "2",
+    "raw_members": [],
+    "raw_connections": [
+      {
+        "detail_reference": "TYPE 1",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "TYPE 2",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "TYPE 3",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "TYPE 4",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "TYPE 5",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 78
+      },
+      {
+        "detail_reference": "TYPE 6",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "8.8S"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "TYPE 7",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 1,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "TYPE 8",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "TYPE 9",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "TYPE 10",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "M12",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      },
+      {
+        "detail_reference": "TYPE 11",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "holding down bolts",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": "CHE"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 75
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 2,
+    "drawing_number": "GA2000",
+    "drawing_title": "PLAN MAIN LEVEL",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "015",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "K/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "016",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "K/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "A007",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "A003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "008",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "026",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "063",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "041",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "E-F/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "010",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "009",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "G-H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "017",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "019",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "1140",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 1140,
+        "grid_reference": "J/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 45
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 3,
+    "drawing_number": "GA2001",
+    "drawing_title": "PLAN ROOF TO UPPER LEVEL",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "022",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "023",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-E/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "025",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "026",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "027",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "029",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "030",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "031",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "034",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-F/4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "038",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "040",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F-H/4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "041",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "E-F/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "042",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "046",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "048",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "049",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "050",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "052",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "059",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "060",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "156",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 55
+      },
+      {
+        "mark": "A001",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A002",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A004",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A005",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A006",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F-G/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A007",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 4,
+    "drawing_number": "GA2002",
+    "drawing_title": "PLAN ALL",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "008",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "009",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "010",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "015",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K/2",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "016",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "017",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "019",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "022",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "023",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "025",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 55
+      },
+      {
+        "mark": "026",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "029",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "030",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "031",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "034",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "038",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "040",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "041",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "042",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "046",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/A-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "048",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "049",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "050",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "052",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "059",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "060",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "063",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "077",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "D03",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 55
+      },
+      {
+        "mark": "A001",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D/A",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A002",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/A-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A003",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/2",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A004",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A005",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A006",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-H/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A007",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 5,
+    "drawing_number": "GA2100",
+    "drawing_title": "VIEW ON GRID 7",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "052",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "048",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "023",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-E",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-E",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "041",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "E-F",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F-H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "022",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "025",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "010",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "009",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "019",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "063",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A004",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A006",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "E-H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A005",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A007",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A003",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": null,
+        "grid_reference": "E-F",
+        "connects_members": [
+          "023",
+          "041"
+        ],
+        "connection_type": "SHS to PFC",
+        "confidence": 60
+      },
+      {
+        "detail_reference": null,
+        "grid_reference": "F-G",
+        "connects_members": [
+          "043"
+        ],
+        "connection_type": "SHS to PFC",
+        "confidence": 60
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 6,
+    "drawing_number": "GA2101",
+    "drawing_title": "SECTION A-A",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "A001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "A007",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "042",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "030",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "049",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C-D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "034",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "E-F",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "026",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "040",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "F-G",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "059",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "G-H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "038",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "G-H",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "027",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "060",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H-J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "008",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "016",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "015",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J-K",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 7,
+    "drawing_number": "GA2102",
+    "drawing_title": "VIEW ON GRID C",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "029",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "042",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "052",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "050",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "051",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "A001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "A004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 8,
+    "drawing_number": "GA2103",
+    "drawing_title": "SECTION B-B",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "029",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3-5 (roof level)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "030",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3 (rafter/diagonal)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "048",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5-6 (rafter/diagonal)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "046",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3-5 (upper level beam)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3 (column)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "044",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5 (column)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "A001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3-4 (roof assembly)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "A004",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "4-5 (roof assembly)",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 65
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 9,
+    "drawing_number": "GA2104",
+    "drawing_title": "SECTION C-C",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "031",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "038",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "022",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "059",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "043",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "017",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "019",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "003",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "A002",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": 1884,
+        "grid_reference": "3-4",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "A005",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "A006",
+        "member_type": "assembly",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 10,
+    "drawing_number": "GA2105",
+    "drawing_title": "SECTION D-D",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "027",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "031",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "025",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "060",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "A002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "A005",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "A007",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "001",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "002",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "063",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "019",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "13",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 55
+      },
+      {
+        "mark": "201",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 55
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 11,
+    "drawing_number": "GA2106",
+    "drawing_title": "SECTION E-E",
+    "revision": "2",
+    "raw_members": [
+      {
+        "mark": "O15",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "O16",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 60
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "A003",
+        "grid_reference": "2-3",
+        "connects_members": [],
+        "connection_type": null,
+        "confidence": 55
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  }
+]

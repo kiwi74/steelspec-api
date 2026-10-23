@@ -126,6 +126,9 @@ def _reviewed_supplement(**overrides) -> ConnectionReviewSupplement:
         connection_id=connection_record["connection_id"],
         review_status=REVIEW_STATUS_APPROVED,
         connected_member_marks=list(connection_record["connected_member_marks"]),
+        # M47 — the reviewed joint type. The synthetic source says "bolted"; the reviewer
+        # selects the reviewed type explicitly.
+        connection_type="BOLTED",
         position=connection_record["position"],
         plate=dict(connection_record["plates"][0]),
         holes={key: connection_record["bolts"][0][key] for key in
@@ -458,6 +461,8 @@ def test_the_gate_module_imports_only_the_review_layers_and_the_standard_library
             imported.add(node.module)
     assert imported == {
         "collections.abc", "dataclasses",
+        # M59 — the PURE placement record/validator (no CAD import).
+        "app.cad_engine.attachment_placement",
         "app.cad_engine.connection_review_package",
         "app.cad_engine.project_connection_review",
         "app.cad_engine.reviewed_connection_specification",

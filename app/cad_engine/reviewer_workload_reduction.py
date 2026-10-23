@@ -87,11 +87,18 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_PLATE,
     TASK_RESOLVE_CONFLICT,
     TASK_REVIEW_MALFORMED_FIELDS,
+    TASK_REVIEW_MEMBER_VALUES,
+    TASK_REVIEW_SOURCE_DISAGREEMENT,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_ATTACHMENT_PLACEMENT,
     TASK_SELECT_MEMBER,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_PROVIDE_BOLT_CALLOUT,
+    TASK_PROVIDE_COMPONENT_PLACEMENTS,
+    TASK_PROVIDE_WELDED_JOINT,
     TASK_SELECT_POSITION,
 )
 from app.cad_engine.review_contract import ProjectReviewContract
@@ -123,15 +130,32 @@ CATEGORIES = (
 
 # --------------------------------------------------------------------------------------
 # The deterministic classification table. Every 7AC task type maps to exactly one rule;
-# anything else is refused. The 16 vocabulary types are covered exactly once below.
+# anything else is refused. Every vocabulary type is covered exactly once below.
 # --------------------------------------------------------------------------------------
 _HUMAN_DECISION_TASK_TYPES = frozenset({
     TASK_SELECT_MEMBER,                      # AI references are never authoritative member marks
+    # M47 — the reviewed connection/joint type is a human engineering decision; the captured
+    # generic descriptor is never promoted by confirmation.
+    TASK_SELECT_CONNECTION_TYPE,
+    # M49 — the complete reviewed welded T-joint is a human engineering decision.
+    TASK_PROVIDE_WELDED_JOINT,
     TASK_SELECT_MEMBER_POSITION_ATTACHMENT,  # grouped member/position/attachment decision
     TASK_SELECT_POSITION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_ATTACHMENT_PLACEMENT,
+    # M8B — a component placement is an engineering decision: the corpus contains no
+    # coordinate or orientation, so only a reviewer can state it.
+    TASK_PROVIDE_COMPONENT_PLACEMENTS,
     TASK_PROVIDE_LOCATION,
     TASK_RESOLVE_CONFLICT,                   # its own question begins "Decide:"
+    # MVP member review. Unconditionally a human engineering decision, and NOT one of the
+    # observation-assisted types above it: SteelSpec does not reliably establish a member's
+    # length itself (no PDF-sourced member has one), so the reviewer confirms the member and
+    # supplies the trustworthy length the geometry is built from. There is deliberately no
+    # branch on whether the drawing happens to show a dimension — that would be classifying
+    # on a distinction the extraction cannot currently make, and it can be added here if
+    # reliable dimension extraction ever exists.
+    TASK_REVIEW_MEMBER_VALUES,
 })
 
 _ADMINISTRATIVE_TASK_TYPES = frozenset({
@@ -143,7 +167,15 @@ _ADMINISTRATIVE_TASK_TYPES = frozenset({
 
 _EVIDENCE_LOOKUP_TASK_TYPES = frozenset({
     TASK_PROVIDE_MATERIAL_SPECIFICATION,  # locate the grade in project documentation, verbatim
+    # M5A — the reviewer transcribes the printed BOLT CALL-OUT; the work is a lookup in the
+    # project drawing, exactly like the material grade above.
+    TASK_PROVIDE_BOLT_CALLOUT,
     TASK_REVIEW_MALFORMED_FIELDS,         # "Review them against the drawing"
+    # The source-evidence disagreement is decided by the DRAWING the reading came from, so the
+    # reviewer's work is a lookup in project documentation — the same shape as the two above.
+    # It is deliberately not ASSISTABLE: the value's provenance is not the question, and no
+    # acknowledgement changes it.
+    TASK_REVIEW_SOURCE_DISAGREEMENT,
 })
 
 # These two types flip with the presence of an existing AI observation.
@@ -301,6 +333,31 @@ _HUMAN_BOUNDARY = {
         "resolved only by the reviewer.",
         "A single resolution of the conflicted field (confirm, supply, or drop both).",
         "Choosing how the conflicted field is resolved.",
+    ),
+    TASK_PROVIDE_WELDED_JOINT: HumanBoundary(
+        "The END_PLATE specification cannot substitute for a welded joint; the reviewer must "
+        "supply every M48 welded-geometry input explicitly.",
+        "The complete reviewed welded T-joint specification: participating plates, "
+        "dimensions, placements, mating surfaces, weld side/type/size/basis/angle, explicit "
+        "run, and per-field provenance.",
+        "Reading the welded-joint geometry from the source and recording each reviewed input; "
+        "a captured weld descriptor never fills a missing value.",
+    ),
+    TASK_SELECT_CONNECTION_TYPE: HumanBoundary(
+        "The captured connection type is a generic descriptor, not a reviewed type; the "
+        "geometry path is chosen only from an explicitly reviewed type.",
+        "The reviewed connection/joint type and the geometry path it is compatible with.",
+        "Reading the connection/joint type from the source drawing and selecting it "
+        "explicitly; a WELDED-only joint has no supported geometry implementation.",
+    ),
+    TASK_REVIEW_MEMBER_VALUES: HumanBoundary(
+        "No PDF-sourced member carries a length, and the CAD adapter refuses a member "
+        "without one: a length is never derived from a drawing's scale, a section depth, a "
+        "page size, a quantity or a grid spacing, and the AI does not supply one.",
+        "A confirmed member and the explicit length in millimetres, for each connected "
+        "member the connection joins.",
+        "Reading each member's length from the source drawing as it states it, and "
+        "confirming the member the connection attaches to.",
     ),
 }
 

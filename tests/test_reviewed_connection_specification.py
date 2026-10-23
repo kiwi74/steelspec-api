@@ -129,6 +129,8 @@ def make_synthetic_test_spec(**overrides) -> ReviewedConnectionSpecification:
         connection_id="CONN-REAL-UB-CAD-001-L2",
         review_status="approved",
         connected_member_marks=["REAL-UB-CAD-001", "L2"],
+        # M47 — the reviewed joint type is a required engineering field.
+        connection_type="BOLTED",
         position="END",
         plate={"type": "end_plate", "thickness_mm": 12, "width_mm": 180, "depth_mm": 250},
         holes={"quantity": 4, "diameter_mm": 22.0, "vertical_spacing_mm": 140.0, "horizontal_spacing_mm": 90.0},
@@ -139,6 +141,7 @@ def make_synthetic_test_spec(**overrides) -> ReviewedConnectionSpecification:
         ],
         provenance={
             "connected_member_marks": PROVENANCE_HUMAN_REVIEWED,
+            "connection_type": PROVENANCE_HUMAN_SUPPLEMENTED,
             "position": PROVENANCE_HUMAN_SUPPLEMENTED,
             "plate": PROVENANCE_HUMAN_REVIEWED,
             "holes": PROVENANCE_HUMAN_REVIEWED,
@@ -634,9 +637,12 @@ def test_extra_provenance_key_with_a_supported_label_is_accepted():
     assert result.is_complete is True
 
 
-def test_supported_labels_constant_is_exactly_the_three_labels():
+def test_supported_labels_constant_is_the_existing_ones_plus_derived_location():
     assert SUPPORTED_PROVENANCE_LABELS == (
-        PROVENANCE_AI_EXTRACTED, PROVENANCE_HUMAN_REVIEWED, PROVENANCE_HUMAN_SUPPLEMENTED)
+        PROVENANCE_AI_EXTRACTED, PROVENANCE_HUMAN_REVIEWED, PROVENANCE_HUMAN_SUPPLEMENTED,
+        # M62 — the connection location derived from reviewed attachment placements.
+        "DERIVED_FROM_ATTACHMENT_PLACEMENTS",
+    )
 
 
 # --- 6. Missing required provenance ---

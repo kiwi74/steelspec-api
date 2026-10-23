@@ -125,7 +125,10 @@ fabrication-ready.
 from dataclasses import dataclass
 from typing import Any
 
-from app.cad_engine.connection_geometry_consistency import validate_connection_geometry_against_attachments
+from app.cad_engine.connection_geometry_consistency import (
+    GEOMETRIC_ALIGNMENT_TOLERANCE_MM,
+    validate_connection_geometry_against_attachments,
+)
 from app.cad_engine.errors import GeometryValidationError
 from app.cad_engine.reviewed_connection_assembly import ReviewedTwoMemberConnectionAssembly
 
@@ -240,6 +243,69 @@ def _check_member_normal(
     return member_pos, member_normal.toTuple(), plate_pos, plate_normal.toTuple(), dot
 
 
+def _check_face_plate_member(
+    placed_member: Any,
+    member_face: Any,
+    surface_reference: str,
+    plate_lo_face: Any,
+    plate_hi_face: Any,
+    plate_lo_pos: float,
+    plate_hi_pos: float,
+    connection_id: str,
+    location: Any,
+) -> tuple:
+    """The interface check for a FACE plate that IS the connection plate.
+
+    A FACE plate is perpendicular to the connection axis and, by the reviewed plate identity
+    on the connection, is the connection plate itself. Its attachment face is therefore
+    COINCIDENT with one of the generated plate's own two Z faces. For two coincident faces the
+    opposing-normal rule used for two separate mating bodies is not the right evidence: the
+    member's face and the plate's face are the same interface plane, and their normals may be
+    co-oriented. The check here is the stronger geometric one — the reviewed attachment face
+    must be Z-normal AND lie on one of the plate's own interface faces within the existing
+    position tolerance. Nothing is repositioned, and the measured dot is recorded as measured.
+
+    The rotation scope is unchanged: _require_supported_rotation_scope() has already rejected
+    any nonzero rotation_x/rotation_y, and a face plate must additionally share the
+    connection's own Z alignment (rotation_z); anything else is ambiguous and refused.
+    """
+    placement = placed_member.placement
+    if placement.rotation_z != location.rotation_z:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': the FACE plate member '{placed_member.mark}' "
+            f"carries rotation_z={placement.rotation_z!r} while the connection carries "
+            f"rotation_z={location.rotation_z!r}; a face plate must share the connection's own "
+            "Z alignment. This is ambiguous and is refused rather than aligned by inference."
+        )
+
+    member_pos = _axial_position_mm(member_face)
+    member_normal = member_face.normalAt()
+    if abs(abs(member_normal.z) - 1.0) > NORMAL_CONSISTENCY_TOLERANCE:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': the FACE plate member '{placed_member.mark}' "
+            f"attachment '{surface_reference}' is not Z-normal "
+            f"(normal={member_normal.toTuple()}); a face plate's interface must be normal to "
+            "the connection axis."
+        )
+    lo_distance = abs(member_pos - plate_lo_pos)
+    hi_distance = abs(member_pos - plate_hi_pos)
+    if min(lo_distance, hi_distance) > GEOMETRIC_ALIGNMENT_TOLERANCE_MM:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': the FACE plate member '{placed_member.mark}' "
+            f"attachment '{surface_reference}' at Z={member_pos:.6f} is not coincident with "
+            f"either generated plate interface face (Z={plate_lo_pos:.6f}/{plate_hi_pos:.6f} "
+            f"within {GEOMETRIC_ALIGNMENT_TOLERANCE_MM:g} mm); the reviewed attachment does not "
+            "correspond to this connection plate."
+        )
+    if lo_distance <= hi_distance:
+        plate_face, plate_pos = plate_lo_face, plate_lo_pos
+    else:
+        plate_face, plate_pos = plate_hi_face, plate_hi_pos
+    plate_normal = plate_face.normalAt()
+    return (member_pos, member_normal.toTuple(), plate_pos,
+            plate_normal.toTuple(), member_normal.dot(plate_normal))
+
+
 def validate_connection_interface_planes_and_normals(
     assembly: ReviewedTwoMemberConnectionAssembly,
 ) -> ProjectSpaceInterfaceConsistencyResult:
@@ -278,19 +344,60 @@ def validate_connection_interface_planes_and_normals(
         )
     plate_lo_face, plate_hi_face = plate_lo_faces[0], plate_hi_faces[0]
 
-    (a_pos, a_normal, a_plate_pos, a_plate_normal, a_dot) = _check_member_normal(
+    # MILESTONE 9 — a FACE plate is the connection plate itself, and its interface is proven by
+    # COINCIDENCE with one of the plate's own faces (see _check_face_plate_member). Its reviewed
+    # identity must say so; a face plate that is not the connection's reviewed plate, or two
+    # face plates in one connection, is ambiguous and fails closed.
+    face_plates = [
+        member for member in (assembly.member_a, assembly.member_b)
+        if getattr(member.geometry, "plate_orientation", None) == "FACE"
+    ]
+    if len(face_plates) > 1:
+        raise GeometryValidationError(
+            f"Connection '{assembly.connection.connection_id}': more than one member is a FACE "
+            "plate; which one is the connection plate is ambiguous and is refused."
+        )
+    face_plate = face_plates[0] if face_plates else None
+    if face_plate is not None:
+        reviewed_plate_marks = {
+            mark for mark in (
+                assembly.connection.plate_mark,
+                assembly.connection.hole_pattern_owner_mark,
+            ) if isinstance(mark, str) and mark
+        }
+        if not reviewed_plate_marks or face_plate.mark not in reviewed_plate_marks:
+            raise GeometryValidationError(
+                f"Connection '{assembly.connection.connection_id}': member "
+                f"'{face_plate.mark}' is a FACE plate, but the connection's reviewed plate "
+                f"identity is {sorted(reviewed_plate_marks) or 'absent'}; a face plate must be "
+                "the explicit, reviewed connection plate. This is refused rather than matched "
+                "by proximity or mark similarity."
+            )
+
+    plate_lo_pos = _axial_position_mm(plate_lo_face)
+    plate_hi_pos = _axial_position_mm(plate_hi_face)
+
+    def check_member(member, member_face, attachment):
+        if member is face_plate:
+            return _check_face_plate_member(
+                member, member_face, attachment.surface_reference,
+                plate_lo_face, plate_hi_face, plate_lo_pos, plate_hi_pos,
+                assembly.connection.connection_id, assembly.location,
+            )
+        return _check_member_normal(
+            member, member_face, attachment.surface_reference,
+            plate_lo_face, plate_hi_face, assembly.connection.connection_id,
+        )
+
+    (a_pos, a_normal, a_plate_pos, a_plate_normal, a_dot) = check_member(
         assembly.member_a,
         assembly.resolved_surfaces.member_a_face,
-        assembly.resolved_surfaces.member_a_attachment.surface_reference,
-        plate_lo_face, plate_hi_face,
-        assembly.connection.connection_id,
+        assembly.resolved_surfaces.member_a_attachment,
     )
-    (b_pos, b_normal, b_plate_pos, b_plate_normal, b_dot) = _check_member_normal(
+    (b_pos, b_normal, b_plate_pos, b_plate_normal, b_dot) = check_member(
         assembly.member_b,
         assembly.resolved_surfaces.member_b_face,
-        assembly.resolved_surfaces.member_b_attachment.surface_reference,
-        plate_lo_face, plate_hi_face,
-        assembly.connection.connection_id,
+        assembly.resolved_surfaces.member_b_attachment,
     )
 
     return ProjectSpaceInterfaceConsistencyResult(

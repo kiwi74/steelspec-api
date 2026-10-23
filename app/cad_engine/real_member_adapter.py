@@ -38,7 +38,9 @@ guessed. Relevant keys this module reads: `mark`, `section_name` (the
 member's authoritative section identity, as decided by
 app/validation/rules.py — never re-derived from the raw OCR/vision
 text in `section_name_raw`), `length_mm`, `grade`, `review_status`,
-`source_page`, `source_drawing_id`. Every other key on a real row
+`source_page`, `source_drawing_id`, and — when a reviewed part sheet needs the
+component-plate detail path — `single_part_detail` (routing only, never geometry).
+Every other key on a real row
 (quantity, weight_per_metre, confidence, notes, ...) is production/
 report metadata this module has no reason to touch.
 
@@ -72,11 +74,17 @@ explicitly warns against; letting the existing, authoritative check
 run downstream is the smaller, correct design.
 """
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from app.cad_engine import sections
 from app.cad_engine.errors import GeometryValidationError
-from app.cad_engine.interface import ValidatedSteelMember
+from app.cad_engine.interface import SINGLE_PART_DETAIL_KINDS, ValidatedSteelMember
+from app.engineering_data.source_of_truth import map_live_section_to_local
+from app.cad_engine.member_hole_group import (
+    MemberHoleGroup,
+    MemberHoleValidationError,
+)
 
 __all__ = ["real_member_to_validated_member"]
 
@@ -181,7 +189,19 @@ def _authorised_catalogue_row(matcher: Any, section_name: str, mark: str) -> dic
             "never change it. Refusing to substitute or approximate another section."
         )
 
-    return row
+    # THE ONE LIVE-SCHEMA -> LOCAL-CANONICAL ADAPTATION (M66). The catalogue row is adapted
+    # AFTER its identity is confirmed, so the mapping can never change which section was
+    # resolved: the name is carried verbatim, family FLAT becomes the local FL, and EA
+    # leg_size becomes the local width. PL is not mapped to FL, a canonical EA row stays
+    # canonical, and an EA row with neither leg_size nor width is refused. The source row is
+    # never mutated; a failure here is a CAD admission refusal, not a silent fallback.
+    try:
+        return map_live_section_to_local(row)
+    except (TypeError, ValueError) as error:
+        raise GeometryValidationError(
+            f"Member '{mark}' cannot generate CAD geometry: the catalogue row for section "
+            f"'{section_name}' could not be adapted to the local profile schema ({error})."
+        ) from error
 
 
 def _require_trustworthy_mark(member_row: dict) -> str:
@@ -283,6 +303,28 @@ def real_member_to_validated_member(member_row: dict, matcher: Any) -> Validated
     length_mm = _require_trustworthy_length(member_row, mark)
     section_name, section_properties = _require_matched_section(member_row, mark, matcher)
 
+    # EXPLICIT material orientation, carried from the reviewed member row. Absent means the
+    # existing longitudinal member; "FACE" means a plate perpendicular to the connection axis.
+    # An unknown value is refused here, before any geometry is attempted.
+    plate_orientation = member_row.get("plate_orientation")
+    if plate_orientation is not None and plate_orientation != "FACE":
+        raise GeometryValidationError(
+            f"Member '{mark}': plate_orientation {plate_orientation!r} is not supported; "
+            "the only accepted values are None (longitudinal member) and 'FACE' (a plate "
+            "perpendicular to the connection axis)."
+        )
+
+    # EXPLICIT SINGLE-PART ROUTING — reviewed input, carried verbatim. It is deliberately
+    # separate from `plate_orientation`: it selects the sheet builder only and never changes
+    # the member's geometry. An unknown value is refused, never silently ignored.
+    single_part_detail = member_row.get("single_part_detail")
+    if single_part_detail is not None and single_part_detail not in SINGLE_PART_DETAIL_KINDS:
+        raise GeometryValidationError(
+            f"Member '{mark}': single_part_detail {single_part_detail!r} is not supported; "
+            f"the accepted values are None (the generic single-part sheet) and "
+            f"{list(SINGLE_PART_DETAIL_KINDS)}."
+        )
+
     source_refs = []
     if member_row.get("source_page") is not None:
         source_refs.append({
@@ -290,7 +332,7 @@ def real_member_to_validated_member(member_row: dict, matcher: Any) -> Validated
             "drawing_id": member_row.get("source_drawing_id"),
         })
 
-    return ValidatedSteelMember(
+    validated = ValidatedSteelMember(
         mark=mark,
         section=section_name,
         length_mm=length_mm,
@@ -300,4 +342,27 @@ def real_member_to_validated_member(member_row: dict, matcher: Any) -> Validated
         source_refs=source_refs,
         validation_status="extracted",
         section_properties=section_properties,
+        plate_orientation=plate_orientation,
+        single_part_detail=single_part_detail,
+        # M66F — carried verbatim from the projected member row. They are absent on a row
+        # with no scoped decision; nothing is guessed or defaulted into a binding.
+        member_id=member_row.get("member_id"),
+        section_decision_binding=(
+            dict(member_row["section_decision_binding"])
+            if isinstance(member_row.get("section_decision_binding"), Mapping) else None),
     )
+    member_hole_group = member_row.get("member_hole_group")
+    if member_hole_group is not None:
+        if not isinstance(member_hole_group, MemberHoleGroup):
+            raise GeometryValidationError(
+                f"Member '{mark}': member_hole_group must be a reviewed MemberHoleGroup "
+                f"(got {type(member_hole_group).__name__}); an arbitrary mapping is never "
+                "converted into reviewed geometry")
+        try:
+            member_hole_group.bind(validated, member_row.get("quantity"))
+        except MemberHoleValidationError as error:
+            raise GeometryValidationError(
+                f"Member '{mark}': the reviewed member-hole group does not bind to this "
+                f"member: {error}") from error
+        validated.member_hole_group = member_hole_group
+    return validated

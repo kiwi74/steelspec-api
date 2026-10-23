@@ -119,6 +119,18 @@ def _value(page: Any, name: str, default: Any = None) -> Any:
 #: it has always been, so a stored reading can still be held against a genuine capture file.
 DIAGNOSTIC_FIELDS = ("stop_reason", "raw_response_excerpt", "response_shape")
 
+#: The fields a page carries only when it says something a WHOLE-PAGE reading cannot.
+#: `source_region` states which rectangle of the page a reading came from; a page-level
+#: reading has no rectangle to state, and `None` is how it says so.
+#:
+#: Kept separate from `DIAGNOSTIC_FIELDS` because it is not a diagnostic — it describes
+#: the reading's ADDRESS, not its response — but it is stored by the same rule, and for
+#: the same reason: absence is recorded as absence, never as a null. That is what keeps
+#: every page reading's stored payload byte-for-byte the payload it has always been, so a
+#: reading taken before regions existed is indistinguishable from one taken now, and a
+#: stored payload can still be held against a genuine capture file.
+ABSENT_WHEN_NONE_FIELDS = DIAGNOSTIC_FIELDS + ("source_region",)
+
 
 def _payload_of(page: Any) -> dict[str, Any]:
     """The reading, verbatim — no field added, dropped, renamed or repaired.
@@ -137,7 +149,7 @@ def _payload_of(page: Any) -> dict[str, Any]:
     """
     if dataclasses.is_dataclass(page) and not isinstance(page, type):
         payload = dataclasses.asdict(page)
-        for name in DIAGNOSTIC_FIELDS:
+        for name in ABSENT_WHEN_NONE_FIELDS:
             if payload.get(name) is None:
                 payload.pop(name, None)
         return payload

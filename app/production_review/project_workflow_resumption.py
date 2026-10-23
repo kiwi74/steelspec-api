@@ -119,11 +119,23 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.cad_engine.connection_review_snapshot import (
+    STAGE_EVIDENCE_KEY,
+    TUPLE_TAG,
     ReviewSnapshot,
     ReviewSnapshotItem,
     _state_from_item,
+    connection_contract_from_item,
 )
-from app.cad_engine.exception_resolution import HumanResolution, apply_human_resolution
+from app.cad_engine.exception_resolution import (
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
+    ANSWER_BOLT_CALLOUT_VALUE,
+    ANSWER_COMPONENT_PLACEMENTS_VALUE,
+    TASK_PROVIDE_BOLT_CALLOUT,
+    TASK_PROVIDE_COMPONENT_PLACEMENTS,
+    TASK_SELECT_ATTACHMENT_PLACEMENT,
+    HumanResolution,
+    apply_human_resolution,
+)
 from app.cad_engine.project_workflow import (
     ProjectConnectionRecord,
     ProjectConnectionState,
@@ -145,6 +157,13 @@ __all__ = [
     "RESUMPTION_NOT_ONE_CONNECTION",
     "RESUMPTION_PACKAGE_UNKNOWN",
     "RESUMPTION_RESOLUTION_UNREADABLE",
+    "RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY",
+    "RESUMPTION_BOLT_CALLOUT_CONTRADICTORY",
+    "RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY",
+    "bolt_callout_requested_package_ids",
+    "component_placement_requested_package_ids",
+    "component_placement_recorded_assemblies",
+    "attachment_placement_required_package_ids",
     "RESUMPTION_SNAPSHOT_NOT_OF_THIS_PROJECT",
     "RESOLUTION_TARGET_UNKNOWN",
     "RESOLUTION_TASK_DUPLICATED",
@@ -195,6 +214,17 @@ RESUMPTION_NOT_ONE_CONNECTION = "RESUMPTION_NOT_ONE_CONNECTION"
 RESUMPTION_SNAPSHOT_NOT_OF_THIS_PROJECT = "RESUMPTION_SNAPSHOT_NOT_OF_THIS_PROJECT"
 RESUMPTION_RESOLUTION_UNREADABLE = "RESUMPTION_RESOLUTION_UNREADABLE"
 RESUMPTION_DISAGREES_WITH_HISTORY = "RESUMPTION_DISAGREES_WITH_HISTORY"
+#: M60 — a recorded task claims to be the attachment-placement task but carries a different
+#: answer shape, or a bare package id. The requirement is never guessed from it.
+RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY = (
+    "RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY")
+#: M5A — a recorded bolt-call-out task whose own identity/shape cannot be trusted. The task is
+#: optional, so it is re-emitted only when its record is unambiguous; it is never guessed.
+RESUMPTION_BOLT_CALLOUT_CONTRADICTORY = "RESUMPTION_BOLT_CALLOUT_CONTRADICTORY"
+#: M8B — a recorded component-placement task whose identity/shape cannot be trusted. The
+#: task is optional, so it is re-emitted only when its record is unambiguous.
+RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY = (
+    "RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY")
 
 RESUMPTION_REFUSALS = (
     RESUMPTION_HISTORY_GAP,
@@ -208,6 +238,9 @@ RESUMPTION_REFUSALS = (
     RESUMPTION_SNAPSHOT_NOT_OF_THIS_PROJECT,
     RESUMPTION_RESOLUTION_UNREADABLE,
     RESUMPTION_DISAGREES_WITH_HISTORY,
+    RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY,
+    RESUMPTION_BOLT_CALLOUT_CONTRADICTORY,
+    RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
 )
 
 # ------------------------------------------------------- resolution-ownership refusals
@@ -270,9 +303,11 @@ class ResumedProjectWorkflow:
     """One project's workflow, resumed from revision 0 plus its persisted revisions.
 
     `workflow` is a genuine 7AJ `ProjectWorkflowState` at `head_revision`. `revisions` is
-    the persisted chain that was replayed, ascending, and `agreements` holds one report
-    per replayed revision — the replay's own record that each replayed state agreed with
-    the rows it was replayed from.
+    the RECORDED chain, ascending: revision 0 first when revision 0 is recorded, then every
+    revision that was replayed. It is not the same as "the revisions that were replayed" —
+    K0 separated the two — because revision 0 is a recorded row AND is never replayed (the
+    reconstruction IS revision 0). `agreements` holds one report per REPLAYED revision, and
+    so is empty whenever nothing was replayed, including for a chain of exactly (0,).
 
     `capture_run_ids` (added by J47) is the reconstruction's own provenance — the
     extraction runs the readings behind revision 0 came from, in page order, exactly as
@@ -288,6 +323,14 @@ class ResumedProjectWorkflow:
     revisions: tuple[int, ...]
     agreements: tuple[AgreementReport, ...]
     capture_run_ids: tuple[str, ...] = ()
+    #: The reconstruction's own SOURCE-EVIDENCE disagreements, per review_package_id — carried
+    #: verbatim for the same reason `capture_run_ids` is: a caller resolving the NEXT revision must
+    #: not have to reconstruct the project a second time to state what the drawing contradicts. The
+    #: mapping is a property of revision 0's READING, which no replay changes, so it stays valid
+    #: across every replayed revision. EMPTY when nobody has recorded expectations for this
+    #: project's drawing — the ordinary state, which changes nothing.
+    source_disagreements_by_package_id: Mapping[str, tuple[tuple[str, str], ...]] = (
+        dataclasses.field(default_factory=dict))
 
 
 # --------------------------------------------------------------------------------------
@@ -376,11 +419,15 @@ def _real_int(value: Any) -> bool:
 
 
 def validate_history(revisions: Sequence[int]) -> tuple[int, ...]:
-    """The persisted revision chain, refused unless it is contiguous from 1.
+    """The REPLAYED revision chain, refused unless it is contiguous from 1.
 
-    The chain starts at 1 because revision 0 is the RECONSTRUCTED state: it is produced
-    by J24A from the persisted capture and is not itself a recorded review revision. The
-    first recorded revision is the first resolve, which advances the workflow to 1.
+    The chain starts at 1 because revision 0 is the state the reconstruction has ALREADY
+    produced, and so is never replayed — replaying it would be replaying revision 0 onto
+    itself. It is not that revision 0 goes unrecorded: it IS recorded, by the opening
+    route's baseline, which is why `_read_history` reads it and `resume_project_workflow`
+    reports it in `revisions`. K0 separated the RECORDED chain from the REPLAYED one and
+    this function owns the second, so what it accepts begins at the first resolve — the
+    revision that advanced the workflow to 1.
 
     A gap cannot be replayed — the state between the two revisions was never persisted,
     so "what was the review state at revision N?" would have no answer — and renumbering
@@ -395,7 +442,7 @@ def validate_history(revisions: Sequence[int]) -> tuple[int, ...]:
                 RESUMPTION_HISTORY_GAP,
                 f"the persisted chain holds {revision!r}; a recorded review revision is a "
                 "whole number of at least 1, because revision 0 is the reconstructed state "
-                "and is not itself recorded",
+                "and is never replayed onto it",
             )
 
     ordered = tuple(sorted(values))
@@ -594,6 +641,246 @@ def resolutions_from_item(item: ReviewSnapshotItem) -> tuple[HumanResolution, ..
     return tuple(answers)
 
 
+def attachment_placement_required_package_ids(
+    snapshots: Sequence[ReviewSnapshot],
+) -> tuple[str, ...]:
+    """The package ids whose RECORDED review tasks establish an attachment-placement
+    requirement (M60).
+
+    The append-only J22 task list is the durable source: a required connection carries a
+    `SELECT_ATTACHMENT_PLACEMENT` task in every revision, OPEN while the placement is
+    missing and RESOLVED once it is recorded. The requirement is therefore recovered from
+    the HISTORY, not from a caller's transient flag and not from the task's current
+    presence alone (a resolved task remains present by design). A task that names a
+    different answer shape, or an item with no usable package id, is REFUSED rather than
+    guessed at; a package required in any recorded revision stays required.
+    """
+    required: set[str] = set()
+    for snapshot in snapshots:
+        if not isinstance(snapshot, ReviewSnapshot):
+            raise TypeError(
+                f"snapshots must contain ReviewSnapshot values (got "
+                f"{type(snapshot).__name__}).")
+        for item in snapshot.items:
+            package_id = item.review_package_id
+            for index, task in enumerate(item.tasks):
+                if not isinstance(task, Mapping):
+                    raise ResumptionRefused(
+                        RESUMPTION_RESOLUTION_UNREADABLE,
+                        f"{package_id!r} task[{index}] is not a mapping; a recorded task "
+                        "is never interpreted from a malformed payload")
+                if task.get("task_type") != TASK_SELECT_ATTACHMENT_PLACEMENT:
+                    continue
+                if not isinstance(package_id, str) or not package_id.strip():
+                    raise ResumptionRefused(
+                        RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY,
+                        "an attachment-placement task is recorded on an item with no usable "
+                        "review_package_id; the requirement cannot be attached to a "
+                        "connection")
+                if task.get("answer_type") != ANSWER_ATTACHMENT_PLACEMENT_VALUE:
+                    raise ResumptionRefused(
+                        RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY,
+                        f"{package_id!r} records an attachment-placement task with answer "
+                        f"type {task.get('answer_type')!r}, not "
+                        f"{ANSWER_ATTACHMENT_PLACEMENT_VALUE!r}; the requirement is not "
+                        "guessed from a contradictory task")
+                resolution = task.get("resolution")
+                if resolution is not None:
+                    if not isinstance(resolution, Mapping):
+                        raise ResumptionRefused(
+                            RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records a malformed attachment-placement "
+                            "resolution; the requirement is never guessed from it")
+                    answer = resolution.get("answer")
+                    # An in-memory snapshot still carries the payload's TUPLE_TAG
+                    # encoding; a row read back has already been decoded. Both forms are
+                    # the same recorded answer.
+                    if isinstance(answer, Mapping) \
+                            and isinstance(answer.get(TUPLE_TAG), (list, tuple)):
+                        answer = answer[TUPLE_TAG]
+                    if not isinstance(answer, (list, tuple)) or not answer:
+                        raise ResumptionRefused(
+                            RESUMPTION_ATTACHMENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records an attachment-placement resolution "
+                            "with no placement answer; a resolved requirement with no "
+                            "recorded placement is contradictory")
+                required.add(package_id)
+    return tuple(sorted(required))
+
+
+def bolt_callout_requested_package_ids(
+    snapshots: Sequence[ReviewSnapshot],
+) -> tuple[str, ...]:
+    """The package ids whose RECORDED review tasks include a bolt-call-out task (M5A).
+
+    `PROVIDE_BOLT_CALLOUT` is OPTIONAL and non-blocking, so — unlike M60's placement
+    requirement — its presence records only that the caller asked for it. It must still be
+    RE-EMITTED on every later reconstruction: the recorded answer is replayed against the
+    task's positional id, and a task that silently disappeared would make the recorded
+    revision unreplayable. The append-only J22 task list is therefore the durable source,
+    exactly as it is for the placement requirement.
+
+    A task on an item with no usable package id, one whose `answer_type` is not
+    `BOLT_CALLOUT_VALUE`, or a malformed resolution is REFUSED rather than guessed at. An
+    unanswered task is still a requested task and is re-emitted.
+    """
+    requested: set[str] = set()
+    for snapshot in snapshots:
+        if not isinstance(snapshot, ReviewSnapshot):
+            raise TypeError(
+                f"snapshots must contain ReviewSnapshot values (got "
+                f"{type(snapshot).__name__}).")
+        for item in snapshot.items:
+            package_id = item.review_package_id
+            for index, task in enumerate(item.tasks):
+                if not isinstance(task, Mapping):
+                    raise ResumptionRefused(
+                        RESUMPTION_RESOLUTION_UNREADABLE,
+                        f"{package_id!r} task[{index}] is not a mapping; a recorded task "
+                        "is never interpreted from a malformed payload")
+                if task.get("task_type") != TASK_PROVIDE_BOLT_CALLOUT:
+                    continue
+                if not isinstance(package_id, str) or not package_id.strip():
+                    raise ResumptionRefused(
+                        RESUMPTION_BOLT_CALLOUT_CONTRADICTORY,
+                        "a bolt-call-out task is recorded on an item with no usable "
+                        "review_package_id; the request cannot be attached to a connection")
+                if task.get("answer_type") != ANSWER_BOLT_CALLOUT_VALUE:
+                    raise ResumptionRefused(
+                        RESUMPTION_BOLT_CALLOUT_CONTRADICTORY,
+                        f"{package_id!r} records a bolt-call-out task with answer type "
+                        f"{task.get('answer_type')!r}, not {ANSWER_BOLT_CALLOUT_VALUE!r}; "
+                        "the request is not guessed from a contradictory task")
+                resolution = task.get("resolution")
+                if resolution is not None:
+                    if not isinstance(resolution, Mapping):
+                        raise ResumptionRefused(
+                            RESUMPTION_BOLT_CALLOUT_CONTRADICTORY,
+                            f"{package_id!r} records a malformed bolt-call-out resolution; "
+                            "the request is never guessed from it")
+                    answer = resolution.get("answer")
+                    if isinstance(answer, Mapping) \
+                            and isinstance(answer.get(TUPLE_TAG), (list, tuple)):
+                        answer = answer[TUPLE_TAG]
+                    if not isinstance(answer, Mapping):
+                        raise ResumptionRefused(
+                            RESUMPTION_BOLT_CALLOUT_CONTRADICTORY,
+                            f"{package_id!r} records a bolt-call-out resolution whose "
+                            "answer is not a mapping; a resolved call-out is never guessed")
+                requested.add(package_id)
+    return tuple(sorted(requested))
+
+
+def component_placement_requested_package_ids(
+    snapshots: Sequence[ReviewSnapshot],
+) -> tuple[str, ...]:
+    """The package ids whose RECORDED review tasks include a component-placement task (M8B).
+
+    Like the bolt call-out, `PROVIDE_COMPONENT_PLACEMENTS` is OPTIONAL and non-blocking.
+    Its presence records that the caller asked for it, and it must be RE-EMITTED on every
+    later reconstruction so the recorded answer can be replayed against its positional id.
+    A task on an item with no usable package id, one whose `answer_type` is not
+    `COMPONENT_PLACEMENTS_VALUE`, or a malformed resolution is REFUSED rather than guessed.
+    An unanswered task is still a requested task and is re-emitted.
+    """
+    requested, _assemblies = _component_placement_history(snapshots)
+    return requested
+
+
+def _component_placement_history(
+    snapshots: Sequence[ReviewSnapshot],
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Recorded placement task ids and, for ANSWERED tasks, their assembly reference.
+
+    M8D — the assembly reference is part of the durable answer, so it is recovered from
+    the recorded bytes, never from a later request and never from the task's prose. An
+    answered task with no usable reference, a malformed answer, or two different assembly
+    ids for one package is a refusal; the recovery never guesses.
+    """
+    requested: set[str] = set()
+    assemblies: dict[str, str] = {}
+    for snapshot in snapshots:
+        if not isinstance(snapshot, ReviewSnapshot):
+            raise TypeError(
+                f"snapshots must contain ReviewSnapshot values (got "
+                f"{type(snapshot).__name__}).")
+        for item in snapshot.items:
+            package_id = item.review_package_id
+            for index, task in enumerate(item.tasks):
+                if not isinstance(task, Mapping):
+                    raise ResumptionRefused(
+                        RESUMPTION_RESOLUTION_UNREADABLE,
+                        f"{package_id!r} task[{index}] is not a mapping; a recorded task "
+                        "is never interpreted from a malformed payload")
+                if task.get("task_type") != TASK_PROVIDE_COMPONENT_PLACEMENTS:
+                    continue
+                if not isinstance(package_id, str) or not package_id.strip():
+                    raise ResumptionRefused(
+                        RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                        "a component-placement task is recorded on an item with no usable "
+                        "review_package_id; the request cannot be attached to a connection")
+                if task.get("answer_type") != ANSWER_COMPONENT_PLACEMENTS_VALUE:
+                    raise ResumptionRefused(
+                        RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                        f"{package_id!r} records a component-placement task with answer "
+                        f"type {task.get('answer_type')!r}, not "
+                        f"{ANSWER_COMPONENT_PLACEMENTS_VALUE!r}; the request is not guessed "
+                        "from a contradictory task")
+                resolution = task.get("resolution")
+                if resolution is not None:
+                    if not isinstance(resolution, Mapping):
+                        raise ResumptionRefused(
+                            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records a malformed component-placement "
+                            "resolution; the request is never guessed from it")
+                    answer = resolution.get("answer")
+                    if isinstance(answer, Mapping) \
+                            and isinstance(answer.get(TUPLE_TAG), (list, tuple)):
+                        answer = answer[TUPLE_TAG]
+                    if not isinstance(answer, Mapping) \
+                            or not isinstance(answer.get("components"), (list, tuple)):
+                        raise ResumptionRefused(
+                            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records a component-placement resolution "
+                            "whose answer is not an assembly placement mapping; a resolved "
+                            "placement is never guessed")
+                    assembly = answer.get("assembly_id")
+                    if not isinstance(assembly, str) or not assembly.strip():
+                        raise ResumptionRefused(
+                            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records a component-placement answer with no "
+                            "usable assembly_id; the assembly is never inferred")
+                    assembly = assembly.strip()
+                else:
+                    # M8F — an OPEN placement task carries its assembly reference as a
+                    # STRUCTURED task field, never parsed from the question prose. A task
+                    # recorded before that field existed has no recoverable reference;
+                    # the resume layer refuses it by name rather than guessing.
+                    assembly = task.get("assembly_reference")
+                    if not isinstance(assembly, str) or not assembly.strip():
+                        requested.add(package_id)
+                        continue
+                    assembly = assembly.strip()
+                existing = assemblies.get(package_id)
+                if existing is not None and existing != assembly:
+                    raise ResumptionRefused(
+                        RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                        f"{package_id!r} records placements for two different "
+                        f"assemblies ({existing!r} and {assembly!r}); the recorded "
+                        "history is ambiguous and is never resolved by revision order")
+                assemblies[package_id] = assembly
+                requested.add(package_id)
+    return tuple(sorted(requested)), assemblies
+
+
+def component_placement_recorded_assemblies(
+    snapshots: Sequence[ReviewSnapshot],
+) -> dict[str, str]:
+    """The assembly reference recorded with each ANSWERED component-placement task (M8D)."""
+    _requested, assemblies = _component_placement_history(snapshots)
+    return assemblies
+
+
 # --------------------------------------------------------------------------------------
 # The replay.
 # --------------------------------------------------------------------------------------
@@ -700,6 +987,19 @@ def replay_revision(
         _state_from_item(by_package[connection.package_id])
         for connection in workflow.connections
     )
+    # Rehydrate the versioned production-stage record and the recorded 7AK contract for
+    # EVERY connection whose item carries one. The advanced connection's live stage
+    # objects were never persisted, so its record stays empty apart from the recorded
+    # evidence; untouched connections keep their existing record plus the same evidence.
+    stage_by_package: dict[str, dict] = {}
+    contract_by_package: dict[str, object] = {}
+    for item in snapshot.items:
+        stage = item.evidence.get(STAGE_EVIDENCE_KEY)
+        if stage is None:
+            continue
+        stage_by_package[item.review_package_id] = stage
+        contract_by_package[item.review_package_id] = connection_contract_from_item(
+            snapshot, item)
     new_records = tuple(
         ProjectConnectionRecord(
             pipeline=None,
@@ -707,9 +1007,15 @@ def replay_revision(
             gate_result=None,
             dispatch_result=None,
             verification_result=None,
+            recorded_stage_evidence=stage_by_package.get(connection.package_id),
+            recorded_contract=contract_by_package.get(connection.package_id),
         )
         if connection.package_id == advanced.review_package_id
-        else record
+        else dataclasses.replace(
+            record,
+            recorded_stage_evidence=stage_by_package.get(connection.package_id),
+            recorded_contract=contract_by_package.get(connection.package_id),
+        )
         for connection, record in zip(workflow.connections, workflow.connection_records)
     )
 
@@ -736,6 +1042,11 @@ def replay_revision(
         workflow._member_rows,
         workflow._member_placements,
         workflow._section_matcher,
+        # The reconstruction supplied the plate-joint reader for the CURRENT project
+        # picture. A replay that dropped it would make a later resolve refuse a plate
+        # joint whose decisions were already read; the reader is carried, never
+        # re-created or guessed.
+        plate_joint_reader=workflow._plate_joint_reader,
         extra_lines=(),
         intake=workflow._intake,
     )
@@ -803,22 +1114,50 @@ def agreement_reports(
 # --------------------------------------------------------------------------------------
 # Reading the persisted chain.
 # --------------------------------------------------------------------------------------
-def _read_history(project_id: str) -> tuple[ReviewSnapshot, ...]:
-    """Every recorded revision of one project, ascending.
+def _read_history(
+    project_id: str, *, review_instance_id: str | None = None
+) -> tuple[ReviewSnapshot, ...]:
+    """Every recorded revision of one project, ascending, revision 0 INCLUDED.
 
     The reads are the persistence layer's own (`latest_recorded_revision` for the head,
     then `load_review_snapshot` per revision); this module writes no query of its own and
     opens no client at import. A revision whose header exists but whose rows cannot be
     read back is a gap and is refused as one.
+
+    REVISION 0 IS A RECORDED REVISION, and reading it is the correction K0 makes. It is
+    easy to read `validate_history`'s rule ("the chain starts at 1") as saying revision 0
+    is not recorded at all. It says something narrower: revision 0 is not REPLAYED, because
+    the reconstruction `resume_project_workflow` has already performed IS revision 0. The
+    ROW is real — the opening route writes the baseline through J22 at revision 0, and a
+    resolution extends a chain that begins there — so a project whose chain is exactly
+    (0,) has a recorded revision and is not a project with an empty history. Collapsing
+    both into one empty tuple is what made the second case unreadable, and
+    `latest_recorded_revision` answering None is the ONLY thing that means "nothing is
+    recorded". Which revisions are replayed is decided by the caller, not here.
+
+    STAGE 7W — `review_instance_id` narrows BOTH reads to ONE review instance, and it is the
+    same narrowing the caller's write will use. It is passed to the head read and to every
+    per-revision read, so the chain this function returns cannot be assembled from two
+    pictures: without it, a project reviewing a second document would have that document's
+    revisions replayed into the first document's workflow, and the revision number derived
+    from the result would be a number in the wrong chain.
+
+    It is OPTIONAL and absent by default, and an absent one leaves every read exactly where
+    it was: the project-scoped chain, which is what an unnamed caller has always asked for.
     """
     from app.engineering_data import connection_review_repository as review_store
 
-    head = review_store.latest_recorded_revision(project_id)
+
+    head = review_store.latest_recorded_revision(
+        project_id, review_instance_id=review_instance_id
+    )
     if head is None:
         return ()
     snapshots: list[ReviewSnapshot] = []
-    for revision in range(1, head + 1):
-        snapshot = review_store.load_review_snapshot(project_id, revision)
+    for revision in range(0, head + 1):
+        snapshot = review_store.load_review_snapshot(
+            project_id, revision, review_instance_id=review_instance_id
+        )
         if snapshot is None:
             raise ResumptionRefused(
                 RESUMPTION_HISTORY_GAP,
@@ -847,6 +1186,11 @@ def resume_project_workflow(
     repository: Any = None,
     history: Sequence[ReviewSnapshot] | None = None,
     document_id: str | None = None,
+    review_instance_id: str | None = None,
+    request_bolt_callout_package_ids: Sequence[str] = (),
+    request_component_placement_package_ids: Sequence[str] = (),
+    component_placement_assembly_reference: str | None = None,
+    component_placement_assembly_references: Mapping[str, str] | None = None,
 ) -> ResumedProjectWorkflow | None:
     """One project's review workflow, resumed from revision 0 plus J22's revisions.
 
@@ -857,6 +1201,13 @@ def resume_project_workflow(
     An EMPTY history is not a refusal: the project simply has no recorded revision, the
     head is 0, and the revision-0 reconstruction is returned unchanged.
 
+    A history of exactly (0,) is not an empty history. It is a project whose review was
+    opened — the baseline row `POST /open` wrote — and whose chain has not advanced since;
+    its head is 0 too, and its revision-0 row is reported in `revisions` while being
+    deliberately NOT replayed, because revision 0 is the reconstruction itself. The two
+    states are told apart by the persistence layer's own answer (`latest_recorded_revision`
+    answering None), never inferred from the resulting numbers.
+
     `history` is the persisted chain, and `repository` the project store the
     reconstruction reads through. Both are injectable so that this seam can be exercised
     without a database; neither changes what is read in production, where `history` is
@@ -866,26 +1217,147 @@ def resume_project_workflow(
     by default, so every existing caller resumes exactly the workflow it resumed before.
     This module neither chooses a document nor decides what one means: it is the
     reconstruction's own parameter, carried to it and not interpreted here.
+
+    `review_instance_id` (Stage 7W) is which REVIEW INSTANCE's persisted chain this resume
+    replays, and it is a different question from `document_id`: that one says which document
+    to RECONSTRUCT from, this one says which recorded chain to REPLAY. A caller that names an
+    instance names both — the reconstruction is of the same document, and the chain is that
+    document's own — and `_read_history` is narrowed to it. It is `None` by default, which is
+    the project-scoped chain every existing caller reads.
+
+    `review_instance_id` is NOT resolved here and never chosen: this module does not read the
+    instance registry, and a caller that has no instance to name passes none rather than
+    having one picked for it.
+
+    `request_bolt_callout_package_ids` (M5A) names the connections whose OPTIONAL
+    `PROVIDE_BOLT_CALLOUT` task this request explicitly wants in the contract. It is unioned
+    with the ids recovered from the recorded task history (`bolt_callout_requested_package_ids`),
+    so a call-out recorded in an earlier revision stays replayable without the caller
+    repeating the flag. It is never inferred from an AI `bolts[]` observation.
     """
     from app.production_review.project_workflow_reconstruction import (
         reconstruct_project_workflow,
     )
 
+    requested_bolt_ids = tuple(request_bolt_callout_package_ids)
+    requested_placement_ids = tuple(request_component_placement_package_ids)
+    caller_references = dict(component_placement_assembly_references or {})
+    if component_placement_assembly_reference is not None:
+        for package_id in requested_placement_ids:
+            caller_references.setdefault(
+                package_id, component_placement_assembly_reference)
+    if requested_placement_ids and any(
+            package_id not in caller_references
+            for package_id in requested_placement_ids):
+        raise ResumptionRefused(
+            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+            "a component-placement task was requested without the reviewer's assembly "
+            "reference; a placement is never recorded against an inferred assembly")
     reconstruction = reconstruct_project_workflow(
         project_id, section_matcher=section_matcher, repository=repository,
         document_id=document_id,
+        request_bolt_callout_package_ids=requested_bolt_ids,
+        request_component_placement_package_ids=requested_placement_ids,
+        component_placement_assembly_references=caller_references,
     )
     if reconstruction is None:
         return None
 
-    snapshots = tuple(history) if history is not None else _read_history(project_id)
-    ordered = validate_history([snapshot.review_revision for snapshot in snapshots])
+    snapshots = (
+        tuple(history)
+        if history is not None
+        else _read_history(project_id, review_instance_id=review_instance_id)
+    )
+
+    # M60 — RECOVER THE DURABLE ATTACHMENT-PLACEMENT REQUIREMENT. The requirement lives in
+    # the recorded task list, not in this process's caller flag. When the history establishes
+    # one, the workflow is reconstructed AGAIN with those package ids, so the initial
+    # exception contract contains the placement task and the replay can apply the recorded
+    # placement (or leave it OPEN and blocked). A package the reconstruction does not have is
+    # refused by the reconstruction, never dropped.
+    required_ids = attachment_placement_required_package_ids(snapshots)
+    # M5A — a recorded bolt-call-out task is re-emitted for the same reason: the recorded
+    # answer is replayed against its positional task id. The caller's explicit request for
+    # THIS resolve is unioned with what the history already recorded.
+    recorded_bolt_ids = bolt_callout_requested_package_ids(snapshots)
+    effective_bolt_ids = tuple(sorted(set(requested_bolt_ids) | set(recorded_bolt_ids)))
+    # M8B — a recorded component-placement task is re-emitted for the same reason: its
+    # recorded answer is replayed against the task's positional id.
+    recorded_placement_ids, recorded_assemblies = _component_placement_history(snapshots)
+    effective_placement_ids = tuple(
+        sorted(set(requested_placement_ids) | set(recorded_placement_ids)))
+    # M8D — the assembly reference is recovered from the RECORDED answer, per package. A
+    # later request never has to resupply it, and a conflicting caller value is refused.
+    effective_references = dict(recorded_assemblies)
+    missing_references = sorted(
+        package_id for package_id in effective_placement_ids
+        if package_id not in effective_references
+        and package_id not in caller_references)
+    if missing_references:
+        raise ResumptionRefused(
+            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+            "recorded component-placement tasks have no structured assembly reference "
+            f"({missing_references}); the task is not re-emitted from prose or a default")
+    for package_id, reference in caller_references.items():
+        existing = effective_references.get(package_id)
+        if existing is not None and existing != reference:
+            raise ResumptionRefused(
+                RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                f"package {package_id!r} records placements for assembly {existing!r}, but "
+                f"this request names {reference!r}; a recorded placement is never moved to "
+                "another assembly")
+        effective_references[package_id] = reference
+    if required_ids or effective_bolt_ids != requested_bolt_ids \
+            or effective_placement_ids != requested_placement_ids:
+        reconstruction = reconstruct_project_workflow(
+            project_id, section_matcher=section_matcher, repository=repository,
+            document_id=document_id,
+            attachment_placement_required_package_ids=required_ids,
+            request_bolt_callout_package_ids=effective_bolt_ids,
+            request_component_placement_package_ids=effective_placement_ids,
+            component_placement_assembly_references=effective_references,
+        )
+        if reconstruction is None:
+            raise ResumptionRefused(
+                RESUMPTION_PACKAGE_UNKNOWN,
+                "the recorded review task history names packages but the project "
+                "reconstruction is no longer available; nothing is downgraded to "
+                "optional",
+            )
+
+    # K0 — the RECORDED chain and the REPLAYED chain are not the same chain, and revision 0
+    # is the whole of the difference. Revision 0 is a real recorded row (`POST /open` writes
+    # the baseline, and a resolution extends a chain that begins there), so it belongs in
+    # the chain this call reports; it is never replayed, because revision 0 IS the
+    # reconstruction this call has just produced — which is why `validate_history` requires
+    # a chain contiguous from 1 and `replay_revision` requires
+    # `snapshot.review_revision == workflow.revision + 1`. Splitting the two here is what
+    # stops a chain of exactly (0,) from being reported as no chain at all.
+    #
+    # Exactly the integer revision 0 is held back, and nothing else. NOT `>= 1`: that would
+    # filter a negative revision out of sight instead of handing it to the rule that owns
+    # that vocabulary. And not `!= 0` either, which would swallow `False` — `False == 0` in
+    # Python, and a bool is not a revision here or anywhere (`_real_int`). Everything held
+    # back is held back because it IS revision 0; everything else reaches `validate_history`.
+    replayed_snapshots = tuple(
+        snapshot for snapshot in snapshots
+        if not (_real_int(snapshot.review_revision) and snapshot.review_revision == 0)
+    )
+    ordered = validate_history([snapshot.review_revision for snapshot in replayed_snapshots])
+    plan = {snapshot.review_revision: snapshot for snapshot in replayed_snapshots}
+    recorded_revisions = (
+        (0,) + ordered
+        if any(_real_int(snapshot.review_revision) and snapshot.review_revision == 0
+               for snapshot in snapshots)
+        else ordered
+    )
     head = _head_revision(snapshots)
     check_expected_revision(expected_revision, head_revision=head)
 
     workflow = reconstruction.workflow
     agreements: list[AgreementReport] = []
-    for snapshot in sorted(snapshots, key=lambda item: item.review_revision):
+    for revision in ordered:
+        snapshot = plan[revision]
         workflow = replay_revision(workflow, snapshot=snapshot)
         agreements.extend(agreement_reports(workflow, snapshot))
 
@@ -893,10 +1365,18 @@ def resume_project_workflow(
         project_id=project_id,
         workflow=workflow,
         head_revision=head,
-        revisions=ordered,
+        # Revision 0 first when it is recorded, then the replayed chain. Written as the
+        # recorded chain rather than by re-sorting, so revision 0 is named exactly once by
+        # construction and a chain without it reports exactly what it reported before K0.
+        revisions=recorded_revisions,
         agreements=tuple(agreements),
         # The reconstruction's own provenance, carried through verbatim. It is read from
         # the reconstruction this call already performed, never re-queried: a second read
         # could only disagree with the one the workflow was built from.
         capture_run_ids=tuple(reconstruction.capture_run_ids),
+        # The same reconstruction's own source-evidence disagreements, carried verbatim so the
+        # resolution route re-applies them when it resolves the NEXT revision. The readings behind
+        # revision 0 ARE the evidence; none of them is re-read here.
+        source_disagreements_by_package_id=dict(
+            reconstruction.source_disagreements_by_package_id),
     )

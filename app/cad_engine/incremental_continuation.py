@@ -351,6 +351,8 @@ def intake_for_accumulated(
     source_drawing_id: str | None = None,
     known_member_marks: Sequence[str] | None = None,
     page_analysis_run_ids: Mapping[Any, str] | None = None,
+    source_document_sha256: str | None = None,
+    attachment_placement_required_package_ids: Sequence[str] = (),
 ) -> ProjectExtractionIntake:
     """The accumulated pages through the genuine 7Y intake, carrying the
     accumulated drawing-set page count — the unchanged 7AX entry point.
@@ -378,4 +380,8 @@ def intake_for_accumulated(
             None if page_analysis_run_ids is None
             else [page_analysis_run_ids.get(_page_number(page)) for page in accumulated.pages]
         ),
+        source_document_sha256=source_document_sha256,
+        # M60 — the durable requirement recovered from the recorded review tasks.
+        attachment_placement_required_package_ids=(
+            tuple(attachment_placement_required_package_ids)),
     )

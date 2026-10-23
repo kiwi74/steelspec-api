@@ -3,9 +3,10 @@ Connection geometry builders for the CAD engine.
 
 Deliberately narrow: a single connection type (END_PLATE) — a flat
 rectangular plate joined to one end of a member, with a bolt-hole
-pattern cut through it (2-hole vertical line, or 4-hole symmetric
-grid — see _compute_hole_centers()). No welds, no other connection
-types. Kept separate from sections.py on purpose: that module
+pattern cut through it (a reviewed single hole at an explicit centre,
+a 2-hole vertical line, or a 4-hole symmetric grid — see
+_compute_hole_centers() and build_plate_with_hole_centres()). No
+welds, no other connection types. Kept separate from sections.py on purpose: that module
 describes steel section profiles, this one describes what gets
 attached to the end of an already-built member solid — and it works
 the same way regardless of whether that member is open (PFC, UB) or
@@ -62,10 +63,17 @@ import cadquery as cq
 from cadquery import Solid, Vector, Wire
 
 from app.cad_engine.errors import GeometryValidationError
+from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
+from app.cad_engine.plate_outline import (
+    hole_clearance_reasons,
+    outline_from_mapping,
+    outline_geometry_reasons,
+)
+from app.cad_engine.reviewed_core import PROVENANCE_HUMAN_SUPPLEMENTED
 
 REQUIRED_PLATE_FIELDS = ("width", "height", "thickness")
 REQUIRED_HOLE_FIELDS = ("diameter", "quantity", "vertical_spacing")
-SUPPORTED_HOLE_QUANTITIES = (2, 4)
+SUPPORTED_HOLE_QUANTITIES = (1, 2, 4)
 
 # Extra length added to each end of the hole-cutting cylinder so the
 # boolean cut has no coincident/tangent faces with the plate's own
@@ -87,13 +95,18 @@ def _compute_hole_centers(width: float, height: float, holes: dict, mark: str) -
       - 4: a symmetric grid, centred both ways, separated by
         `horizontal_spacing` x `vertical_spacing`.
 
-    Any other quantity is rejected — this milestone still doesn't
-    support an arbitrary bolt-hole layout, only these two fixed,
-    named patterns.
+    A single hole is NOT produced here: its centre is explicitly reviewed input and is
+    placed by `build_connection_plate()`'s explicit-centre path, never by inferring a
+    centred default. Any other quantity is rejected.
     """
     quantity = int(holes["quantity"])
     center_x, center_y = width / 2, height / 2
 
+    if quantity == 1:
+        raise GeometryValidationError(
+            f"Member '{mark}': a single-hole end-plate pattern requires an explicit "
+            "reviewed hole centre; a centre is never inferred."
+        )
     if quantity == 2:
         vertical_spacing = float(holes["vertical_spacing"])
         centers = [
@@ -127,6 +140,63 @@ def _compute_hole_centers(width: float, height: float, holes: dict, mark: str) -
                 f"the plate ({width}x{height}mm)."
             )
     return centers
+
+
+def _plate_outline(plate: dict, width: float, height: float, mark: str):
+    """The reviewed outline for this plate, or None. Never inferred.
+
+    A malformed outline, an outline that does not retain the plate's four bounding extents,
+    or an outline with no source callout/address is REFUSED before any geometry is built.
+    """
+    raw = plate.get("outline")
+    if raw is None:
+        return None
+    try:
+        outline = outline_from_mapping(
+            raw, provenance=PROVENANCE_HUMAN_SUPPLEMENTED)
+    except ValueError as error:
+        raise GeometryValidationError(
+            f"Member '{mark}': the reviewed plate outline is invalid: {error}") from error
+    reasons = outline_geometry_reasons(
+        outline, width_mm=width, height_mm=height)
+    if reasons:
+        raise GeometryValidationError(
+            f"Member '{mark}': the reviewed plate outline does not describe a valid cut of "
+            f"the {width:g} x {height:g} plate: {', '.join(reasons)}.")
+    return outline
+
+
+def _plate_base_solid(plate: dict, width: float, height: float, thickness: float,
+                      mark: str) -> Solid:
+    """The plate's base prism: a polygon when an outline is reviewed, else the box."""
+    outline = _plate_outline(plate, width, height, mark)
+    if outline is None:
+        return Solid.makeBox(width, height, thickness)
+    points = list(outline.vertices) + [outline.vertices[0]]
+    solid = cq.Workplane("XY").polyline(points).close().extrude(thickness).val()
+    bounds = solid.BoundingBox()
+    tolerance = 1e-6
+    if (abs(bounds.xmin) > tolerance or abs(bounds.ymin) > tolerance
+            or abs(bounds.xlen - width) > tolerance
+            or abs(bounds.ylen - height) > tolerance
+            or abs(bounds.zlen - thickness) > tolerance):
+        raise GeometryValidationError(
+            f"Member '{mark}': the reviewed outline does not retain the plate's "
+            f"{width:g} x {height:g} x {thickness:g} bounding box; a cut that changes the "
+            "plate envelope is refused rather than re-based.")
+    return solid
+
+
+def _check_holes_against_outline(plate: dict, width: float, height: float,
+                                 circles: list[tuple[float, float, float]], mark: str) -> None:
+    outline = _plate_outline(plate, width, height, mark)
+    if outline is None:
+        return
+    reasons = hole_clearance_reasons(outline, circles)
+    if reasons:
+        raise GeometryValidationError(
+            f"Member '{mark}': a reviewed hole is not wholly inside the reviewed outline "
+            f"({', '.join(reasons)}); a hole is never moved, clamped or dropped.")
 
 
 def build_end_plate_with_holes(plate: dict, holes: dict, mark: str) -> Solid:
@@ -170,7 +240,10 @@ def build_end_plate_with_holes(plate: dict, holes: dict, mark: str) -> Solid:
 
     hole_centers = _compute_hole_centers(width, height, holes, mark)
 
-    plate_solid = Solid.makeBox(width, height, thickness)
+    plate_solid = _plate_base_solid(plate, width, height, thickness, mark)
+    _check_holes_against_outline(
+        plate, width, height,
+        [(x, y, diameter / 2) for x, y in hole_centers], mark)
     for x, y in hole_centers:
         cutter = Solid.makeCylinder(
             radius=diameter / 2,
@@ -181,6 +254,185 @@ def build_end_plate_with_holes(plate: dict, holes: dict, mark: str) -> Solid:
         plate_solid = plate_solid.cut(cutter)
 
     return plate_solid
+
+
+def build_plate_with_hole_centres(plate: dict, holes, mark: str) -> Solid:
+    """A flat rectangular plate with through-holes at EXPLICITLY SUPPLIED centres.
+
+    Each hole is `{"x", "y", "diameter"}` in the plate's OWN `[0, width] x [0, height]` frame —
+    the exact frame `_compute_hole_centers()` returns centres in — so a caller that has RESOLVED a
+    plate's holes from a drawing's own dimension chains (see `app/cad_engine/plate_hole_detail.py`)
+    can place them EXACTLY, instead of being forced onto the symmetric grid the older builder
+    supports. Built for the PL028 case: `2 x 18` holes at 30/55 from an end, which no grid can hold.
+
+    EVERY hole is checked before anything is cut. A hole must be a real, finite circle that lies
+    WHOLLY INSIDE the plate (its edge never reaches a boundary) and must NOT overlap another hole.
+    An invalid or ambiguous hole is REFUSED with `GeometryValidationError` — nothing is clamped,
+    moved, merged or dropped. `build_end_plate_with_holes()` is untouched: its callers keep the
+    grid patterns and the behaviour they already have.
+    """
+    missing_plate = [f for f in REQUIRED_PLATE_FIELDS if plate.get(f) is None]
+    if missing_plate:
+        raise GeometryValidationError(
+            f"Member '{mark}': plate is missing required field(s) {missing_plate}."
+        )
+    width = float(plate["width"])
+    height = float(plate["height"])
+    thickness = float(plate["thickness"])
+    if width <= 0 or height <= 0 or thickness <= 0:
+        raise GeometryValidationError(
+            f"Member '{mark}': plate dimensions must all be positive "
+            f"(width={width}, height={height}, thickness={thickness})."
+        )
+
+    holes = list(holes or [])
+    if not holes:
+        raise GeometryValidationError(
+            f"Member '{mark}': a plate with explicit hole centres requires at least one hole; "
+            "an unresolved pattern supplies no centres and is never drawn as a hole-less plate."
+        )
+
+    circles: list[tuple[float, float, float]] = []
+    for index, hole in enumerate(holes, start=1):
+        if not isinstance(hole, dict):
+            raise GeometryValidationError(
+                f"Member '{mark}': hole {index} must be a mapping with x/y/diameter (got {hole!r})."
+            )
+        values = {}
+        for name in ("x", "y", "diameter"):
+            value = hole.get(name)
+            if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise GeometryValidationError(
+                    f"Member '{mark}': hole {index} field '{name}' must be a real number "
+                    f"(got {value!r})."
+                )
+            if not math.isfinite(float(value)):
+                raise GeometryValidationError(
+                    f"Member '{mark}': hole {index} field '{name}' must be finite "
+                    f"(got {value!r})."
+                )
+            values[name] = float(value)
+        x, y, diameter = values["x"], values["y"], values["diameter"]
+        if diameter <= 0:
+            raise GeometryValidationError(
+                f"Member '{mark}': hole {index} diameter must be positive (got {diameter})."
+            )
+        if diameter >= width or diameter >= height:
+            raise GeometryValidationError(
+                f"Member '{mark}': hole {index} diameter ({diameter}mm) does not fit within the "
+                f"plate ({width}x{height}mm)."
+            )
+        radius = diameter / 2
+        if x - radius <= 0 or x + radius >= width or y - radius <= 0 or y + radius >= height:
+            raise GeometryValidationError(
+                f"Member '{mark}': hole {index} at ({x:g}, {y:g}) r={radius:g} is not wholly "
+                f"inside the plate ({width}x{height}mm); an edge-breaching hole is refused, never "
+                "moved or clamped."
+            )
+        circles.append((x, y, radius))
+
+    for i in range(len(circles)):
+        for j in range(i + 1, len(circles)):
+            x1, y1, r1 = circles[i]
+            x2, y2, r2 = circles[j]
+            if math.hypot(x1 - x2, y1 - y2) < r1 + r2 - 1e-9:
+                raise GeometryValidationError(
+                    f"Member '{mark}': holes {i + 1} and {j + 1} overlap (centres "
+                    f"({x1:g}, {y1:g}) and ({x2:g}, {y2:g}); radii {r1:g} and {r2:g}); overlapping "
+                    "holes are refused, never merged."
+                )
+
+    plate_solid = _plate_base_solid(plate, width, height, thickness, mark)
+    _check_holes_against_outline(plate, width, height, circles, mark)
+    for x, y, radius in circles:
+        cutter = Solid.makeCylinder(
+            radius=radius,
+            height=thickness + 2 * _HOLE_CUT_MARGIN_MM,
+            pnt=Vector(x, y, -_HOLE_CUT_MARGIN_MM),
+            dir=Vector(0, 0, 1),
+        )
+        plate_solid = plate_solid.cut(cutter)
+
+    return plate_solid
+
+
+def build_plate_without_holes(plate: dict, mark: str) -> Solid:
+    """A flat rectangular plate with NO hole voids.
+
+    This is the EXPLICITLY REVIEWED `NO_HOLES` geometry, never a default for missing
+    hole evidence. The caller (the reviewed adapter) establishes that state first.
+    """
+    missing_plate = [f for f in REQUIRED_PLATE_FIELDS if plate.get(f) is None]
+    if missing_plate:
+        raise GeometryValidationError(
+            f"Member '{mark}': plate is missing required field(s) {missing_plate}."
+        )
+    width = float(plate["width"])
+    height = float(plate["height"])
+    thickness = float(plate["thickness"])
+    if not all(math.isfinite(value) and value > 0
+               for value in (width, height, thickness)):
+        raise GeometryValidationError(
+            f"Member '{mark}': plate dimensions must be positive and finite "
+            f"(width={width}, height={height}, thickness={thickness})."
+        )
+    return _plate_base_solid(plate, width, height, thickness, mark)
+
+
+def build_connection_plate(
+    plate_spec: dict,
+    holes_spec: dict,
+    explicit_centres: tuple[tuple[float, float], ...] | None,
+    mark: str,
+) -> tuple[Solid, list[tuple[float, float]]]:
+    """Build one connection plate and its canonical hole-centre order.
+
+    `holes_spec == {"state": "NO_HOLES"}` is the explicit reviewed no-hole state:
+    a solid plate is returned with an empty canonical order. No hole is inferred.
+
+    `explicit_centres` is the EXPLICIT reviewed placement in the plate's own
+    drawing axes — `(along_length_mm, along_width_mm)`, the convention
+    `plate_hole_detail.resolve_hole_placement()` returns. When present it is
+    AUTHORITATIVE: the plate is built with `build_plate_with_hole_centres`,
+    mapping along_width -> local x and along_length -> local y (the same
+    mapping the local demo uses), and the spacing fields are not consulted.
+    When absent, the existing symmetric-grid path is used unchanged.
+
+    Returns (plate_solid, canonical_xy_order). The canonical order is the
+    explicit centres in local `(x, y)` coordinates, sorted deterministically;
+    it is what pairs each measured hole with the bolt built through it.
+    """
+    if isinstance(holes_spec, dict) \
+            and holes_spec.get("state") == HOLE_STATE_NO_HOLES:
+        if explicit_centres is not None:
+            raise GeometryValidationError(
+                f"Member '{mark}': an explicit NO_HOLES plate cannot also carry "
+                "reviewed hole centres."
+            )
+        return build_plate_without_holes(plate_spec, mark), []
+
+    if explicit_centres is not None:
+        diameter = float(holes_spec["diameter"])
+        quantity = int(holes_spec["quantity"])
+        if len(explicit_centres) != quantity:
+            raise GeometryValidationError(
+                f"Member '{mark}': {len(explicit_centres)} explicit hole centre(s) were supplied "
+                f"but the pattern states {quantity}; the reviewed placement must place exactly "
+                "the stated number of holes."
+            )
+        holes = [
+            {"x": float(along_width), "y": float(along_length), "diameter": diameter}
+            for along_length, along_width in explicit_centres
+        ]
+        plate_solid = build_plate_with_hole_centres(plate_spec, holes, mark)
+        canonical_xy_order = sorted((hole["x"], hole["y"]) for hole in holes)
+        return plate_solid, canonical_xy_order
+
+    plate_solid = build_end_plate_with_holes(plate_spec, holes_spec, mark)
+    canonical_xy_order = _compute_hole_centers(
+        float(plate_spec["width"]), float(plate_spec["height"]), holes_spec, mark,
+    )
+    return plate_solid, canonical_xy_order
 
 
 CONNECTION_POSITION_START = "START"
@@ -277,21 +529,25 @@ def attach_end_plate(
     """
     if not connection.plates:
         raise GeometryValidationError(f"Member '{mark}': END_PLATE connection has no plate data.")
-    if not connection.bolts:
+    no_holes = getattr(connection, "holes_state", None) == HOLE_STATE_NO_HOLES
+    if not connection.bolts and not no_holes:
         raise GeometryValidationError(f"Member '{mark}': END_PLATE connection has no bolt-hole data.")
 
     plate_spec = connection.plates[0]
-    holes_spec = connection.bolts[0]
+    holes_spec = connection.bolts[0] if connection.bolts \
+        else {"state": HOLE_STATE_NO_HOLES}
 
-    plate_solid = build_end_plate_with_holes(plate_spec, holes_spec, mark)
+    plate_solid, canonical_xy_order = build_connection_plate(
+        plate_spec, holes_spec, getattr(connection, "plate_hole_centres", None), mark,
+    )
 
     z_offset, outward_dir = _plate_placement(connection, plate_spec, member_length_mm)
     positioned_plate = cq.Workplane(obj=plate_solid.moved(cq.Location(Vector(0, 0, z_offset))))
 
-    canonical_xy_order = _compute_hole_centers(
-        float(plate_spec["width"]), float(plate_spec["height"]), holes_spec, mark
+    hole_records = (
+        _ordered_plate_hole_records(positioned_plate, canonical_xy_order)
+        if canonical_xy_order else []
     )
-    hole_records = _ordered_plate_hole_records(positioned_plate, canonical_xy_order)
 
     updated_member_solid = member_solid.union(positioned_plate)
 

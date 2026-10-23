@@ -270,15 +270,22 @@ def build_combined_intake(
     source_drawing_id: str | None,
     known_member_marks: Sequence[str] | None,
     drawing_set_page_count: int | None,
+    source_document_sha256: str | None = None,
 ) -> ProjectExtractionIntake:
     """The combined pages through the genuine 7Y intake. Prior pages come
-    first, so their submission-order review package ids are preserved."""
+    first, so their submission-order review package ids are preserved.
+
+    MILESTONE 15 — `source_document_sha256` is the exact document identity the
+    caller holds, when it has one. It is carried to the collection; no hash is
+    invented and no project identifier stands in for one.
+    """
     return intake_page_extractions(
         combined.combined_pages,
         project_id=project_id,
         source_drawing_id=source_drawing_id,
         known_member_marks=known_member_marks,
         drawing_set_page_count=drawing_set_page_count,
+        source_document_sha256=source_document_sha256,
     )
 
 
@@ -306,7 +313,10 @@ def _entry_expectations(
                         {**entry, "page_num": page_number},
                         project_id=collection.project_id,
                         source_drawing_id=source_drawing_id,
-                        drawing_number=drawing_number,
+                        drawing_number=(page.get("drawing_number")
+                                        if "drawing_number" in page else drawing_number),
+                        source_revision=(page.get("revision")
+                                         if "revision" in page else None),
                     ))
     return expectations
 

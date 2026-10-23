@@ -1,0 +1,45 @@
+[
+  {
+    "page_number": 1,
+    "drawing_number": null,
+    "drawing_title": null,
+    "revision": null,
+    "raw_members": [
+      {
+        "mark": "B6",
+        "member_type": "beam",
+        "section": "250 PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "D",
+        "assembly_reference": null,
+        "confidence": 90
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "D",
+        "grid_reference": null,
+        "connects_members": [
+          "B6"
+        ],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M16",
+            "grade": "8.8"
+          }
+        ],
+        "material": null,
+        "confidence": 78
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  }
+]

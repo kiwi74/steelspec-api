@@ -56,6 +56,19 @@ their own subject (403) — the same `auth.uid() = user_id` rule the database
 already enforces in 37 row-level security policies, restated in code because this
 server talks to PostgreSQL with the service-role key, which bypasses RLS.
 """
+
+from app.cad_engine.review_instance_coexistence import (
+    DECISION_KINDS,
+    CoexistenceRefused,
+)
+from app.engineering_data.review_instance_coexistence_repository import (
+    COEXISTENCE_REFUSED_STORE_UNAVAILABLE as COEXISTENCE_STORE_UNAVAILABLE,
+)
+from app.production_review_coexistence import (
+    record_reviewer_coexistence_decision,
+)
+
+import datetime
 import logging
 import os
 import tempfile
@@ -72,9 +85,9 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
-from app.config import ALLOWED_ORIGINS, SUPABASE_URL
+from app.config import ALLOWED_ORIGINS, REVIEW_UI_ENABLED, SUPABASE_URL
 from app.storage_download import download_from_uploads
 from app.supabase_client import supabase
 from app.drawing_reading.dxf_parser import parse_dxf_and_save
@@ -99,13 +112,69 @@ from app.production_annotation_evidence import (
     build_annotation_evidence_review,
     render_annotation_evidence_review,
 )
+from app.production_reviewer_evidence import (
+    build_reviewer_evidence,
+    render_reviewer_evidence,
+)
+# STAGE 7L-U — the assembly MEMBERSHIP decision service. Its refusals are this route's own
+# vocabulary, translated to a status by `_status_for_membership_refusal` rather than by string.
+from app import production_assembly_memberships as membership
+# STAGE 7L-V — the MARK IDENTITY decision service. 7L-T built its recorder and withheld the route;
+# without one, A006's `054X`/`054x` collision could be decided by no one.
+from app import production_mark_identities as mark_identities
+from app.production_member_identities import (
+    MemberIdentityRefused,
+    record_member_identity,
+)
+from app.production_member_positions import (
+    MemberPositionRouteRefused,
+    record_member_position,
+)
+from app.production_coordinate_frames import (
+    FrameRouteRefused,
+    current_frame_wire,
+    declare_project_frame,
+    invalidate_project_frame,
+)
+from app.production_plate_joints import (
+    PlateJointRouteRefused,
+    record_plate_joint,
+)
+from app.production_plate_holes import (
+    PlateHoleDatumRouteRefused,
+    record_plate_hole_datum,
+)
+from app.production_plate_hole_source import (
+    PlateHoleSourceRouteRefused,
+    record_source_observation,
+)
 from app.production_connection_review import (
+    ReviewInstanceRefused,
     build_workflow_review,
     render_workflow_review,
     review_documents,
+    review_instance_for_read,
 )
 from app.production_review_wire import workflow_wire
 from app.production_document_ingest import ingest_documents
+from app.production_assembly_schedule import AssemblyEvidenceUnavailable
+from app.production_shop_drawing_package import (
+    PILOT_DATE,
+    SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+    ShopDrawingPackageRefused,
+    build_shop_drawing_package,
+)
+# M53 — the read-only welded-evidence composition. It lives beside main rather than inside
+# it so this module keeps taking no CAD-engine vocabulary (the J25/E2E boundary); the route
+# below only READS and the writer/fabrication pointer are never imported or called.
+from app.production_welded_evidence import (
+    read_welded_review_evidence,
+    read_welded_review_evidence_artifact,
+)
+from app.production_source_issue_decisions import (
+    SourceIssueDecisionRefused,
+    record_source_issue_decision,
+)
 from app.production_review.authorization import authorize_project
 from app.production_review.binding import bind_project_review, bound_page_retry, render_bound_review
 from app.production_review.identity import (
@@ -130,10 +199,19 @@ from app.production_review.project_workflow_resumption import (
     ResumptionRefused,
 )
 from app.production_review_resolution import (
+    RESOLUTION_REFUSED_ASSEMBLY_EVIDENCE,
+    RESOLUTION_REFUSED_ATTACHMENT_PLACEMENT_FRAME,
+    RESOLUTION_REFUSED_BOLT_CALLOUT,
+    RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
+    RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME,
     RESOLUTION_REFUSED_CONCURRENT_REVISION,
+    RESOLUTION_REFUSED_INSTANCE_AMBIGUOUS,
+    RESOLUTION_REFUSED_LOCATION_FRAME,
     RESOLUTION_REFUSED_NO_REVIEW_LAYER,
     RESOLUTION_REFUSED_NO_SUCH_CONNECTION,
+    RESOLUTION_REFUSED_PACKAGE_SCOPE,
     RESOLUTION_REFUSED_PROJECT_UNKNOWN,
+    RESOLUTION_REFUSED_SOURCE_EVIDENCE,
     ResolutionInputRefused,
     ResolutionRouteRefused,
     parse_resolution_request,
@@ -141,8 +219,10 @@ from app.production_review_resolution import (
 )
 from app.production_review_opening import (
     OPENING_REFUSED_PROJECT_UNKNOWN,
+    REVIEW_INSTANCE_REFUSED_STORE_UNAVAILABLE,
     OpeningInputRefused,
     OpeningRefused,
+    ReviewInstanceRefused,
     open_project_review,
     parse_opening_request,
 )
@@ -187,6 +267,9 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    # The package route names its download in this header. Without exposing it, a browser
+    # cannot read the filename and falls back to a deterministic local name.
+    expose_headers=["Content-Disposition"],
 )
 
 # 7AO: mount the proven 7AN review UI under the real application as an
@@ -194,7 +277,18 @@ app.add_middleware(
 # -> pages) and its session layer is a deliberately temporary in-process
 # slice with NO authentication — mounting it here does not make it
 # production-secure public exposure.
-app.mount("/review", review_app)
+#
+# 7K-G: mounting it is now an EXPLICIT opt-in. The six routes below this mount carry no
+# authentication and sit outside the J19 boundary every `/production/review/...` route
+# passes through; they are inert only because nothing in the service ever binds a session
+# to them, which is a property of what is currently called rather than of the routes. So
+# the safe state is made the DEFAULT one — the mount exists only when a deployment sets
+# `REVIEW_UI_ENABLED=true` (see `app/config.py`), and an unmounted path is a 404 that no
+# other configuration can re-expose. `review_app` itself is still constructed and imported
+# unconditionally: the UI's own module-level behaviour and the tests that drive it directly
+# are unchanged, and only its reachability from this application is gated.
+if REVIEW_UI_ENABLED:
+    app.mount("/review", review_app)
 
 
 # ======================================================================================
@@ -931,6 +1025,31 @@ def _review_document_scope(project_id: str, document_id: str | None) -> str | No
     return document_id
 
 
+def _review_instance_scope(project_id: str, document_id: str | None) -> str | None:
+    """The review instance the READ is about, once the document is known to be this project's.
+
+    Stage 7X. It follows `_review_document_scope` and takes its answer, so the ownership check
+    happens once and no identifier a caller states can reach another project's review.
+
+    An unnamed request passes `None` straight through — the project-scoped read, unchanged.
+    A named one is resolved against the project's own registry, and a picture the registry does
+    not state is REFUSED rather than answered from the project's head: a document-scoped read
+    that silently returns the project's newest chain is the leak this closes. The refusal names
+    the state it met, and the caller can act on it.
+
+    A GET never creates an instance, so the resolution is stated as one that may not.
+    """
+    try:
+        return review_instance_for_read(project_id, document_id=document_id)
+    except ReviewInstanceRefused as refused:
+        raise HTTPException(
+            status_code=(
+                503 if refused.code == REVIEW_INSTANCE_REFUSED_STORE_UNAVAILABLE else 409
+            ),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+
+
 @app.get("/production/review/{project_id}/workflow", response_class=HTMLResponse)
 def production_workflow_review(
     project_id: str,
@@ -952,8 +1071,14 @@ def production_workflow_review(
     """
     _authorized_project(project_id, reviewer)
     document_id = _review_document_scope(project_id, document_id)
+    # Stage 7X — WHICH review instance this read is about. The document is already known to be
+    # this project's; this resolves it to the picture the project records for it, and refuses
+    # rather than falling back to the project's head.
+    review_instance_id = _review_instance_scope(project_id, document_id)
     return render_workflow_review(
-        build_workflow_review(project_id, document_id=document_id)
+        build_workflow_review(
+            project_id, document_id=document_id, review_instance_id=review_instance_id
+        )
     )
 
 
@@ -985,11 +1110,104 @@ def production_review_read(
     """
     _authorized_project(project_id, reviewer)
     document_id = _review_document_scope(project_id, document_id)
+    # The same instance scope the page route resolves, from the same helper, so the page and
+    # its JSON twin cannot read two different chains.
+    review_instance_id = _review_instance_scope(project_id, document_id)
     return workflow_wire(
-        build_workflow_review(project_id, document_id=document_id),
+        build_workflow_review(
+            project_id, document_id=document_id, review_instance_id=review_instance_id
+        ),
         # The project's own documents, so the client can be TOLD which one a review is about
         # rather than the reconstruction having to choose between them.
         documents=review_documents(project_id),
+        # STAGE 7J-E — the frame in force, so a client can build a valid location answer. Read
+        # through the existing project-scoped frame surface, under the SAME authorization
+        # this response already passed; a project with none, or with more than one, states
+        # that rather than being given a frame.
+        coordinate_frame=current_frame_wire(project_id),
+    )
+
+
+# ======================================================================================
+# M53 — AUTHENTICATED, READ-ONLY WELDED REVIEW EVIDENCE.
+#
+# The durable record M51A/M52D write is read back through the SAME application identity and
+# project-authorization rule every other production review route uses. This route writes
+# nothing: no claim, no revision, no review decision, no fabrication pointer, no acceptance.
+# It does not acquire the project review claim because a read has nothing to protect.
+# ======================================================================================
+@app.get("/production/review/{project_id}/connections/{package_id}/welded-evidence")
+def production_welded_evidence_read(
+    project_id: str,
+    package_id: str,
+    review_revision: int = Query(..., ge=0),
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's durable welded review evidence, reconstructed read-only.
+
+    The project is authorized from THIS request's own credential before anything is read,
+    exactly as the review routes are. The evidence is then fetched by the exact project,
+    revision and package; the repository rechecks the bytes, the persisted answer, the
+    reviewer binding and the M48 geometry/drawing verification. Nothing here writes, claims,
+    uploads or sets an acceptance.
+    """
+    _authorized_project(project_id, reviewer)
+    outcome = read_welded_review_evidence(
+        project_id,
+        review_revision,
+        package_id,
+        # The recorded reviewer is the one this request was authenticated as. A record naming
+        # another reviewer is a conflict, never something this route re-labels.
+        reviewer.user_id,
+    )
+    if outcome.response is not None:
+        return outcome.response
+    raise HTTPException(
+        status_code=outcome.status_code,
+        detail=_route_refusal_detail(outcome.refusal, outcome.reason),
+    )
+
+
+@app.get(
+    "/production/review/{project_id}/connections/{package_id}/welded-evidence/artifact"
+)
+def production_welded_evidence_artifact(
+    project_id: str,
+    package_id: str,
+    review_revision: int = Query(..., ge=0),
+    reviewer=Depends(require_reviewer),
+):
+    """The exact verified PDF bytes of one authorized welded-evidence record.
+
+    The SAME `require_reviewer` + `_authorized_project` boundary and the SAME M51A
+    reconstruction as the metadata route run first; the bytes are returned only after the
+    SHA/size/page, persisted-answer, geometry and drawing checks pass. This is review
+    evidence access, not a fabrication deliverable: nothing is uploaded, registered,
+    accepted or pointed at, and no review decision or claim is written.
+    """
+    _authorized_project(project_id, reviewer)
+    outcome = read_welded_review_evidence_artifact(
+        project_id,
+        review_revision,
+        package_id,
+        reviewer.user_id,
+    )
+    if outcome.content is not None and outcome.filename is not None:
+        return Response(
+            content=outcome.content,
+            media_type="application/pdf",
+            headers={
+                # The filename is sanitized to a conservative ASCII set by the composition;
+                # no caller-supplied path, quote or newline reaches this header.
+                "Content-Disposition": f'attachment; filename="{outcome.filename}"',
+                "Content-Length": str(len(outcome.content)),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    raise HTTPException(
+        status_code=outcome.status_code,
+        detail=_route_refusal_detail(outcome.refusal, outcome.reason),
     )
 
 
@@ -1010,6 +1228,681 @@ def production_annotation_evidence(project_id: str,
     return render_annotation_evidence_review(
         build_annotation_evidence_review(project_id, page=page)
     )
+
+
+# ======================================================================================
+# Milestone J63B — the READ-ONLY reviewer evidence surface.
+#
+# One project's members and connection requirements, with the catalogue answer, the
+# identity resolution and the readiness diagnostic beside the source evidence. It reuses
+# this application's own authentication and project-ownership authorization (`require_reviewer`
+# + `_authorized_project`), exactly like every other production route, and it is a VIEWER:
+# it takes no body, opens no review, records no revision, generates no artifact and applies
+# no resolution. `member_readiness` stays diagnostic-only — this route renders its findings,
+# it does not consume them to advance anything.
+# ======================================================================================
+@app.get("/production/review/{project_id}/evidence", response_class=HTMLResponse)
+def production_reviewer_evidence(project_id: str, assembly: str | None = Query(default=None),
+                                 reviewer=Depends(require_reviewer)):
+    """One authorized project's reviewer evidence, read-only. `assembly`, when given, adds one
+    read-only section classifying each captured mark against that requested assembly."""
+    _authorized_project(project_id, reviewer)
+    if assembly is None:
+        return render_reviewer_evidence(build_reviewer_evidence(project_id))
+    return render_reviewer_evidence(
+        build_reviewer_evidence(project_id, requested_assembly=assembly))
+
+
+# ======================================================================================
+# THE PRODUCTION PILOT SHOP-DRAWING PACKAGE.
+#
+# The first production operation that turns a project's RECORDED evidence into the
+# downloadable package the offline A006 pilot proved: one assembly schedule, the
+# single-part member sheets the evidence actually supports, and a deterministic manifest
+# naming every blocked member and capability.
+#
+# WHAT IT IS NOT. It is not a fabrication package and never says READY. It does not
+# resolve a connection, re-run a gate, call a model, take a claim, record a revision,
+# write a pointer or upload a storage object. The ZIP is built in memory and returned to
+# the caller; the only output that exists afterwards is the caller's own download.
+#
+# THE ASSEMBLY IS AN ARGUMENT. The route requires it by name, because no persisted row
+# states which assembly a caller means and this route never chooses one. The evidence is
+# composed over EVERY recorded document (7L-Q), so a multi-document assembly is not
+# silently read from one sheet.
+# ======================================================================================
+def _shop_drawing_package_label(project: dict) -> str:
+    """The project label a package presents, from the authorized project row itself."""
+    project_id = str(project.get("id") or "")
+    name = project.get("name")
+    if isinstance(name, str) and name.strip():
+        return f"{name.strip()} ({project_id})"
+    return project_id
+
+
+def _shop_drawing_package_date(project: dict) -> datetime.date:
+    """A deterministic, project-owned package date — never `today()`.
+
+    The title block's DATE cell is not a drawing issue date; the package's limitations
+    say so. The project's own recorded creation date is used when it is present.
+    """
+    raw = project.get("created_at")
+    if isinstance(raw, str) and len(raw) >= 10:
+        try:
+            return datetime.date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    return PILOT_DATE
+
+
+@app.get("/production/review/{project_id}/shop-drawings")
+def production_shop_drawing_package(
+    project_id: str,
+    assembly: str | None = Query(default=None),
+    reviewer=Depends(require_reviewer),
+):
+    """One project's pilot shop-drawing package as a downloadable ZIP.
+
+    Authenticated and project-authorized before anything is read. `assembly` is required
+    and is used verbatim; no assembly is inferred. A project whose recorded reading cannot
+    be composed is answered with the evidence boundary's own refusal (409), never with an
+    empty package.
+    """
+    project = _authorized_project(project_id, reviewer)
+    if assembly is None or not assembly.strip():
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+                "the request must name the assembly mark the package is for; the assembly "
+                "is never inferred from a page, a filename, a member mark or a section.",
+            ),
+        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="steelspec-shop-drawings-") as directory:
+            package = build_shop_drawing_package(
+                project_id,
+                assembly.strip(),
+                output_dir=directory,
+                project_id_label=_shop_drawing_package_label(project),
+                date=_shop_drawing_package_date(project),
+            )
+            # The ZIP is held in memory before its staging directory is removed; nothing
+            # generated here outlives the response.
+            zip_bytes = package.zip_bytes
+            zip_filename = package.zip_filename
+    except AssemblyEvidenceUnavailable as refused:
+        raise HTTPException(
+            status_code=409,
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    except ShopDrawingPackageRefused as refused:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+        },
+    )
+
+
+# ======================================================================================
+# Milestone J63E1 — recording a human MEMBER SECTION IDENTITY decision.
+#
+# One authenticated, project-authorized write: it records a reviewer's decision about one
+# member's section identity — resolved from an authoritative document, resolved by the
+# reviewer alone, or explicitly unresolved/rejected. It generates no drawing, resolves no
+# suffix fallback, creates no catalogue row and takes no gate decision: recording a decision
+# changes no gate outcome, and the existing identity rule and every downstream gate re-decide
+# exactly as before. The project, the reviewer, the revision and the timestamp are all
+# server-controlled; only the decision itself comes from the body.
+# ======================================================================================
+def _status_for_member_identity_refusal(code: str) -> int:
+    """The status a stated identity refusal is answered with, by the refusal's own code."""
+    if code == "MEMBER_DECISION_REFUSED_STORE_UNAVAILABLE":
+        # The deployment cannot serve this yet — the table is not there. 503, stated, rather
+        # than an unhandled 500 carrying the database's own exception text.
+        return 503
+    if code in ("MEMBER_IDENTITY_REFUSED_MEMBER_UNKNOWN",
+                "MEMBER_IDENTITY_REFUSED_MEMBER_MISMATCH",
+                "MEMBER_IDENTITY_REFUSED_MEMBER_NOT_SELECTED",
+                "MEMBER_IDENTITY_REFUSED_SOURCE_CONTEXT_UNAVAILABLE",
+                "MEMBER_IDENTITY_REFUSED_DRAWING_NOT_OWNED",
+                "MEMBER_IDENTITY_REFUSED_DOCUMENT_NOT_OWNED"):
+        return 404
+    if code in ("MEMBER_IDENTITY_REFUSED_STALE_REVISION",
+                "MEMBER_IDENTITY_REFUSED_DUPLICATE",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_UNKNOWN",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_CROSS_MEMBER",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_NOT_GOVERNING",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_REQUIRED",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_DUPLICATE",
+                "MEMBER_IDENTITY_REFUSED_SUPERSESSION_CYCLE",
+                "MEMBER_IDENTITY_REFUSED_DECISION_AMBIGUOUS",
+                "MEMBER_IDENTITY_REFUSED_CLAIM"):
+        return 409
+    if code.startswith("MEMBER_IDENTITY_INPUT_REFUSED_"):
+        return 422
+    return 422
+
+
+@app.post("/production/review/{project_id}/section-identities")
+def production_member_identity_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about ONE member's section identity.
+
+    Authorized before anything is read or written, from this request's own credential. The
+    refusal vocabulary is this route's own and each refusal is answered with its code, so a
+    caller can branch on it. Nothing below the route decides a gate or a status.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_member_identity(
+            project_id, reviewer=reviewer.user_id, body=body,
+        )
+    except MemberIdentityRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_member_identity_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "member_id": decision.get("member_id"),
+        "member_mark": decision.get("member_mark"),
+        "decision_kind": decision.get("decision_kind"),
+        "resolved_section_name": decision.get("resolved_section_name"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "decision_sequence": decision.get("decision_sequence"),
+        "supersedes_decision_id": decision.get("supersedes_decision_id"),
+        "catalogue_binding_digest": (
+            (decision.get("catalogue_binding") or {}).get("digest")
+            if isinstance(decision.get("catalogue_binding"), dict) else None),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# M57 — recording an explicit SOURCE-ISSUE applicability / supersession decision.
+#
+# One authenticated, project-authorized write. When authority is established it records the
+# reviewer's own choice of the governing issue, an explicit supersession, or an explicit
+# UNRESOLVED decision. It does not choose an issue, rewrite a source document or extraction,
+# or make coverage VERIFIED: the coverage evaluator consumes the recorded decision and still
+# requires every completeness and independent engineering limitation to be satisfied.
+#
+# M58: real recording is BLOCKED by a governance prerequisite. Project ownership is not
+# qualified source/document authority, and the application has no way to prove one. The
+# route answers SOURCE_ISSUE_DECISION_REFUSED_AUTHORITY (403) and writes nothing until a
+# governance model explicitly establishes that basis.
+# ======================================================================================
+def _status_for_source_issue_decision_refusal(code: str) -> int:
+    if code == "SOURCE_ISSUE_DECISION_REFUSED_STORE_UNAVAILABLE":
+        return 503
+    if code == "SOURCE_ISSUE_DECISION_REFUSED_AUTHORITY":
+        # The caller is authenticated and owns the project, but the governance model does
+        # not establish source/document authority. This is a prerequisite, not a role.
+        return 403
+    if code == "SOURCE_ISSUE_DECISION_REFUSED_PRIOR_DECISION":
+        return 404
+    if code in (
+        "SOURCE_ISSUE_DECISION_REFUSED_STALE_REVISION",
+        "SOURCE_ISSUE_DECISION_REFUSED_DUPLICATE",
+        "SOURCE_ISSUE_DECISION_REFUSED_APPEND_ONLY",
+        "SOURCE_ISSUE_DECISION_REFUSED_CLAIM",
+    ):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/source-issues")
+def production_source_issue_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Record one explicit source-issue applicability/supersession decision.
+
+    Authorized before anything is read or written, from this request's own credential. The
+    project, reviewer, review revision and authority basis are server-controlled; the body
+    carries only the decision and its evidence. Nothing here decides an engineering fact.
+
+    RECORDING IS BLOCKED while the governance prerequisite is unsatisfied: project ownership
+    is not qualified source/document authority, and the application cannot distinguish the
+    two. `record_source_issue_decision` refuses with 403 in that state; an authorized caller
+    still receives the refusal, and nothing is written.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_source_issue_decision(
+            project_id, reviewer=reviewer.user_id, body=body,
+        )
+    except SourceIssueDecisionRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_source_issue_decision_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return decision
+
+
+# ======================================================================================
+# Stage 7L-U — recording a human ASSEMBLY MEMBERSHIP decision.
+#
+# One authenticated, project-authorized write: it records a reviewer's own answer to "which
+# assembly does this mark belong to, by the source evidence?". It merges nothing, rewrites no
+# capture, resolves no section or mark identity, takes no gate decision and produces no artifact —
+# the assembly schedule applies the record only when it is approved.
+#
+# THE PATH NAMES BOTH SUBJECTS, deliberately. A membership decision is `assembly` AND `mark`: its
+# subject is not "a member" but "a member IN an assembly", and a path that named only the mark
+# would let a reader believe an approval travels with the member rather than with one claim.
+# ======================================================================================
+def _status_for_membership_refusal(code: str) -> int:
+    """The status a stated membership refusal is answered with, by the refusal's own code."""
+    if code == membership.REFUSED_STORE_UNAVAILABLE:
+        # The deployment cannot serve this yet — the table is not there. NOT the client's fault,
+        # and NOT an empty history: 503, stated, rather than an unhandled 500.
+        return 503
+    if code in (membership.REFUSED_MEMBER_UNKNOWN, membership.REFUSED_DOCUMENT_NOT_OWNED):
+        return 404
+    if code in (membership.REFUSED_STALE_REVISION, membership.REFUSED_DUPLICATE,
+                membership.REFUSED_CLAIM):
+        return 409
+    return 422
+
+
+def _status_for_mark_identity_refusal(code: str) -> int:
+    """The status a stated mark identity refusal is answered with, by the refusal's own code."""
+    if code == mark_identities.REFUSED_STORE_UNAVAILABLE:
+        return 503
+    if code in (mark_identities.REFUSED_MARKS_UNKNOWN,
+                mark_identities.REFUSED_DOCUMENT_NOT_OWNED):
+        return 404
+    if code in (mark_identities.REFUSED_STALE_REVISION, mark_identities.REFUSED_DUPLICATE,
+                mark_identities.REFUSED_CLAIM):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/mark-identities")
+def production_mark_identity_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about which of several captured SPELLINGS is one mark.
+
+    Authorized before anything is read or written, from this request's own credential. It merges
+    nothing itself: the assembly schedule applies the record only when it is approved.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = mark_identities.record_mark_identity(
+            project_id, reviewer=reviewer.user_id, body=body,
+        )
+    except mark_identities.MarkIdentityRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_mark_identity_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "candidate_marks": decision.get("candidate_marks"),
+        "canonical_mark": decision.get("canonical_mark"),
+        "decision_kind": decision.get("decision_kind"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+@app.post("/production/review/{project_id}/assembly-memberships")
+def production_assembly_membership_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about ONE member's membership in ONE assembly.
+
+    Authorized before anything is read or written, from this request's own credential. Nothing
+    below the route composes a schedule, draws a sheet or decides a gate.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = membership.record_assembly_membership(
+            project_id, reviewer=reviewer.user_id, body=body,
+        )
+    except membership.MembershipRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_membership_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "member_mark": decision.get("member_mark"),
+        "captured_references": decision.get("captured_references"),
+        "approved_assembly_reference": decision.get("approved_assembly_reference"),
+        "decision_kind": decision.get("decision_kind"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# Milestone J63J1 — recording a human PLATE JOINT decision.
+#
+# One authenticated, project-authorized write: it records a reviewer's own words for how ONE
+# plate is joined to ONE carrier, with an optional datum offset, evidence and a rationale. It
+# places nothing, draws nothing, models no weld and reads no free text as a geometry: a recorded
+# joint authorises no drawing. The project, the reviewer, the revision and the timestamp are all
+# server-controlled; only the decision comes from the body.
+# ======================================================================================
+def _status_for_plate_joint_refusal(code: str) -> int:
+    """The status a stated joint refusal is answered with, by the refusal's own code."""
+    if code == "PLATE_JOINT_REFUSED_STORE_UNAVAILABLE":
+        # The deployment cannot serve this yet — the table is not there. NOT the client's fault,
+        # and NOT an empty history: 503, stated, rather than an unhandled 500 carrying the
+        # database's own exception text.
+        return 503
+    if code in ("PLATE_JOINT_REFUSED_MEMBER_UNKNOWN",
+                "PLATE_JOINT_REFUSED_DOCUMENT_NOT_OWNED"):
+        return 404
+    if code in ("PLATE_JOINT_REFUSED_STALE_REVISION",
+                "PLATE_JOINT_REFUSED_DUPLICATE",
+                "PLATE_JOINT_REFUSED_CLAIM"):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/plate-joints")
+def production_plate_joint_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about how ONE plate is joined to ONE carrier.
+
+    Authorized before anything is read or written, from this request's own credential. Nothing
+    below the route places a plate, draws a weld or decides a gate.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_plate_joint(project_id, reviewer=reviewer.user_id, body=body)
+    except PlateJointRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_plate_joint_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "plate_mark": decision.get("plate_mark"),
+        "carrier_mark": decision.get("carrier_mark"),
+        "decision_kind": decision.get("decision_kind"),
+        "joint_face_statement": decision.get("joint_face_statement"),
+        "datum_statement": decision.get("datum_statement"),
+        "datum_offset_mm": decision.get("datum_offset_mm"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# Milestone J63G2 (Stage 2B) — recording a human PLATE HOLE DATUM decision.
+#
+# One authenticated, project-authorized write: it records a reviewer's decision about WHERE a
+# plate's hole chain is measured from and HOW the source's competing dimensions are read. It places
+# no hole, builds no geometry, models no weld and reads no free text as a geometry. It does NOT
+# resolve the 30/35 mm conflict against source evidence: no source chain is persisted, so the
+# offset-membership and chain-closure checks belong to the later readiness stage, which refuses to
+# apply a stored claim the source does not support. A recorded decision CLEARS NO GATE. The project,
+# the reviewer, the revision and the timestamp are all server-controlled; only the decision comes
+# from the body.
+# ======================================================================================
+def _status_for_plate_hole_datum_refusal(code: str) -> int:
+    """The status a stated datum refusal is answered with, by the refusal's own code."""
+    if code == "PLATE_HOLE_DATUM_REFUSED_STORE_UNAVAILABLE":
+        # The deployment cannot serve this yet — the table is not there. NOT the client's fault,
+        # and NOT an empty history: 503, stated, rather than an unhandled 500 carrying the
+        # database's own exception text.
+        return 503
+    if code in ("PLATE_HOLE_DATUM_REFUSED_PLATE_UNKNOWN",
+                "PLATE_HOLE_DATUM_REFUSED_DOCUMENT_NOT_OWNED"):
+        return 404
+    if code in ("PLATE_HOLE_DATUM_REFUSED_STALE_REVISION",
+                "PLATE_HOLE_DATUM_REFUSED_DUPLICATE",
+                "PLATE_HOLE_DATUM_REFUSED_CLAIM"):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/plate-hole-data")
+def production_plate_hole_datum_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about a plate's hole datum and dimension interpretation.
+
+    Authorized before anything is read or written, from this request's own credential. Nothing below
+    the route places a hole, draws a weld or decides a gate; a stored decision clears no gate in
+    this stage.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_plate_hole_datum(project_id, reviewer=reviewer.user_id, body=body)
+    except PlateHoleDatumRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_plate_hole_datum_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "plate_mark": decision.get("plate_mark"),
+        "chain_axis": decision.get("chain_axis"),
+        "decision_kind": decision.get("decision_kind"),
+        "datum_end": decision.get("datum_end"),
+        "dimension_interpretation": decision.get("dimension_interpretation"),
+        "governing_offset_mm": decision.get("governing_offset_mm"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# Milestone J63G2 (Stage 3F) — recording a PLATE-HOLE SOURCE OBSERVATION.
+#
+# One authenticated, project-authorized write: it transcribes what a specific drawing page STATES
+# about one plate's hole chain — the chain, its competing dimensions, and whether a datum end is
+# stated. It decides no datum, approves nothing (the source's own issue status is recorded as a
+# fact, and FOR_APPROVAL is never an approval), builds no geometry, places no hole and takes no gate
+# decision. A correction is a NEW row at a HIGHER server-allocated revision. The project, the
+# recorder, the revision and the timestamp are server-controlled; only the observation comes from
+# the body.
+# ======================================================================================
+def _status_for_plate_hole_source_refusal(code: str) -> int:
+    """The status a stated source-observation refusal is answered with, by the refusal's own code."""
+    if code in ("PLATE_HOLE_SOURCE_REFUSED_STORE_UNAVAILABLE",
+                "PLATE_HOLE_SOURCE_REFUSED_CLAIM_UNAVAILABLE"):
+        # The deployment cannot serve this yet — the table is not there, or the claim service did
+        # not answer. NOT the client's fault, and NOT an empty history or a busy project: 503.
+        return 503
+    if code in ("PLATE_HOLE_SOURCE_REFUSED_PLATE_UNKNOWN",
+                "PLATE_HOLE_SOURCE_REFUSED_DOCUMENT_NOT_OWNED"):
+        return 404
+    if code in ("PLATE_HOLE_SOURCE_REFUSED_DUPLICATE",
+                "PLATE_HOLE_SOURCE_REFUSED_CLAIM"):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/plate-hole-source-evidence")
+def production_plate_hole_source_observation(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE transcription of a drawing page's plate-hole evidence for one plate.
+
+    Authorized before anything is read or written, from this request's own credential. Nothing below
+    the route places a hole, decides a datum or takes a gate decision; a recorded observation clears
+    no gate.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        observation = record_source_observation(project_id, reviewer=reviewer.user_id, body=body)
+    except PlateHoleSourceRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_plate_hole_source_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "plate_mark": observation.get("plate_mark"),
+        "document_id": observation.get("document_id"),
+        "page_number": observation.get("page_number"),
+        "chain_axis": observation.get("chain_axis"),
+        "evidence_revision": observation.get("evidence_revision"),
+        "issue_status": observation.get("issue_status"),
+        "recorded_by": observation.get("recorded_by"),
+        "recorded_at": observation.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# Milestone J63E2 — recording a human MEMBER PLACEMENT decision.
+#
+# One authenticated, project-authorized write: it records a reviewer's placement for one member
+# — a position in a frame the reviewer DECLARES, or an explicit statement that it could not be
+# resolved. It infers no coordinate from a drawing, builds no geometry, imports no CAD, sets no
+# status and takes no gate decision: recording a placement changes no gate outcome, and 7Q,
+# 7AA and every downstream gate re-decide exactly as before. The project, the reviewer, the
+# revision and the timestamp are all server-controlled; only the decision comes from the body.
+# ======================================================================================
+def _status_for_member_position_refusal(code: str) -> int:
+    """The status a stated placement refusal is answered with, by the refusal's own code."""
+    if code in ("MEMBER_POSITION_REFUSED_MEMBER_UNKNOWN",
+                "MEMBER_POSITION_REFUSED_DOCUMENT_NOT_OWNED",
+                "MEMBER_POSITION_REFUSED_FRAME_NOT_OWNED"):
+        return 404
+    if code in ("MEMBER_POSITION_REFUSED_STALE_REVISION",
+                "MEMBER_POSITION_REFUSED_DUPLICATE",
+                "MEMBER_POSITION_REFUSED_CLAIM"):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/positions")
+def production_member_position_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer placement decision for ONE member.
+
+    Authorized before anything is read or written, from this request's own credential. Each
+    refusal is answered with its own code so a caller can branch on it. Nothing below the route
+    decides a gate, a placement or a status.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        decision = record_member_position(project_id, reviewer=reviewer.user_id, body=body)
+    except MemberPositionRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_member_position_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "member_mark": decision.get("member_mark"),
+        "decision_state": decision.get("decision_state"),
+        "frame_id": decision.get("frame_id"),
+        "reviewer": decision.get("reviewer"),
+        "review_revision": decision.get("review_revision"),
+        "recorded_at": decision.get("recorded_at"),
+    }
+
+
+# ======================================================================================
+# Milestone J63E6 — the project COORDINATE FRAME: one declaration, and its invalidation.
+#
+# DECLARE records the ONE frame every supplied placement is expressed in — origin, the three
+# axes, and the fixed mm/degrees/right-handed convention. It is a HUMAN DECLARATION, not
+# engineering approval: nothing verifies it against the drawing's datum. INVALIDATE retires the
+# frame in force with a mandatory rationale and an append-only record; every placement
+# referencing it is then excluded from reconstruction, never rewritten or converted. The
+# single-current-frame guarantee is the database's (a partial unique index), not this route's.
+# ======================================================================================
+def _status_for_frame_refusal(code: str) -> int:
+    """The status a stated frame refusal is answered with, by the refusal's own code."""
+    if code in ("FRAME_REFUSED_DOCUMENT_NOT_OWNED",):
+        return 404
+    if code in ("FRAME_REFUSED_ALREADY_CURRENT", "FRAME_REFUSED_STALE_REVISION",
+                "FRAME_REFUSED_CLAIM", "FRAME_INVALIDATION_REFUSED_NOT_CURRENT",
+                "FRAME_INVALIDATION_REFUSED_DUPLICATE"):
+        return 409
+    return 422
+
+
+@app.post("/production/review/{project_id}/coordinate-frames")
+def production_declare_coordinate_frame(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Declares ONE project coordinate frame, or states why it is refused.
+
+    Authorized before anything is read or written, from this request's own credential. The
+    frame records what a human declared; it makes no claim of engineering verification.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        frame = declare_project_frame(project_id, reviewer=reviewer.user_id, body=body)
+    except FrameRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_frame_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "frame_id": frame.get("id"),
+        "frame_revision": frame.get("frame_revision"),
+        "name": frame.get("name"),
+        "units": frame.get("units"),
+        "rotation_units": frame.get("rotation_units"),
+        "handedness": frame.get("handedness"),
+        "declared_by": frame.get("declared_by"),
+        "current": frame.get("current"),
+    }
+
+
+@app.post("/production/review/{project_id}/coordinate-frame-invalidations")
+def production_invalidate_coordinate_frame(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Invalidates the frame in force, with an append-only record and a mandatory rationale.
+
+    Every placement referencing the frame is excluded from reconstruction afterwards. No
+    placement is rewritten, converted or deleted.
+    """
+    _authorized_project(project_id, reviewer)
+    try:
+        invalidation = invalidate_project_frame(
+            project_id, reviewer=reviewer.user_id, body=body,
+        )
+    except FrameRouteRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_frame_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    return {
+        "frame_id": invalidation.get("frame_id"),
+        "invalidated_by": invalidation.get("invalidated_by"),
+        "invalidated_at": invalidation.get("invalidated_at"),
+    }
 
 
 # ======================================================================================
@@ -1048,9 +1941,39 @@ def _status_for_route_refusal(refused: ResolutionRouteRefused) -> int:
         RESOLUTION_REFUSED_NO_SUCH_CONNECTION,
     ):
         return 404
+    # A declared scope or a supplied source-evidence claim that does not match this
+    # project's own workflow is a CALLER-CLAIM error (422), never a 500 and never a
+    # silent widening to the whole project.
+    if refused.code in (
+        RESOLUTION_REFUSED_PACKAGE_SCOPE,
+        RESOLUTION_REFUSED_SOURCE_EVIDENCE,
+        # M5A/M8B — a request that names a reviewed call-out/placement but carries no task
+        # to record it against, or answers the same task twice, is a caller-claim error.
+        RESOLUTION_REFUSED_BOLT_CALLOUT,
+        RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
+    ):
+        return 422
     if refused.code in (
         RESOLUTION_REFUSED_NO_REVIEW_LAYER,
         RESOLUTION_REFUSED_CONCURRENT_REVISION,
+        # STAGE 7J-E — a location answer that does not name the CURRENT frame is a refusal
+        # about the project's STATE, exactly like a concurrent revision: 409, never 500. The
+        # fall-through below stays 500, so an unclassified fault is NOT reclassified as a
+        # client conflict.
+        RESOLUTION_REFUSED_LOCATION_FRAME,
+        # M59 — a placement answer whose frame is not the project's current frame is the
+        # same project-state refusal as a stale location frame: 409, never 500.
+        RESOLUTION_REFUSED_ATTACHMENT_PLACEMENT_FRAME,
+        # M8D — a component placement answer whose frame is not the project's current frame
+        # is the same project-state refusal: 409, never 500.
+        RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME,
+        # STAGE 7L-R — an assembly the reviewer NAMED whose schedule this project's recorded
+        # evidence cannot compose. A refusal about the project's STATE, like a concurrent
+        # revision: 409, never 500, and never an empty schedule presented as one.
+        RESOLUTION_REFUSED_ASSEMBLY_EVIDENCE,
+        # M67H — a project with several review instances and no named one is a
+        # project-state conflict: name the document/review instance and retry.
+        RESOLUTION_REFUSED_INSTANCE_AMBIGUOUS,
     ):
         return 409
     return 500
@@ -1072,11 +1995,17 @@ def production_connection_resolve(
     AUTO outcome whose artifact genuinely verified — store the artifact durably, record
     the revision, point the project at it, and release the claim.
 
-    A generation, verification, upload or pointer failure is not an HTTP error: the
-    review happened, the revision is recorded, and what did not happen is named in
-    `failures`. What IS an HTTP error is a request that never became a review — a caller
-    who is not identified, does not own the project, named something that is not there,
-    held a stale revision, or lost the claim to another reviewer.
+    For a SINGLE-connection AUTO outcome, the same request also composes the accepted
+    7AQ/7AR fabrication package (including any requested single-part sheets) and uploads
+    its packaged drawings through the existing PDF storage path. The additive `package`
+    response states the package and delivery status, the manifest, durable paths and
+    hashes, and why no package was composed when the conditions were not met.
+
+    A generation, verification, upload, pointer or package failure is not an HTTP error:
+    the review happened, the revision is recorded, and what did not happen is named in
+    `failures` or `package`. What IS an HTTP error is a request that never became a
+    review — a caller who is not identified, does not own the project, named something
+    that is not there, held a stale revision, or lost the claim to another reviewer.
 
     `durable_artifact_path` is the Storage identity of an artifact that was stored, and
     is stated even when a later step failed, so a caller learns of a stored-but-unpointed
@@ -1215,6 +2144,20 @@ def _status_for_opening_refusal(refused: OpeningRefused) -> int:
     return 500
 
 
+def _status_for_instance_refusal(refused: ReviewInstanceRefused) -> int:
+    """The status a review-instance refusal is answered with, by the refusal's own code.
+
+    Every code here is a state of the PROJECT — which evidence picture is meant, or that a
+    chain's picture was never stated — and a state of the project is a conflict with the
+    request rather than a fault, so it is 409. The one exception is the registry not being
+    present in this deployment at all: nothing about the project was asked, the deployment is
+    what cannot answer, and that is 503.
+    """
+    if refused.code == REVIEW_INSTANCE_REFUSED_STORE_UNAVAILABLE:
+        return 503
+    return 409
+
+
 @app.post("/production/review/{project_id}/open")
 def production_review_open(
     project_id: str,
@@ -1275,6 +2218,15 @@ def production_review_open(
         raise HTTPException(
             status_code=409,
             detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    except ReviewInstanceRefused as refused:
+        # Stage 7V's own refusal, propagating unchanged: the project's registry does not state
+        # which evidence picture this open is about. It is the project's state, not a fault and
+        # not this request's shape — and where the registry is absent altogether the mapping
+        # says so with 503 rather than pretending the project holds nothing.
+        raise HTTPException(
+            status_code=_status_for_instance_refusal(refused),
+            detail=_route_refusal_detail(refused.code, refused.statement),
         )
 
     return opening.to_response()
@@ -1398,3 +2350,113 @@ def production_document_selected_drawing(
         )
 
     return selection
+
+
+
+# ======================================================================================
+# STAGE 8J — RECORDING A COEXISTENCE DECISION.
+#
+# One authenticated, project-authorized write: a reviewer's own answer to "may this document's
+# review exist BESIDE the legacy chain?". It opens nothing and re-decides nothing — the rules of
+# the history are the DATABASE's, and the eligibility rules are the service's.
+# ======================================================================================
+COEXISTENCE_DECISION_FIELDS = (
+    "legacy_instance_id", "document_id", "decision_kind", "rationale", "supersedes_id",
+)
+COEXISTENCE_DECISION_REQUIRED = ("legacy_instance_id", "document_id", "decision_kind", "rationale")
+COEXISTENCE_RESPONSE_FIELDS = (
+    "id", "project_id", "legacy_instance_id", "document_id", "decision_kind",
+    "rationale", "reviewer", "recorded_at", "supersedes_id",
+)
+COEXISTENCE_INPUT_REFUSED = "COEXISTENCE_DECISION_INPUT_REFUSED"
+
+
+def _coexistence_request(body) -> dict:
+    """The request's own arguments from the body, or refuse it.
+
+    `reviewer` is NOT a request field, and it is refused rather than ignored: a field silently
+    dropped would leave the caller believing it had been honoured, and one honoured would put an
+    unauthenticated name into the record of who decided.
+    """
+    def refuse(reason: str):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(COEXISTENCE_INPUT_REFUSED, reason),
+        )
+
+    if not isinstance(body, dict):
+        refuse(f"the request body is {type(body).__name__} rather than an object")
+    if "reviewer" in body:
+        refuse("reviewer is supplied by the verified credential and is not a request field")
+    unknown = sorted(set(body) - set(COEXISTENCE_DECISION_FIELDS))
+    if unknown:
+        refuse(f"unknown request field(s): {unknown}")
+    missing = [name for name in COEXISTENCE_DECISION_REQUIRED if name not in body]
+    if missing:
+        refuse(f"missing required field(s): {missing}")
+    arguments = {}
+    for name in COEXISTENCE_DECISION_REQUIRED:
+        value = body[name]
+        if not isinstance(value, str) or not value.strip():
+            refuse(f"{name} must be a non-empty string")
+        arguments[name] = value
+    if body.get("supersedes_id") is not None:
+        if not isinstance(body["supersedes_id"], str) or not body["supersedes_id"].strip():
+            refuse("supersedes_id must be a non-empty string, or absent")
+        arguments["supersedes_id"] = body["supersedes_id"]
+    if arguments["decision_kind"] not in DECISION_KINDS:
+        refuse(f"decision_kind must be one of {list(DECISION_KINDS)}")
+    return arguments
+
+
+def _status_for_coexistence_refusal(refused: CoexistenceRefused) -> int:
+    """The status the DATABASE's own refusal is answered with, by its code.
+
+    A store that is not in this deployment is 503 — the deployment cannot serve this, which is
+    not a conflict with the request. A document this project does not have is 404: the addressed
+    thing does not exist here. Everything else is a state of the project's recorded history —
+    a duplicate initial decision, a supersession of something that is not the current head —
+    so it is 409.
+    """
+    if refused.code == COEXISTENCE_STORE_UNAVAILABLE:
+        return 503
+    if refused.code in ("COEXISTENCE_REFUSED_DOCUMENT_UNKNOWN",
+                        "COEXISTENCE_REFUSED_DOCUMENT_NOT_OF_PROJECT"):
+        return 404
+    return 409
+
+
+@app.post("/production/review/{project_id}/coexistence-decisions")
+def production_coexistence_decision(
+    project_id: str,
+    body: dict = Body(...),
+    reviewer=Depends(require_reviewer),
+):
+    """Records ONE reviewer decision about whether ONE document's review may exist BESIDE its
+    project's legacy review chain.
+
+    Authorized before anything is read or written, from this request's own credential. The
+    reviewer recorded is the identity behind that credential — never a field of the body. The
+    refusal vocabulary is this route's own where the state is this route's, and the domain's
+    where it is the domain's, and every refusal is answered with its code.
+    """
+    _authorized_project(project_id, reviewer)
+    arguments = _coexistence_request(body)
+    try:
+        decision = record_reviewer_coexistence_decision(
+            project_id, reviewer=reviewer.user_id, **arguments,
+        )
+    except ReviewInstanceRefused as refused:
+        # The registry's own vocabulary — an ineligible or ambiguous legacy instance, a document
+        # that already has one, or a registry that cannot be read — answered with the mapping
+        # that vocabulary already has.
+        raise HTTPException(
+            status_code=_status_for_instance_refusal(refused),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    except CoexistenceRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_coexistence_refusal(refused),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return {field: decision.get(field) for field in COEXISTENCE_RESPONSE_FIELDS}

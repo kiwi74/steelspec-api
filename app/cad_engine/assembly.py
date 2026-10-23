@@ -25,7 +25,7 @@ full list of claims this milestone explicitly does not make.
 """
 from dataclasses import dataclass, field
 
-from app.cad_engine.interface import GeneratedMemberGeometry
+from app.cad_engine.interface import GeneratedMemberGeometry, ValidatedSteelMember
 from app.cad_engine.placement import MemberPlacement
 
 __all__ = ["PlacedMember", "GeneratedAssembly"]
@@ -36,6 +36,15 @@ class PlacedMember:
     mark: str
     geometry: GeneratedMemberGeometry  # already in project space (post place_member_geometry())
     placement: MemberPlacement
+    #: PRESENTATION/SOURCE DATA, NOT GEOMETRY. `validated_member` is the 7A record that
+    #: produced `geometry`; its own local-frame solid is deterministically regenerable with
+    #: `generate_geometry(validated_member)`, so no inverse transform of the project-space
+    #: solid is ever needed. `quantity` is the persisted member row's own quantity, carried
+    #: verbatim — None when the row carried none, never defaulted here. Both fields are
+    #: excluded from equality/repr so every existing construction, comparison and connection
+    #: builder is unchanged.
+    validated_member: ValidatedSteelMember | None = field(default=None, compare=False, repr=False)
+    quantity: int | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass

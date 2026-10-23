@@ -35,7 +35,17 @@ The value stored is J45's durable Storage object identity,
 `<user_id>/<project_id>/<connection_id>/fabrication.pdf`, and nothing else. The
 caller supplies both the identifiers and the path, and the path must EQUAL what
 `app.production_fabrication_artifact.durable_object_path` derives from those
-identifiers. That equality is the whole safety property, and it is what makes a
+identifiers. `connection_id` may be the review-instance-scoped segment produced
+by `connection_artifact_segment` (M67G), in which case the derived identity is
+the instance/revision-scoped object; the equality rule is unchanged.
+
+THE COLUMN IS A PROJECT-LEVEL LAST-WRITE SLOT, NOT AN INSTANCE REFERENCE
+-----------------------------------------------------------------------
+`projects.fab_drawings_pdf_path` holds ONE value for the whole project. Two
+review instances can each write a distinct, correctly attributed object, but the
+column can name only the most recent successful write. It must never be read as
+evidence of which instance/revision/package an artifact belongs to; the
+resolve response's `artifact_reference` (M67G) is the instance-scoped reference. That equality is the whole safety property, and it is what makes a
 local filesystem path impossible to store rather than merely discouraged: a
 generated file lives under a configured working directory as
 `<connection_id>-fabrication.pdf` and can never equal the durable identity, so a
@@ -144,6 +154,23 @@ def _rows(response):
     if isinstance(data, (list, tuple)):
         return tuple(data)
     return (data,)
+
+
+def read_fabrication_pointer(*, project_id: object, client: Any = None) -> str | None:
+    """The project row's current pointer value, or None when no row states one.
+
+    This is a READ of the project-level last-write convenience. It is used only to
+    recover whether a PRIOR connection was the last successful pointer write before a
+    later request overwrites it; it is never treated as per-connection attribution.
+    """
+    response = _client(client).table(POINTER_TABLE).select(POINTER_COLUMN).eq(
+        POINTER_ID_COLUMN, project_id).execute()
+    rows = _rows(response)
+    if not rows:
+        return None
+    row = rows[0]
+    value = row.get(POINTER_COLUMN) if hasattr(row, "get") else None
+    return value if isinstance(value, str) and value else None
 
 
 def record_fabrication_pointer(

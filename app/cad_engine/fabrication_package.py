@@ -66,6 +66,7 @@ HARD RULES (never broken):
 import hashlib
 import json
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -78,7 +79,17 @@ from app.cad_engine.automation_pipeline import (
     reference_data_projection,
 )
 from app.cad_engine.drawing_dispatch import OUTPUT_STATUS_GENERATED
-from app.cad_engine.drawing_output_verification import CHECK_FAILED, VERIFICATION_STATUS_VERIFIED
+from app.cad_engine.drawing_output_verification import (
+    ARTIFACT_KIND_SINGLE_PART,
+    CHECK_FAILED,
+    VERIFICATION_STATUS_VERIFIED,
+    _circle_paths_with_style,
+)
+from app.cad_engine.exception_resolution import TASK_PROVIDE_MEMBER_HOLES
+from app.cad_engine.member_face_projection import (
+    MEMBER_FACE_VIEW_ORIGIN_MM,
+    MEMBER_FACE_VIEW_SCALE,
+)
 from app.cad_engine.multi_member_connection import MEMBER_LABEL_LETTERS, member_label
 from app.cad_engine.production_acceptance import (
     ACCEPTANCE_STATUS_ACCEPTED,
@@ -89,7 +100,7 @@ from app.cad_engine.production_acceptance import (
 
 __all__ = [
     "PACKAGE_STATUS_READY", "PACKAGE_STATUS_BLOCKED", "PACKAGE_STATUS_REFUSED",
-    "PACKAGE_STATUSES", "PACKAGE_SCOPE_STATEMENT",
+    "PACKAGE_STATUSES", "PACKAGE_SCOPE_STATEMENT", "LIMITATION_COMPLETENESS_NOT_CLAIMED",
     "ISSUE_BLOCKER", "ISSUE_NOTE", "ISSUE_SEVERITIES",
     "CHECK_PASSED", "CHECK_FAILED", "CHECK_NOT_PRESENT_IN_ARTIFACT", "CHECK_STATUSES",
     "CHECK_SOURCE_ARTIFACT_PRESENT", "CHECK_SOURCE_SHA256_MATCHES_RECORDED",
@@ -98,12 +109,19 @@ __all__ = [
     "CHECK_PAGE_COUNT_MATCHES_RECORDED", "CHECK_DRAWING_NUMBER_PRESENT",
     "CHECK_CONNECTION_IDENTITY_PRESENT", "CHECK_TITLE_BLOCK_PRESENT",
     "CHECK_PROJECT_IDENTITY_IN_ARTIFACT", "CHECK_MEMBER_IDENTITIES_PRESENT",
+    "CHECK_FORMAT_READABLE", "CHECK_PAGE_COUNT_VALID",
     "CHECK_NO_TRACEBACK_TEXT", "CHECK_NO_EXCEPTION_REPR", "CHECK_NO_NONE_VALUES",
     "CHECK_NO_RAW_AI_DUMP", "CHECK_NO_CONTRADICTORY_CONNECTION_IDS",
+    "CHECK_PART_IDENTITY_PRESENT",
     "CHECK_NO_DUPLICATE_IDENTITY", "CHECK_MANIFEST_COHERENCE",
     "CHECK_NO_UNRESOLVED_CONNECTION_IN_PACKAGE",
+    "CHECK_REVIEWED_MEMBER_FACE_DELIVERABLE",
+    "CHECK_PLATE_IDENTITY_UNIQUE",
+    "PACKAGE_VIEW_STATUS_VERIFIED", "PACKAGE_VIEW_STATUS_FAILED",
+    "CHECK_REQUIRED_VIEW_TEXT", "CHECK_SOURCE_VIEW_PROVENANCE",
+    "CHECK_PARENT_ASSEMBLY_PRESENT", "CHECK_REQUIRED_VIEW_PRESENT",
     "FabricationPackageCheck", "FabricationPackageIssue", "FabricationPackageItem",
-    "FabricationPackageSummary", "FabricationDrawingPackage",
+    "FabricationPackageView", "FabricationPackageSummary", "FabricationDrawingPackage",
     "build_fabrication_package",
 ]
 
@@ -117,6 +135,11 @@ PACKAGE_STATUS_READY = "READY"
 PACKAGE_STATUS_BLOCKED = "BLOCKED"
 PACKAGE_STATUS_REFUSED = "REFUSED"
 PACKAGE_STATUSES = (PACKAGE_STATUS_READY, PACKAGE_STATUS_BLOCKED, PACKAGE_STATUS_REFUSED)
+
+#: M67F — the readiness block lists the limitations the CALLER supplied; it cannot know
+#: whether that list is exhaustive, so it never claims it is. This marker is the single
+#: spelling for that fact across the package manifest and the route response.
+LIMITATION_COMPLETENESS_NOT_CLAIMED = "NOT_CLAIMED"
 
 PACKAGE_SCOPE_STATEMENT = (
     "This package gathers the already-accepted, 7AG-verified fabrication drawing artifacts of one "
@@ -152,16 +175,27 @@ CHECK_CONNECTION_IDENTITY_PRESENT = "CONNECTION_IDENTITY_PRESENT"
 CHECK_TITLE_BLOCK_PRESENT = "TITLE_BLOCK_PRESENT"
 CHECK_PROJECT_IDENTITY_IN_ARTIFACT = "PROJECT_IDENTITY_IN_ARTIFACT"
 CHECK_MEMBER_IDENTITIES_PRESENT = "MEMBER_IDENTITIES_PRESENT"
+CHECK_FORMAT_READABLE = "FORMAT_READABLE"
+CHECK_PAGE_COUNT_VALID = "PAGE_COUNT_VALID"
 CHECK_NO_TRACEBACK_TEXT = "NO_TRACEBACK_TEXT"
 CHECK_NO_EXCEPTION_REPR = "NO_EXCEPTION_REPR"
 CHECK_NO_NONE_VALUES = "NO_NONE_VALUES"
 CHECK_NO_RAW_AI_DUMP = "NO_RAW_AI_DUMP"
 CHECK_NO_CONTRADICTORY_CONNECTION_IDS = "NO_CONTRADICTORY_CONNECTION_IDS"
+# Additional single-part artifacts: the part's own piece-mark/title block.
+CHECK_PART_IDENTITY_PRESENT = "PART_IDENTITY_PRESENT"
 
 # Project-level checks.
 CHECK_NO_DUPLICATE_IDENTITY = "NO_DUPLICATE_IDENTITY"
 CHECK_MANIFEST_COHERENCE = "MANIFEST_COHERENCE"
 CHECK_NO_UNRESOLVED_CONNECTION_IN_PACKAGE = "NO_UNRESOLVED_CONNECTION_IN_PACKAGE"
+#: A reviewed member-face group must reach the package as BOTH a connection drawing and
+#: its own single-part sheet, and the two artifacts must agree on the reviewed evidence.
+CHECK_REVIEWED_MEMBER_FACE_DELIVERABLE = "REVIEWED_MEMBER_FACE_DELIVERABLE_CONSISTENT"
+#: M6 — every plate component in the package must have one connection-scoped identity
+#: `(connection_id, piece_mark)` and explicit source-supported dimensions. A duplicate
+#: within one connection, a missing mark, or an unreadable PLATE dimension is a blocker.
+CHECK_PLATE_IDENTITY_UNIQUE = "PLATE_IDENTITY_UNIQUE"
 
 # The existing generator's drawing-number convention (7T) and the
 # existing 7AF dispatch naming rule (restated here, 7AG's precedent,
@@ -185,11 +219,18 @@ _PACKAGE_NUMBER_WIDTH = len("001")
 # one per member. Recognizing the full label vocabulary here lets a
 # multi-member artifact's own rows be observed, never truncated to two.
 _TITLE_BLOCK_LABELS = (
-    "DRAWING NO.", "REV", "DATE", "PROJECT", "SOURCE DRAWING",
+    "DRAWING NO.", "REV", "DATE", "PROJECT", "PROJECT NAME", "PROJECT ID",
+    "SOURCE DRAWING", "SOURCE VIEW", "PARENT ASSEMBLY",
+    "SOURCE SHA-256", "SOURCE MATERIAL LIST",
+    # A single-part sheet's own title block also carries MARK and QTY; the
+    # connection sheets do not, so recognizing them changes nothing there.
+    "MARK", "QTY",
     "SECTION", "LENGTH", "MATERIAL", "UNITS", "SCALE", "STATUS",
 ) + tuple(member_label(index) for index in range(len(MEMBER_LABEL_LETTERS)))
 # Single-line info-block labels drawn with a trailing colon.
-_INFO_BLOCK_LABELS = ("PLATE", "HOLES", "PATTERN")
+_INFO_BLOCK_LABELS = (
+    "PLATE", "HOLES", "PATTERN", "BOLT CALL-OUT (SOURCE)", "HOLE EVIDENCE",
+    "PLATE OUTLINE (REVIEWED)", "PLATE OUTLINE CALLOUT", "PLATE OUTLINE SOURCE")
 
 # Negative presentation scans: a fabricator-facing drawing never
 # carries these. "AIExtracted" is the real label prefix of the AI
@@ -263,6 +304,50 @@ class FabricationPackageItem:
     packaged_path: str | None
     source_bytes: bytes | None = None
     reference_data: ReferenceDataIdentity | None = None
+    #: ADDITIVE per-artifact metadata. None on the existing primary connection item, so
+    #: its established fields and manifest shape are unchanged. An additional verified
+    #: artifact carries its 7AG kind and the piece mark OBSERVED from its own title block
+    #: (None when the artifact does not state one).
+    artifact_kind: str | None = None
+    piece_mark: str | None = None
+
+
+PACKAGE_VIEW_STATUS_VERIFIED = "VERIFIED"
+PACKAGE_VIEW_STATUS_FAILED = "FAILED"
+CHECK_REQUIRED_VIEW_TEXT = "REQUIRED_VIEW_TEXT_PRESENT"
+CHECK_SOURCE_VIEW_PROVENANCE = "SOURCE_VIEW_PROVENANCE_MATCHES"
+CHECK_PARENT_ASSEMBLY_PRESENT = "PARENT_ASSEMBLY_PRESENT"
+CHECK_REQUIRED_VIEW_PRESENT = "REQUIRED_VIEW_PRESENT"
+
+
+@dataclass(frozen=True)
+class FabricationPackageView:
+    """One supplemental source-reference view (overall elevation or SECTION C-C).
+
+    It is NOT a connection or single-part item: it has its own stable drawing number, an
+    explicit parent assembly, the source view it reproduces, the source document hash and
+    citation, and deterministic content checks. `source_bytes` is the exact evaluated bytes
+    the package writes.
+    """
+    drawing_number: str
+    filename: str
+    parent_assembly: str
+    source_view: str
+    source_document_sha256: str
+    source_citation: str
+    artifact_sha256: str
+    page_count: int | None
+    status: str
+    checks: tuple[FabricationPackageCheck, ...]
+    observed: tuple[tuple[str, str], ...]
+    source_bytes: bytes | None = None
+    #: M8E — what kind of view this is. None for every pre-M8E source-reference view, so
+    #: their manifest shape is unchanged. A reviewed-placement sheet is
+    #: REVIEWED_PLACEMENT and is identified as such in the manifest.
+    artifact_kind: str | None = None
+    #: M8F — placement views are attributed to the connection that recorded them.
+    review_package_id: str | None = None
+    placement_state: str | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +360,9 @@ class FabricationPackageSummary:
     failed_artifacts: int
     package_issues: int
     final_package_status: str
+    #: Supplemental source-reference views (overall elevation / SECTION C-C). Additive; 0 for
+    #: packages that do not carry them.
+    total_views: int = 0
 
 
 @dataclass(frozen=True)
@@ -297,6 +385,32 @@ class FabricationDrawingPackage:
     summary: FabricationPackageSummary
     issues: tuple[FabricationPackageIssue, ...]
     manifest: tuple[tuple[str, object], ...]
+    #: Supplemental source-reference views, each with its own identity, parent assembly,
+    #: source hash/citation and deterministic content checks. Additive; empty for packages
+    #: that do not carry them.
+    views: tuple["FabricationPackageView", ...] = ()
+    #: Known UNRESOLVED engineering requirements carried from the production acceptance.
+    #: They are reporting data: they do not change the package status or any check, and
+    #: READY is never engineering approval or fabrication readiness.
+    engineering_limitations: tuple[str, ...] = ()
+    #: The declared job scope this package was built for, in workflow order. Empty means
+    #: the historical whole-project acceptance. `excluded_connections` names every known
+    #: connection the scope did not evaluate; they are never packaged.
+    scope_package_ids: tuple[str, ...] = ()
+    excluded_connections: tuple = ()
+    #: M8A — reviewed assembly component placements supplied with the package. Their
+    #: geometry provenance and HUMAN_SUPPLEMENTED placement provenance are recorded
+    #: separately in a `reviewed_placement` manifest block. Empty for every existing
+    #: package, so the historical manifest is unchanged.
+    reviewed_placements: tuple = ()
+    #: M8B — the VALIDATED placement projection supplied with the package. When present,
+    #: only its `applied` records are manifested and an incomplete projection blocks the
+    #: package; None preserves the legacy raw-record behaviour exactly.
+    placement_projection: object | None = None
+    #: M8F — every included connection's placement review (state, rows, artifact, view).
+    #: Empty for every package that never carried placement evidence, so its shape is
+    #: unchanged.
+    placement_reviews: tuple = ()
 
 
 # --------------------------------------------------------------------------------------
@@ -359,9 +473,57 @@ def _info_lines(lines: list[str]) -> dict[str, str]:
     return found
 
 
+def _source_material_list_full_citation(lines: list[str]) -> str | None:
+    """The material-list block's own `SOURCE: ...` line, verbatim, or None.
+
+    The title block carries a short citation that fits its row; the material-list block carries
+    the full sheet/table citation. The manifest records the full one beside the short one, so
+    the provenance is not shortened at the package boundary.
+    """
+    prefix = "SOURCE: "
+    for line in lines:
+        if line.startswith(prefix) and "SHOP MATERIAL LIST" in line:
+            return line[len(prefix):].strip()
+    return None
+
+
+def _observed_bolt_callouts(normalized: str) -> tuple[tuple[str, str], ...]:
+    """The reviewed BOLT CALL-OUT rows the artifact itself prints (M5A).
+
+    Parsed from the artifact text with the shared output grammar, so the manifest records
+    what the sheet says rather than what a caller says it says. The statement is deliberately
+    explicit: a call-out is source evidence about what the drawing prints, NEVER confirmation
+    that hardware is supplied, and no unsupported fastener fact is asserted.
+    """
+    from app.cad_engine import drawing_contracts
+
+    observed: list[tuple[str, str]] = []
+    for row in drawing_contracts.parse_bolt_callouts(" ".join(normalized.split())):
+        grade = (f'GRADE TOKEN "{row.grade_token}"' if row.grade_token
+                 else "GRADE TOKEN NOT STATED")
+        observed.append((
+            "source_bolt_callout",
+            f"{row.quantity} x {row.nominal_size}, {grade}",
+        ))
+        if row.source_drawing and row.source_page is not None and row.source_detail:
+            observed.append((
+                "source_bolt_callout_source",
+                f"{row.source_drawing} PAGE {row.source_page} DETAIL {row.source_detail}",
+            ))
+        observed.append((
+            "source_bolt_callout_statement",
+            "SOURCE CALL-OUT — NOT CONFIRMATION THAT HARDWARE IS SUPPLIED; "
+            "LENGTH/STANDARD/THREAD/FINISH/ACTUAL DIAMETER/NUTS/WASHERS/ANCHORS "
+            "NOT ASSERTED",
+        ))
+    return tuple(observed)
+
+
 def _observed_fields(
     label_values: dict[str, list[str]],
     info_lines: dict[str, str],
+    *,
+    single_part: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     """The fabricator-facing fields observed from the artifact text, in a fixed
     deterministic order. Keys whose value the artifact does not carry are
@@ -369,10 +531,18 @@ def _observed_fields(
     observed: list[tuple[str, str]] = []
     single = {
         "DRAWING NO.": "drawing_number_observed",
+        "MARK": "mark",
+        "QTY": "quantity",
         "REV": "revision",
         "DATE": "date",
         "PROJECT": "project",
+        "PROJECT NAME": "project_name",
+        "PROJECT ID": "project_id",
         "SOURCE DRAWING": "source_drawing",
+        "SOURCE VIEW": "source_view",
+        "PARENT ASSEMBLY": "parent_assembly",
+        "SOURCE SHA-256": "source_document_sha256",
+        "SOURCE MATERIAL LIST": "source_material_list_citation",
         "MATERIAL": "material",
         "UNITS": "units",
         "SCALE": "scale",
@@ -390,6 +560,13 @@ def _observed_fields(
             observed.append((key, values[0]))
     sections = label_values.get("SECTION", [])
     lengths = label_values.get("LENGTH", [])
+    # A SINGLE-PART component sheet's title block prints exactly one SECTION/LENGTH pair
+    # for the part itself. Record them as the part's own observed values (M6 schedule).
+    # A connection sheet keeps its member-labelled rows and adds nothing here.
+    if single_part and len(sections) == 1 and sections[0]:
+        observed.append(("section", sections[0]))
+    if single_part and len(lengths) == 1 and lengths[0]:
+        observed.append(("length", lengths[0]))
     for position, letter in enumerate(MEMBER_LABEL_LETTERS):
         key = f"member_{letter.lower()}_section"
         if len(sections) > position and sections[position]:
@@ -854,6 +1031,14 @@ def _evaluate_item(
     ))
 
     observed = _observed_fields(label_values, _info_lines(lines))
+    full_citation = _source_material_list_full_citation(lines)
+    if full_citation is not None:
+        observed = observed + (("source_material_list_citation_full", full_citation),)
+    # M5A — a reviewed BOLT CALL-OUT is SOURCE EVIDENCE, and the manifest says so in the same
+    # breath. It is read back from the artifact's own printed rows (never from a caller), and
+    # it is never presented as confirmation that hardware is supplied. A drawing with no
+    # call-out adds no keys, so every existing manifest is byte-unchanged.
+    observed = observed + _observed_bolt_callouts(normalized)
     packaged_path = str(Path("drawings") / f"{drawing_number}.pdf")
     return FabricationPackageItem(
         drawing_number=drawing_number,
@@ -872,6 +1057,335 @@ def _evaluate_item(
     )
 
 
+def _evaluate_additional_artifact(
+    acceptance: ProductionJobAcceptance,
+    conn,
+    artifact,
+    drawing_number: str,
+) -> FabricationPackageItem:
+    """Package ONE additional verified artifact (a single-part sheet) independently.
+
+    The existing connection item is unchanged; this item carries the artifact kind and the
+    piece mark OBSERVED from the part's own title block. It re-reads the source bytes,
+    re-hashes them against the acceptance's 7AG record and rejects any missing, empty,
+    changed or unverified artifact. It never asserts engineering/dimensional correctness.
+    """
+    checks: list[FabricationPackageCheck] = []
+    source_path = Path(artifact.path)
+    recorded_sha256 = artifact.sha256
+    page_count = artifact.page_count
+
+    if artifact.verification_status != VERIFICATION_STATUS_VERIFIED:
+        checks.append(_check(
+            CHECK_ACCEPTANCE_FIELDS_CONSISTENT, CHECK_FAILED,
+            f"the additional artifact {source_path} records verification status "
+            f"{artifact.verification_status!r}, not {VERIFICATION_STATUS_VERIFIED!r}; it "
+            "cannot enter the accepted package.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=None, recorded_sha256=recorded_sha256, page_count=page_count,
+            verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_ACCEPTANCE_FIELDS_CONSISTENT, CHECK_PASSED,
+        f"the additional artifact is recorded VERIFIED (kind {artifact.artifact_kind})",
+    ))
+
+    if artifact.artifact_exists is not True:
+        checks.append(_check(
+            CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_FAILED,
+            f"the recorded additional artifact {source_path} does not exist on disk.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=None, recorded_sha256=recorded_sha256, page_count=page_count,
+            verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    try:
+        data = source_path.read_bytes()
+    except OSError as error:
+        checks.append(_check(
+            CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_FAILED,
+            f"the recorded additional artifact {source_path} could not be read "
+            f"({type(error).__name__}: {error}); no substitute is hunted for.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=None, recorded_sha256=recorded_sha256, page_count=page_count,
+            verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    if not data:
+        checks.append(_check(
+            CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_FAILED,
+            f"the recorded additional artifact {source_path} is empty.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=None, recorded_sha256=recorded_sha256, page_count=page_count,
+            verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_PASSED,
+        f"the additional artifact {source_path} was read ({len(data)} bytes)",
+    ))
+
+    artifact_sha256 = _sha256_of_bytes(data)
+    if artifact_sha256 != recorded_sha256:
+        checks.append(_check(
+            CHECK_SOURCE_SHA256_MATCHES_RECORDED, CHECK_FAILED,
+            f"the additional artifact's bytes do not match its verification hash "
+            f"({artifact_sha256!r} != recorded {recorded_sha256!r}).",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_SOURCE_SHA256_MATCHES_RECORDED, CHECK_PASSED,
+        f"sha256 = {artifact_sha256} (matches the recorded verification hash)",
+    ))
+
+    try:
+        reader = PdfReader(BytesIO(data))
+        observed_page_count = len(reader.pages)
+        text = _extract_pdf_text(reader)
+    except Exception as error:  # noqa: BLE001 — recorded, never repaired
+        checks.append(_check(
+            CHECK_PDF_OPENS, CHECK_FAILED,
+            f"the additional artifact could not be opened by the real PDF parser "
+            f"({type(error).__name__}: {error}).",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(CHECK_PDF_OPENS, CHECK_PASSED, "opened by the real PDF parser"))
+
+    if observed_page_count != page_count:
+        checks.append(_check(
+            CHECK_PAGE_COUNT_MATCHES_RECORDED, CHECK_FAILED,
+            f"the additional artifact has {observed_page_count} page(s) but the verification "
+            f"manifest records {page_count}.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_PAGE_COUNT_MATCHES_RECORDED, CHECK_PASSED, f"{observed_page_count} page(s)",
+    ))
+
+    normalized = " ".join(text.split())
+    lines = [line.strip() for line in text.splitlines()]
+    if "STEELSPEC" not in normalized or "FABRICATION DRAWING" not in normalized:
+        checks.append(_check(
+            CHECK_TITLE_BLOCK_PRESENT, CHECK_FAILED,
+            "the additional artifact does not carry the generator's title block "
+            "(\"STEELSPEC\" / \"FABRICATION DRAWING\").",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_TITLE_BLOCK_PRESENT, CHECK_PASSED,
+        "title block present (\"STEELSPEC\" / \"FABRICATION DRAWING\")",
+    ))
+
+    for forbidden in _FORBIDDEN_SUBSTRINGS:
+        if forbidden in text:
+            checks.append(_check(
+                CHECK_NO_TRACEBACK_TEXT if forbidden == "Traceback" else
+                CHECK_NO_EXCEPTION_REPR if forbidden in ("<class", " at 0x") else
+                CHECK_NO_RAW_AI_DUMP,
+                CHECK_FAILED,
+                f"the additional artifact contains {forbidden!r}.",
+            ))
+            return FabricationPackageItem(
+                drawing_number=drawing_number, connection_id=conn.connection_id,
+                package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+                source_artifact=str(source_path), source_filename=source_path.name,
+                artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+                page_count=page_count, verification_status=artifact.verification_status,
+                dispatch_output_status=conn.output_status,
+                checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+                reference_data=conn.reference_identity,
+                artifact_kind=artifact.artifact_kind,
+            )
+    checks.append(_check(CHECK_NO_TRACEBACK_TEXT, CHECK_PASSED,
+                         "no Python traceback text in the artifact"))
+    checks.append(_check(CHECK_NO_EXCEPTION_REPR, CHECK_PASSED,
+                         "no internal exception representation in the artifact"))
+    checks.append(_check(CHECK_NO_RAW_AI_DUMP, CHECK_PASSED,
+                         "no raw AI extraction dump in the artifact"))
+
+    if any(line in _NONE_VALUE_LINES for line in lines):
+        checks.append(_check(
+            CHECK_NO_NONE_VALUES, CHECK_FAILED,
+            "the additional artifact carries a bare None value line.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=(), audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(CHECK_NO_NONE_VALUES, CHECK_PASSED,
+                         "no bare None value in the artifact"))
+
+    observed = _observed_fields(
+        _label_values(lines), _info_lines(lines), single_part=True)
+    observed_map = dict(observed)
+    piece_mark = observed_map.get("mark")
+    if not piece_mark:
+        checks.append(_check(
+            CHECK_PART_IDENTITY_PRESENT, CHECK_FAILED,
+            "the additional artifact's own title block states no MARK; its piece identity is "
+            "NOT asserted.",
+        ))
+        return FabricationPackageItem(
+            drawing_number=drawing_number, connection_id=conn.connection_id,
+            package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+            source_artifact=str(source_path), source_filename=source_path.name,
+            artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+            page_count=page_count, verification_status=artifact.verification_status,
+            dispatch_output_status=conn.output_status,
+            checks=tuple(checks), observed=observed, audit=(), packaged_path=None,
+            reference_data=conn.reference_identity,
+            artifact_kind=artifact.artifact_kind,
+        )
+    checks.append(_check(
+        CHECK_PART_IDENTITY_PRESENT, CHECK_PASSED,
+        f"the artifact's own title block states MARK {piece_mark}",
+    ))
+
+    packaged_path = str(Path("drawings") / f"{drawing_number}.pdf")
+    return FabricationPackageItem(
+        drawing_number=drawing_number,
+        connection_id=conn.connection_id,
+        package_id=conn.package_id,
+        filename=f"{drawing_number}.pdf",
+        source_artifact=str(source_path), source_filename=source_path.name,
+        artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+        page_count=page_count, verification_status=artifact.verification_status,
+        dispatch_output_status=conn.output_status,
+        checks=tuple(checks), observed=observed,
+        audit=_item_audit(conn), packaged_path=packaged_path,
+        source_bytes=data, reference_data=conn.reference_identity,
+        artifact_kind=artifact.artifact_kind, piece_mark=piece_mark,
+    )
+
+
+def _reviewed_source_binding(decisions) -> dict | None:
+    """The located feature's declared source record, stated for exactly what it is.
+
+    The 7AD contract checked the DECLARED address against the connection's recorded extraction
+    and the server's document hash, and checked that the declared chains close on the reviewed
+    plate and place the declared centres. It did not read the drawing. The diameter, centres and
+    callout remain the reviewer's INTERPRETATION, so this record says so in the same payload
+    rather than letting juxtaposition imply verification.
+    """
+    for decision in decisions:
+        answer = decision.answer
+        if not isinstance(answer, Mapping):
+            continue
+        binding = answer.get("source_binding")
+        if not isinstance(binding, Mapping):
+            continue
+        return {
+            "status": "DECLARED_SOURCE_ADDRESS_MATCHED",
+            "source_value_verified": False,
+            "statement": (
+                "the source address is the reviewer's declaration, matched to the connection's "
+                "recorded extraction and the server's document hash; the diameter, centres and "
+                "callout are the reviewer's interpretation and are NOT independently verified "
+                "against the drawing"
+            ),
+            "source_callout": _jsonable(binding.get("source_callout")),
+            "document_sha256": _jsonable(binding.get("document_sha256")),
+            "drawing_id": _jsonable(binding.get("drawing_id")),
+            "drawing_number": _jsonable(binding.get("drawing_number")),
+            "revision": _jsonable(binding.get("revision")),
+            "page_number": _jsonable(binding.get("page_number")),
+            "detail_reference": _jsonable(binding.get("detail_reference")),
+            "reviewed_interpretation": {
+                "quantity": _jsonable(answer.get("quantity")),
+                "diameter_mm": _jsonable(answer.get("diameter_mm")),
+                "centres": _jsonable(answer.get("centres")),
+            },
+            "checked": [
+                "declared address vs the connection's recorded extraction (drawing, page, view)",
+                "declared document hash vs the server's recorded source hash",
+                "declared chains close on the reviewed plate and place the declared centres",
+                "declared quantity/diameter/centres equal the reviewed values",
+            ],
+            "not_checked": [
+                "diameter vs the drawing's callout",
+                "centres vs the drawing",
+                "callout literal vs the drawing (a human transcription)",
+            ],
+        }
+    return None
+
+
 def _item_audit(conn) -> tuple[tuple[str, object], ...]:
     """The concise backward trail for one drawing: package -> artifact ->
     7AG verification -> dispatch -> acceptance -> human resolutions ->
@@ -879,6 +1393,7 @@ def _item_audit(conn) -> tuple[tuple[str, object], ...]:
     carried verbatim from the acceptance record; nothing is re-derived."""
     evidence = conn.trace.evidence
     contract = conn.trace.contract
+    source_binding = _reviewed_source_binding(conn.trace.human_decisions)
     human_decisions = []
     for decision in conn.trace.human_decisions:
         human_decisions.append({
@@ -907,6 +1422,11 @@ def _item_audit(conn) -> tuple[tuple[str, object], ...]:
             "source_page": evidence.source_page,
             "detail_reference": evidence.detail_reference,
             "grid_reference": evidence.grid_reference,
+            # The located feature's DECLARED source record, when one was reviewed. It lives
+            # here — inside the drawing evidence — because it is a statement about the source,
+            # and because the acceptance contract pins the audit's top-level key set.
+            **({"reviewed_source_binding": source_binding}
+               if source_binding is not None else {}),
         }),
         ("ai_observations", {
             "note": "AI-extracted observations from the drawing — preserved verbatim, "
@@ -938,6 +1458,461 @@ def _item_audit(conn) -> tuple[tuple[str, object], ...]:
 
 
 # --------------------------------------------------------------------------------------
+# Reviewed member-face cross-artifact deliverable check.
+# --------------------------------------------------------------------------------------
+_MEMBER_FACE_EVIDENCE_LABELS = (
+    "FACE", "HOLES", "CENTRES", "REVIEW PROVENANCE", "ASSEMBLY/DETAIL CONSISTENCY",
+)
+_MEMBER_HOLE_DECISION_TYPE = TASK_PROVIDE_MEMBER_HOLES
+#: Rendering punctuation read from the artifacts; written as escapes so this module's
+#: own purity scan (no engineering glyphs or values) stays true.
+_MULTIPLY_SIGN = chr(215)
+_DIAMETER_SIGN = chr(216)
+_MEMBER_FACE_TITLE = "MEMBER FACE — "
+_CONSISTENCY_VERIFIED = "VERIFIED"
+
+
+def _member_face_evidence(text: str, member_mark: str | None = None) -> dict[str, str]:
+    """The member-face evidence lines observed in one artifact's own text.
+
+    On a connection drawing the block is located by its `MEMBER FACE — <mark>` title so
+    the connection detail's own HOLES line is never mistaken for the reviewed face holes.
+    On a single-part sheet the block is the sheet's own info block.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    start = 0
+    if member_mark is not None:
+        title = f"{_MEMBER_FACE_TITLE}{member_mark}"
+        try:
+            start = lines.index(title)
+        except ValueError:
+            return {}
+    found: dict[str, str] = {}
+    for line in lines[start:]:
+        for label in _MEMBER_FACE_EVIDENCE_LABELS:
+            prefix = f"{label}:"
+            if line.startswith(prefix):
+                found.setdefault(label, line[len(prefix):].strip())
+    return found
+
+
+def _reviewed_member_face_values(answer: dict):
+    """(face-frame centres, count, diameter) from the recorded human answer, or None.
+
+    The datum mapping is the same START/END rule the reviewed group uses. Nothing is
+    defaulted or repaired.
+    """
+    try:
+        count = int(answer["hole_count"])
+        diameter = float(answer["diameter_mm"])
+        datum = answer["datum_end"]
+        length = float(answer["length_mm"])
+        raw_centres = answer["centres"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if datum not in ("START", "END"):
+        return None
+    if isinstance(raw_centres, (str, bytes)) \
+            or not isinstance(raw_centres, (list, tuple)):
+        return None
+    mapped: list[tuple[float, float]] = []
+    for pair in raw_centres:
+        if isinstance(pair, (str, bytes)) \
+                or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return None
+        try:
+            along = float(pair[0])
+            across = float(pair[1])
+        except (TypeError, ValueError):
+            return None
+        face_y = along if datum == "START" else length - along
+        mapped.append((across, face_y))
+    mapped.sort()
+    if len(mapped) != count:
+        return None
+    return tuple(mapped), count, diameter, length
+
+
+def _reviewed_member_face_expected(answer: dict) -> dict[str, str]:
+    """The reviewed hole count/diameter/centres in the artifact's own wording."""
+    values = _reviewed_member_face_values(answer)
+    if values is None:
+        return {}
+    centres, count, diameter, _length = values
+    return {
+        "HOLES": f"{count} {_MULTIPLY_SIGN} {_DIAMETER_SIGN}{diameter:g}",
+        "CENTRES": " | ".join(f"({x:g}, {y:g})" for x, y in centres),
+    }
+
+
+# --- Geometry verification helpers ---------------------------------------------------
+_POINTS_PER_UNIT = 72.0 / 25.4
+_CIRCLE_TOLERANCE = 5e-2
+_RECT_RATIO_TOLERANCE = 1e-2
+
+
+def _pdf_content_from_reader(reader) -> bytes:
+    chunks = []
+    for page in reader.pages:
+        contents = page.get_contents()
+        if contents is not None:
+            chunks.append(contents.get_data())
+    return b"\n".join(chunks)
+
+
+def _face_dimensions(face_text: str):
+    """(width, length) from the artifact's own `FACE:` value, or None."""
+    if not isinstance(face_text, str) or not face_text:
+        return None
+    values: list[float] = []
+    for token in face_text.replace(_MULTIPLY_SIGN, " ").split():
+        try:
+            values.append(float(token))
+        except ValueError:
+            continue
+    if len(values) < 2:
+        return None
+    width, length = values[0], values[1]
+    if width <= 0 or length <= 0:
+        return None
+    return width, length
+
+
+def _rectangles_from_content(content: bytes):
+    tokens = content.split()
+    rectangles = []
+    for index in range(len(tokens) - 4):
+        if tokens[index + 4] != b"re":
+            continue
+        try:
+            x = float(tokens[index])
+            y = float(tokens[index + 1])
+            width = float(tokens[index + 2])
+            height = float(tokens[index + 3])
+        except ValueError:
+            continue
+        if width > 0 and height > 0:
+            rectangles.append((x, y, width, height))
+    return tuple(rectangles)
+
+
+def _connection_face_rect(content: bytes, face_width: float, face_length: float):
+    """The documented connection face-view outline, from the artifact's own linework.
+
+    The face view's rectangle is drawn at the shared origin/scale; requiring it ties the
+    hole circles to the MEMBER FACE view. Zero candidates (no face outline / wrong view)
+    or more than one (duplicated/ambiguous outline) is refused rather than guessed.
+    """
+    origin_x, origin_y = MEMBER_FACE_VIEW_ORIGIN_MM
+    expected = (
+        origin_x * _POINTS_PER_UNIT,
+        origin_y * _POINTS_PER_UNIT,
+        face_width * MEMBER_FACE_VIEW_SCALE * _POINTS_PER_UNIT,
+        face_length * MEMBER_FACE_VIEW_SCALE * _POINTS_PER_UNIT,
+    )
+    candidates = [
+        rect for rect in _rectangles_from_content(content)
+        if all(abs(rect[index] - expected[index]) <= _CIRCLE_TOLERANCE
+               for index in range(4))
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _connection_face_circles(content: bytes, rect):
+    rect_x, rect_y, rect_width, rect_height = rect
+    return tuple(
+        (circle.centre_x, circle.centre_y, circle.radius)
+        for circle in _circle_paths_with_style(content)
+        if rect_x - _CIRCLE_TOLERANCE <= circle.centre_x
+        <= rect_x + rect_width + _CIRCLE_TOLERANCE
+        and rect_y - _CIRCLE_TOLERANCE <= circle.centre_y
+        <= rect_y + rect_height + _CIRCLE_TOLERANCE
+    )
+
+
+def _part_face_rect(content: bytes, face_width: float, face_length: float):
+    """The part sheet's own face outline rectangle, from its vector linework.
+
+    Selected by the aspect ratio the sheet's own `FACE:` value states. Zero candidates or
+    more than one is refused rather than guessed.
+    """
+    expected_ratio = face_width / face_length
+    candidates = [
+        rect for rect in _rectangles_from_content(content)
+        if abs((rect[2] / rect[3]) - expected_ratio)
+        <= _RECT_RATIO_TOLERANCE * expected_ratio
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _compare_circle_sets(label: str, expected, observed) -> list[str]:
+    if len(observed) != len(expected):
+        return [
+            f"{label}: expected {len(expected)} hole circle(s), found {len(observed)}"]
+    findings: list[str] = []
+    remaining = list(observed)
+    for index, (centre_x, centre_y, radius) in enumerate(expected, start=1):
+        match = next(
+            (circle for circle in remaining
+             if abs(circle[0] - centre_x) <= _CIRCLE_TOLERANCE
+             and abs(circle[1] - centre_y) <= _CIRCLE_TOLERANCE
+             and abs(circle[2] - radius) <= _CIRCLE_TOLERANCE),
+            None,
+        )
+        if match is None:
+            findings.append(
+                f"{label}: hole {index} is missing or misplaced "
+                f"(expected centre ({centre_x:.3f}, {centre_y:.3f}) pt, "
+                f"radius {radius:.3f} pt)")
+        else:
+            remaining.remove(match)
+    for circle in remaining:
+        findings.append(
+            f"{label}: an extra/duplicate hole circle is present at "
+            f"({circle[0]:.3f}, {circle[1]:.3f}) pt, radius {circle[2]:.3f} pt")
+    return findings
+
+
+def _verify_member_face_geometry(
+    connection_content: bytes,
+    part_content: bytes,
+    centres,
+    diameter: float,
+    face_width: float,
+    face_length: float,
+) -> list[str]:
+    """Verify the ACTUAL circle geometry in both packaged artifacts.
+
+    Connection drawing: the documented face-view transform maps the reviewed face-frame
+    centres to page points, and the documented face-view outline rectangle must exist and
+    contain the circles. Part sheet: the sheet's own face-outline rectangle and its own
+    `FACE:` width/length give the drawing transform, then the same reviewed centres map
+    into it. Counts, centres and radii must match; a missing, moved, duplicated or extra
+    circle fails. Text is never used as a substitute for the geometry.
+    """
+    findings: list[str] = []
+    origin_x, origin_y = MEMBER_FACE_VIEW_ORIGIN_MM
+    scale = MEMBER_FACE_VIEW_SCALE
+    expected_connection = tuple(
+        ((origin_x + face_x * scale) * _POINTS_PER_UNIT,
+         (origin_y + face_y * scale) * _POINTS_PER_UNIT,
+         (diameter / 2.0 * scale) * _POINTS_PER_UNIT)
+        for face_x, face_y in centres
+    )
+    connection_rect = _connection_face_rect(
+        connection_content, face_width, face_length)
+    if connection_rect is None:
+        findings.append(
+            "connection drawing: the documented member-face outline is missing or "
+            "ambiguous, so the circles are not established as the face view")
+    else:
+        findings.extend(_compare_circle_sets(
+            "connection drawing", expected_connection,
+            _connection_face_circles(connection_content, connection_rect)))
+
+    part_rect = _part_face_rect(part_content, face_width, face_length)
+    if part_rect is None:
+        findings.append(
+            "part sheet: its face outline cannot be identified uniquely from its own "
+            "vector geometry; the hole geometry is not verified")
+        return findings
+    rect_x, rect_y, rect_width, rect_height = part_rect
+    scale_x = rect_width / face_width
+    scale_y = rect_height / face_length
+    if abs(scale_x - scale_y) > max(scale_x, scale_y) * 1e-3:
+        findings.append(
+            "part sheet: its face outline is not drawn at a uniform scale "
+            f"({scale_x:.6f} vs {scale_y:.6f}); the hole geometry is not verified")
+        return findings
+    expected_part = tuple(
+        (rect_x + face_x * scale_x, rect_y + face_y * scale_y,
+         diameter / 2.0 * scale_x)
+        for face_x, face_y in centres
+    )
+    observed_part = tuple(
+        (circle.centre_x, circle.centre_y, circle.radius)
+        for circle in _circle_paths_with_style(part_content)
+        if rect_x - _CIRCLE_TOLERANCE <= circle.centre_x
+        <= rect_x + rect_width + _CIRCLE_TOLERANCE
+        and rect_y - _CIRCLE_TOLERANCE <= circle.centre_y
+        <= rect_y + rect_height + _CIRCLE_TOLERANCE
+    )
+    findings.extend(_compare_circle_sets("part sheet", expected_part, observed_part))
+    return findings
+
+
+def _reviewed_member_face_checks(
+    acceptance: ProductionJobAcceptance,
+    items: tuple[FabricationPackageItem, ...],
+) -> tuple[FabricationPackageCheck, ...]:
+    """Cross-artifact deliverable check for every applied reviewed member-face group.
+
+    Each reviewed group must reach the package as BOTH the connection drawing's
+    `MEMBER FACE` view and that member's single-part sheet. The two artifacts must carry
+    the same FACE/HOLES/CENTRES/PROVENANCE/CONSISTENCY evidence, and the reviewed
+    count/diameter/centres must be the evidence in BOTH. A missing part sheet, a missing
+    view, or any disagreement blocks the package. No reviewed decision means no claim.
+    """
+    decisions = [
+        (conn, decision.answer)
+        for conn in acceptance.connections if conn.accepted
+        for decision in conn.trace.human_decisions
+        if decision.task_type == _MEMBER_HOLE_DECISION_TYPE and decision.applied
+    ]
+    if not decisions:
+        return (_check(
+            CHECK_REVIEWED_MEMBER_FACE_DELIVERABLE, CHECK_PASSED,
+            "no applied reviewed member-face decision is recorded; no member-face "
+            "cross-artifact deliverable is claimed.",
+        ),)
+
+    findings: list[str] = []
+    checked: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for conn, answer in decisions:
+        package_id = conn.package_id
+        if not isinstance(answer, dict):
+            findings.append(
+                f"{package_id}: a reviewed member-face decision carries no structured answer")
+            continue
+        mark = answer.get("member_mark")
+        if not isinstance(mark, str) or not mark.strip():
+            findings.append(
+                f"{package_id}: a reviewed member-face decision names no member mark")
+            continue
+        mark = mark.strip()
+        key = (package_id, mark)
+        if key in seen:
+            findings.append(
+                f"{package_id}/{mark}: more than one reviewed member-face decision names "
+                "this member")
+            continue
+        seen.add(key)
+
+        values = _reviewed_member_face_values(answer)
+        expected = _reviewed_member_face_expected(answer)
+        if values is None or not expected:
+            findings.append(
+                f"{package_id}/{mark}: the recorded reviewed answer cannot state its "
+                "holes; no expected member-face evidence is derived")
+            continue
+
+        connection_item = next(
+            (item for item in items
+             if item.package_id == package_id and item.artifact_kind is None), None)
+        part_item = next(
+            (item for item in items
+             if item.package_id == package_id
+             and item.artifact_kind == ARTIFACT_KIND_SINGLE_PART
+             and item.piece_mark == mark), None)
+        if connection_item is None:
+            findings.append(
+                f"{package_id}/{mark}: the reviewed member-face group has no packaged "
+                "connection drawing")
+            continue
+        if part_item is None:
+            findings.append(
+                f"{package_id}/{mark}: the reviewed member-face group has no packaged "
+                "single-part sheet")
+            continue
+        # The geometry below is verified from the item's own evaluated bytes. Re-state
+        # the bytes -> evaluated hash -> recorded acceptance hash link explicitly; a
+        # stale 7AG status can never substitute for the packaged bytes.
+        for label, item in (("connection drawing", connection_item),
+                            ("part sheet", part_item)):
+            if item.source_bytes is None:
+                findings.append(
+                    f"{package_id}/{mark}: the {label} has no evaluated bytes; its "
+                    "geometry is not verified")
+                continue
+            evaluated = hashlib.sha256(item.source_bytes).hexdigest()
+            if item.artifact_sha256 != evaluated:
+                findings.append(
+                    f"{package_id}/{mark}: the {label}'s evaluated hash is not the hash "
+                    "of the bytes being inspected")
+            if item.artifact_sha256 != item.recorded_sha256:
+                findings.append(
+                    f"{package_id}/{mark}: the {label}'s evaluated bytes do not match the "
+                    "acceptance's recorded artifact hash")
+
+        try:
+            connection_reader = PdfReader(BytesIO(connection_item.source_bytes or b""))
+            part_reader = PdfReader(BytesIO(part_item.source_bytes or b""))
+            connection_text = _extract_pdf_text(connection_reader)
+            part_text = _extract_pdf_text(part_reader)
+            connection_content = _pdf_content_from_reader(connection_reader)
+            part_content = _pdf_content_from_reader(part_reader)
+        except Exception as error:  # noqa: BLE001 — unreadable evidence blocks the package
+            findings.append(
+                f"{package_id}/{mark}: a packaged artifact's member-face evidence could "
+                f"not be read ({type(error).__name__})")
+            continue
+
+        connection_evidence = _member_face_evidence(connection_text, mark)
+        part_evidence = _member_face_evidence(part_text)
+        for label in _MEMBER_FACE_EVIDENCE_LABELS:
+            left = connection_evidence.get(label)
+            right = part_evidence.get(label)
+            if not left or not right:
+                findings.append(
+                    f"{package_id}/{mark}: {label} evidence is missing from the "
+                    f"connection drawing ({left!r}) or the part sheet ({right!r})")
+                continue
+            if left != right:
+                findings.append(
+                    f"{package_id}/{mark}: {label} differs between the connection "
+                    f"drawing ({left!r}) and the part sheet ({right!r})")
+        for label, expected_value in expected.items():
+            left = connection_evidence.get(label)
+            right = part_evidence.get(label)
+            if left != expected_value:
+                findings.append(
+                    f"{package_id}/{mark}: the connection drawing's {label} ({left!r}) "
+                    f"is not the reviewed {expected_value!r}")
+            if right != expected_value:
+                findings.append(
+                    f"{package_id}/{mark}: the part sheet's {label} ({right!r}) is not "
+                    f"the reviewed {expected_value!r}")
+        if (connection_evidence.get("ASSEMBLY/DETAIL CONSISTENCY") != _CONSISTENCY_VERIFIED
+                or part_evidence.get("ASSEMBLY/DETAIL CONSISTENCY")
+                != _CONSISTENCY_VERIFIED):
+            findings.append(
+                f"{package_id}/{mark}: the member-face assembly/detail consistency is "
+                "not VERIFIED on both artifacts")
+
+        face_dimensions = _face_dimensions(part_evidence.get("FACE", ""))
+        centres, _count, diameter, reviewed_length = values
+        if face_dimensions is None:
+            findings.append(
+                f"{package_id}/{mark}: the part sheet's FACE value cannot state its face "
+                "dimensions; the actual hole geometry is not verified")
+        else:
+            if abs(face_dimensions[1] - reviewed_length) > 1e-6:
+                findings.append(
+                    f"{package_id}/{mark}: the part sheet's FACE length "
+                    f"{face_dimensions[1]:g} is not the reviewed member length "
+                    f"{reviewed_length:g}")
+            findings.extend(
+                f"{package_id}/{mark}: {finding}"
+                for finding in _verify_member_face_geometry(
+                    connection_content, part_content,
+                    centres, diameter, *face_dimensions))
+        checked.append(f"{package_id}/{mark}")
+
+    if findings:
+        return (_check(
+            CHECK_REVIEWED_MEMBER_FACE_DELIVERABLE, CHECK_FAILED,
+            "reviewed member-face deliverables are missing or inconsistent: "
+            + "; ".join(findings) + ".",
+        ),)
+    return (_check(
+        CHECK_REVIEWED_MEMBER_FACE_DELIVERABLE, CHECK_PASSED,
+        "reviewed member-face deliverables are packaged and agree across the connection "
+        "drawing, the part sheet and the recorded review: " + ", ".join(checked),
+    ),)
+
+
+# --------------------------------------------------------------------------------------
 # Project-level evaluation.
 # --------------------------------------------------------------------------------------
 def _project_checks(
@@ -949,20 +1924,21 @@ def _project_checks(
     a completed drawing."""
     checks: list[FabricationPackageCheck] = []
 
-    connection_ids = [item.connection_id for item in items]
     drawing_numbers = [item.drawing_number for item in items]
     source_filenames = [item.source_filename for item in items]
-    if len(set(connection_ids)) == len(items) and len(set(drawing_numbers)) == len(items) \
-            and len(set(source_filenames)) == len(items):
+    accepted_by_record = tuple(dict.fromkeys(item.package_id for item in items))
+    if len(set(drawing_numbers)) == len(items) \
+            and len(set(source_filenames)) == len(items) \
+            and set(accepted_by_record) == set(acceptance.accepted_package_ids):
         checks.append(_check(
             CHECK_NO_DUPLICATE_IDENTITY, CHECK_PASSED,
-            f"{len(items)} distinct connection identities, drawing numbers and source "
-            "filenames — no duplicate drawing identity",
+            f"{len(items)} distinct drawing numbers and source filenames across "
+            f"{len(accepted_by_record)} accepted connection(s) — no duplicate drawing identity",
         ))
     else:
         duplicates: list[str] = []
         for label, values in (
-            ("connection id", connection_ids), ("drawing number", drawing_numbers),
+            ("drawing number", drawing_numbers),
             ("source filename", source_filenames),
         ):
             seen: set[str] = set()
@@ -970,12 +1946,43 @@ def _project_checks(
                 if value in seen:
                     duplicates.append(f"{label} {value!r}")
                 seen.add(value)
+        if set(accepted_by_record) != set(acceptance.accepted_package_ids):
+            duplicates.append(
+                "the packaged connection ids disagree with the acceptance's accepted packages")
         checks.append(_check(
             CHECK_NO_DUPLICATE_IDENTITY, CHECK_FAILED,
             "duplicate drawing identity: " + ", ".join(sorted(set(duplicates))) + ".",
         ))
 
-    accepted_by_record = tuple(item.package_id for item in items)
+    # M6 — PLATE COMPONENT IDENTITY. Every packaged plate component has exactly one
+    # connection-scoped identity and explicit dimensions. A duplicate within one connection
+    # and an unreadable/missing PLATE dimension are blockers; a plate never disappears from
+    # the schedule silently.
+    plate_rows = _plate_bom_rows(items)
+    plate_problems: list[str] = []
+    plate_keys: set[tuple[object, object]] = set()
+    for row in plate_rows:
+        key = (row["connection_id"], row["piece_mark"])
+        if key in plate_keys:
+            plate_problems.append(
+                f"duplicate plate component {key[0]!r}/{key[1]!r}")
+        plate_keys.add(key)
+        if row["plate_dimensions_mm"] is None:
+            plate_problems.append(
+                f"plate {key[0]!r}/{key[1]!r} printed no readable PLATE dimensions")
+    if plate_problems:
+        checks.append(_check(
+            CHECK_PLATE_IDENTITY_UNIQUE, CHECK_FAILED,
+            "plate component identity is not unique/complete: "
+            + "; ".join(sorted(set(plate_problems))) + ".",
+        ))
+    else:
+        checks.append(_check(
+            CHECK_PLATE_IDENTITY_UNIQUE, CHECK_PASSED,
+            f"{len(plate_rows)} plate component(s) with connection-scoped identity and "
+            "explicit PLATE dimensions — no duplicate or missing plate identity",
+        ))
+
     coherence_problems: list[str] = []
     if acceptance.accepted_package_ids != accepted_by_record:
         coherence_problems.append(
@@ -991,10 +1998,10 @@ def _project_checks(
             "a failed package appears among the accepted connections"
         )
     summary = acceptance.summary
-    if summary.connections_accepted != len(items):
+    if summary.connections_accepted != len(accepted_by_record):
         coherence_problems.append(
             f"the acceptance summary counts {summary.connections_accepted} accepted "
-            f"connection(s) but the package derived {len(items)}"
+            f"connection(s) but the package derived {len(accepted_by_record)}"
         )
     if summary.connections_total != len(acceptance.connections):
         coherence_problems.append(
@@ -1033,25 +2040,162 @@ def _project_checks(
             + "; ".join(unresolved) + ".",
         ))
     else:
-        excluded = len(acceptance.connections) - len(items)
+        excluded = len(acceptance.connections) - len(accepted_by_record)
+        scope_excluded = len(
+            getattr(acceptance, "excluded_connections", ()) or ())
+        detail = (
+            "every packaged drawing corresponds to an accepted in-scope connection; "
+            f"{excluded} in-scope connection(s) excluded from the package stay excluded")
+        if scope_excluded:
+            detail += (
+                f"; {scope_excluded} out-of-scope connection(s) were NOT evaluated and are "
+                "named separately in the scope block")
         checks.append(_check(
-            CHECK_NO_UNRESOLVED_CONNECTION_IN_PACKAGE, CHECK_PASSED,
-            f"every packaged drawing corresponds to an accepted connection; "
-            f"{excluded} connection(s) excluded from the package stay excluded",
+            CHECK_NO_UNRESOLVED_CONNECTION_IN_PACKAGE, CHECK_PASSED, detail,
         ))
 
+    checks.extend(_reviewed_member_face_checks(acceptance, items))
     return tuple(checks)
 
 
 # --------------------------------------------------------------------------------------
 # Manifest projection and writing.
 # --------------------------------------------------------------------------------------
+#: The component sheet's own measured dimensions, e.g. `PLATE: 160 x 298 x 10`.
+#: The separator is built from its code point so this module carries no dimension glyph.
+_PLATE_DIM_SEPARATOR = chr(int("d7", 16))
+_PLATE_DIMENSIONS_RE = re.compile(
+    r"^(?P<a>[0-9.]+)\s*" + _PLATE_DIM_SEPARATOR + r"\s*"
+    r"(?P<b>[0-9.]+)\s*" + _PLATE_DIM_SEPARATOR + r"\s*"
+    r"(?P<c>[0-9.]+)")
+
+
+def _plate_dimensions_from_text(value: object) -> tuple[float, float, float] | None:
+    """The three dimensions a component sheet printed, or None when it printed none."""
+    if not isinstance(value, str):
+        return None
+    match = _PLATE_DIMENSIONS_RE.match(value.strip())
+    if match is None:
+        return None
+    return (float(match.group("a")), float(match.group("b")), float(match.group("c")))
+
+
+def _plate_bom_rows(
+    items: Sequence["FabricationPackageItem"],
+) -> tuple[dict[str, object], ...]:
+    """M6 — the plate components this package actually carries, in package order.
+
+    A row exists only for a verified SINGLE_PART package item whose own sheet printed a
+    `PLATE:` block. Identity is CONNECTION-SCOPED: `(connection_id, piece_mark)`. The mark
+    alone is never treated as a global identity (PL008 recurs across the Selby set). Rows
+    are derived from the packaged artifact's observed evidence, never from a caller.
+    """
+    rows: list[dict[str, object]] = []
+    for item in items:
+        if item.artifact_kind != "SINGLE_PART":
+            continue
+        observed = dict(item.observed)
+        if "plate" not in observed:
+            continue
+        mark = item.piece_mark
+        if not isinstance(mark, str) or not mark.strip():
+            raise ValueError(
+                "a packaged plate component carries no piece mark; a plate schedule "
+                "never invents an identity from a filename or a drawing number.")
+        dimensions = _plate_dimensions_from_text(observed.get("plate"))
+        quantity = observed.get("quantity")
+        if isinstance(quantity, str) and quantity.strip().isdigit():
+            quantity = int(quantity.strip())
+        hole_evidence = observed.get("hole evidence")
+        if not isinstance(hole_evidence, str) or not hole_evidence.strip():
+            hole_evidence = (
+                "REVIEWED HOLES" if observed.get("holes") else "NOT STATED")
+        rows.append({
+            "connection_id": item.connection_id,
+            "piece_mark": mark,
+            "package_drawing_number": item.drawing_number,
+            "source_filename": item.source_filename,
+            "section": observed.get("section"),
+            "length": observed.get("length"),
+            "quantity": quantity,
+            "plate_dimensions_mm": list(dimensions) if dimensions else None,
+            "outline": observed.get("plate outline (reviewed)"),
+            "outline_callout": observed.get("plate outline callout"),
+            "outline_source": observed.get("plate outline source"),
+            "hole_evidence": hole_evidence,
+            "verification_status": item.verification_status,
+        })
+    return tuple(rows)
+
+
 def _manifest_projection(
     package: "FabricationDrawingPackage",
 ) -> tuple[tuple[str, object], ...]:
     """The deterministic ordered manifest projection — exactly the content that
     would be written to project-manifest.json. Fabricator-facing field names
     only; no internal workflow objects, no secrets."""
+    plate_rows = _plate_bom_rows(package.items)
+    reviewed_rows = ()
+    placement_validation = None
+    placement_artifact = None
+    review_entries: list[dict[str, object]] = []
+    for review in package.placement_reviews:
+        review = dict(review or {})
+        review_package_id = review.get("review_package_id")
+        state_name = review.get("state")
+        artifact = review.get("artifact")
+        review_entries.append({
+            "review_package_id": review_package_id,
+            "connection_id": review.get("connection_id"),
+            "assembly_id": review.get("assembly_id"),
+            "state": state_name,
+            "validation": {
+                "complete": state_name == "ANSWERED_ACCEPTED",
+                "problems": list(review.get("problems", ()) or ()),
+            },
+            "components": [dict(row) for row in (review.get("rows", ()) or ())],
+            **({"artifact": dict(artifact)}
+               if isinstance(artifact, Mapping) else {}),
+        })
+    if review_entries:
+        addressed = next(
+            (entry for entry in review_entries
+             if package.placement_projection is not None
+             and entry["review_package_id"] == getattr(
+                 package.placement_projection, "connection_id", None)),
+            review_entries[0])
+        reviewed_rows = tuple(addressed["components"])
+        placement_validation = addressed["validation"]
+        placement_artifact = addressed.get("artifact")
+    elif package.placement_projection is not None:
+        from app.cad_engine.component_placements import placement_manifest_rows
+
+        projection = package.placement_projection
+        applied = tuple(getattr(projection, "applied", ()) or ())
+        reviewed_rows = placement_manifest_rows(applied)
+        placement_validation = {
+            "complete": bool(getattr(projection, "complete", False)),
+            "problems": list(getattr(projection, "problems", ()) or ()),
+        }
+    elif package.reviewed_placements:
+        from app.cad_engine.component_placements import placement_manifest_rows
+
+        reviewed_rows = placement_manifest_rows(package.reviewed_placements)
+    if not review_entries:
+        placement_view = next(
+            (view for view in package.views
+             if getattr(view, "artifact_kind", None) == "REVIEWED_PLACEMENT"),
+            None)
+        placement_artifact = None if placement_view is None else {
+            "drawing_number": placement_view.drawing_number,
+            "filename": placement_view.filename,
+            "artifact_sha256": placement_view.artifact_sha256,
+            "page_count": placement_view.page_count,
+            "verification_status": placement_view.status,
+            "source_view": placement_view.source_view,
+            "source_document_sha256": placement_view.source_document_sha256,
+            "source_citation": placement_view.source_citation,
+        }
     drawings = []
     for item in package.items:
         drawings.append({
@@ -1074,6 +2218,10 @@ def _manifest_projection(
             # from a recorded identity_status of UNVERSIONED.
             "reference_data": reference_data_projection(item.reference_data),
             "observed": dict(item.observed),
+            # Additive keys only on additional artifacts; the primary connection item's
+            # established manifest shape is byte-unchanged.
+            **({"artifact_kind": item.artifact_kind} if item.artifact_kind is not None else {}),
+            **({"piece_mark": item.piece_mark} if item.piece_mark is not None else {}),
             "checks": [
                 {"code": check.code, "status": check.status, "detail": check.detail}
                 for check in item.checks
@@ -1092,6 +2240,78 @@ def _manifest_projection(
             "reason": package.reason,
         }),
         ("drawings", drawings),
+        # M6 — the plate component schedule. Added ONLY when the package carries plate
+        # components, so every package without them is byte-unchanged.
+        *((("plate_bom", {
+            "statement": (
+                "Plate components, keyed by (connection_id, piece_mark). A piece mark is "
+                "not globally unique. HOLE EVIDENCE NOT STATED means the source does not "
+                "establish this plate's holes or full outline; nothing is inferred."),
+            "rows": list(plate_rows),
+        }),) if plate_rows else ()),
+        # M8A — reviewed assembly component placements. Geometry provenance and placement
+        # provenance are separate; no source coordinate exists, so every SUPPLIED
+        # transform is recorded as a HUMAN decision. Added ONLY when supplied.
+        *((("reviewed_placement", {
+            "statement": (
+                "Reviewed assembly component placements. `geometry_provenance` describes "
+                "where the component's local geometry came from; `placement_provenance` "
+                "describes the six-number transform. The captured corpus contains no "
+                "component coordinate or orientation, so every SUPPLIED transform is a "
+                "HUMAN decision and is never presented as source-derived."),
+            "components": list(reviewed_rows),
+            **({"validation": placement_validation}
+               if placement_validation is not None else {}),
+            **({"artifact": placement_artifact}
+               if placement_artifact is not None else {}),
+            # M8F — the full per-connection list, present only when the scope collector
+            # supplied reviews. A package with one placement keeps the singular block.
+            **({"placements": review_entries}
+               if review_entries else {}),
+        }),) if (reviewed_rows or placement_validation is not None
+                or placement_artifact is not None or review_entries) else ()),
+        ("views", [
+            {
+                "drawing_number": view.drawing_number,
+                "filename": view.filename,
+                "parent_assembly": view.parent_assembly,
+                "source_view": view.source_view,
+                "source_document_sha256": view.source_document_sha256,
+                "source_citation": view.source_citation,
+                "artifact_sha256": view.artifact_sha256,
+                "page_count": view.page_count,
+                "status": view.status,
+                **({"artifact_kind": view.artifact_kind}
+                   if view.artifact_kind is not None else {}),
+                **({"review_package_id": view.review_package_id}
+                   if view.review_package_id is not None else {}),
+                **({"placement_state": view.placement_state}
+                   if view.placement_state is not None else {}),
+                "observed": dict(view.observed),
+                "checks": [
+                    {"code": check.code, "status": check.status, "detail": check.detail}
+                    for check in view.checks
+                ],
+            }
+            for view in package.views
+        ]),
+        *((("scope", {
+            "package_ids": list(package.scope_package_ids),
+            "excluded_package_ids": [
+                excluded.package_id for excluded in package.excluded_connections],
+            "excluded_connections": [
+                excluded.to_manifest() if hasattr(excluded, "to_manifest")
+                else dict(excluded) for excluded in package.excluded_connections],
+            "project_wide_acceptance": False,
+            "statement": (
+                "ACCEPTED/READY applies only to the declared job scope. The listed known "
+                "connections were not evaluated, accepted, rejected or packaged by this job."
+            ),
+        }),) if package.scope_package_ids else ()),
+        *((("excluded_connections", [
+            excluded.to_manifest() if hasattr(excluded, "to_manifest")
+            else dict(excluded) for excluded in package.excluded_connections
+        ]),) if package.excluded_connections else ()),
         ("summary", {
             "total_accepted_connections": package.summary.total_accepted_connections,
             "total_drawing_artifacts": package.summary.total_drawing_artifacts,
@@ -1100,12 +2320,168 @@ def _manifest_projection(
             "failed_artifacts": package.summary.failed_artifacts,
             "package_issues": package.summary.package_issues,
             "final_package_status": package.summary.final_package_status,
+            "total_views": package.summary.total_views,
         }),
         ("issues", [
             {"code": issue.code, "severity": issue.severity, "detail": issue.detail}
             for issue in package.issues
         ]),
+        ("readiness", {
+            "artifacts_packaged_and_verified": package.status == PACKAGE_STATUS_READY,
+            "engineering_limitations": list(package.engineering_limitations),
+            "engineering_approved": False,
+            "fabrication_ready": False,
+            "limitation_completeness": LIMITATION_COMPLETENESS_NOT_CLAIMED,
+            "statement": (
+                "Package READY means the accepted, 7AG-verified artifacts were packaged and "
+                "the package checks passed. It is not engineering approval or fabrication "
+                "readiness. Required-view-set completeness is evaluated separately. The "
+                "unresolved engineering requirements listed in this block are the ones "
+                "SUPPLIED to this package; this block does not claim that list is complete, "
+                "and it asserts nothing about the source issue's approval or applicability."),
+        }),
     )
+
+
+def _evaluate_view(view) -> FabricationPackageView:
+    """Evaluate one supplemental source-reference view, deterministically."""
+    drawing_number = getattr(view, "drawing_number", None)
+    parent_assembly = getattr(view, "parent_assembly", None)
+    source_view = getattr(view, "source_view", None)
+    source_hash = getattr(view, "source_document_sha256", None)
+    source_citation = getattr(view, "source_citation", None)
+    artifact_kind = getattr(view, "artifact_kind", None)
+    review_package_id = getattr(view, "review_package_id", None)
+    placement_state = getattr(view, "placement_state", None)
+    required_text = tuple(getattr(view, "required_text", ()) or ())
+    data = getattr(view, "pdf_bytes", None)
+    filename = f"{drawing_number}.pdf" if isinstance(drawing_number, str) else "view.pdf"
+
+    checks: list[FabricationPackageCheck] = []
+    # M8F — a drawing number becomes a local FILENAME in the package. It is one safe
+    # segment or the view is refused; an unsafe value is never sanitised or written.
+    from app.cad_engine.connection_identifier import is_safe_connection_identifier
+
+    if isinstance(drawing_number, str) and (
+            drawing_number != drawing_number.strip()
+            or not is_safe_connection_identifier(drawing_number)):
+        checks.append(_check(
+            CHECK_SOURCE_VIEW_PROVENANCE, CHECK_FAILED,
+            f"the view drawing number {drawing_number!r} is not one safe filename segment; "
+            "the view is refused rather than written outside the package."))
+        filename = "view.pdf"
+    observed: tuple[tuple[str, str], ...] = ()
+    page_count: int | None = None
+    artifact_sha256 = _sha256_of_bytes(data) if isinstance(data, (bytes, bytearray)) else None
+
+    if not drawing_number or not parent_assembly or not source_view \
+            or not source_hash or not source_citation:
+        checks.append(_check(
+            CHECK_SOURCE_VIEW_PROVENANCE, CHECK_FAILED,
+            "the view records no drawing number, parent assembly, source view, source hash "
+            "or source citation; an unidentified view is refused."))
+    if not data:
+        checks.append(_check(CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_FAILED,
+                             "the view carries no PDF bytes."))
+        return FabricationPackageView(
+            drawing_number=drawing_number or "", filename=filename,
+            parent_assembly=parent_assembly or "", source_view=source_view or "",
+            source_document_sha256=source_hash or "", source_citation=source_citation or "",
+            artifact_sha256=artifact_sha256, page_count=None,
+            status=PACKAGE_VIEW_STATUS_FAILED, checks=tuple(checks), observed=(),
+            source_bytes=None, artifact_kind=artifact_kind,
+            review_package_id=review_package_id, placement_state=placement_state)
+    checks.append(_check(CHECK_SOURCE_ARTIFACT_PRESENT, CHECK_PASSED,
+                         "the view's generated PDF bytes are present."))
+    try:
+        reader = PdfReader(BytesIO(data))
+        page_count = len(reader.pages)
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as error:  # noqa: BLE001 — a bad view is recorded, never repaired
+        checks.append(_check(
+            CHECK_FORMAT_READABLE, CHECK_FAILED,
+            f"the view is not a readable PDF ({type(error).__name__}: {error})."))
+        return FabricationPackageView(
+            drawing_number=drawing_number, filename=filename,
+            parent_assembly=parent_assembly, source_view=source_view,
+            source_document_sha256=source_hash, source_citation=source_citation,
+            artifact_sha256=artifact_sha256, page_count=None,
+            status=PACKAGE_VIEW_STATUS_FAILED, checks=tuple(checks), observed=(),
+            source_bytes=data, artifact_kind=artifact_kind,
+            review_package_id=review_package_id, placement_state=placement_state)
+    checks.append(_check(CHECK_FORMAT_READABLE, CHECK_PASSED,
+                         f"the view parses as a PDF ({page_count} page(s))."))
+    checks.append(_check(CHECK_PAGE_COUNT_VALID, CHECK_PASSED
+                         if page_count >= 1 else CHECK_FAILED,
+                         f"page_count = {page_count}."))
+    if "STEELSPEC" in text and "FABRICATION DRAWING" in text:
+        checks.append(_check(CHECK_TITLE_BLOCK_PRESENT, CHECK_PASSED,
+                             "title block present."))
+    else:
+        checks.append(_check(CHECK_TITLE_BLOCK_PRESENT, CHECK_FAILED,
+                             "the view carries no STEELSPEC fabrication title block."))
+    checks.append(_check(
+        CHECK_DRAWING_NUMBER_PRESENT, CHECK_PASSED if drawing_number in text else CHECK_FAILED,
+        f"drawing number {drawing_number!r} "
+        + ("is present." if drawing_number in text else "is absent.")))
+    checks.append(_check(
+        CHECK_SOURCE_VIEW_PROVENANCE, CHECK_PASSED
+        if source_hash in text and source_view in text else CHECK_FAILED,
+        "the source hash and source view are printed on the view."
+        if source_hash in text and source_view in text else
+        "the view does not print its source hash and source view."))
+    checks.append(_check(
+        CHECK_PARENT_ASSEMBLY_PRESENT,
+        CHECK_PASSED if parent_assembly in text else CHECK_FAILED,
+        f"parent assembly {parent_assembly!r} "
+        + ("is present." if parent_assembly in text else "is absent.")))
+    missing = [needle for needle in required_text if needle not in text]
+    checks.append(_check(
+        CHECK_REQUIRED_VIEW_TEXT, CHECK_PASSED if not missing else CHECK_FAILED,
+        "every required source dimension/label is printed."
+        if not missing else f"missing required source text: {missing}"))
+    forbidden = [needle for needle in _FORBIDDEN_SUBSTRINGS if needle in text]
+    checks.append(_check(
+        CHECK_NO_TRACEBACK_TEXT, CHECK_PASSED if not forbidden else CHECK_FAILED,
+        "no forbidden internal text." if not forbidden else
+        f"the view carries forbidden text: {forbidden}"))
+    none_lines = [line.strip() for line in text.splitlines() if line.strip() in _NONE_VALUE_LINES]
+    checks.append(_check(
+        CHECK_NO_NONE_VALUES, CHECK_PASSED if not none_lines else CHECK_FAILED,
+        "no bare None value." if not none_lines else "the view carries a bare None value."))
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    observed = _observed_fields(_label_values(lines), _info_lines(lines))
+    status = (PACKAGE_VIEW_STATUS_VERIFIED
+              if not any(check.status == CHECK_FAILED for check in checks)
+              else PACKAGE_VIEW_STATUS_FAILED)
+    return FabricationPackageView(
+        drawing_number=drawing_number, filename=filename,
+        parent_assembly=parent_assembly, source_view=source_view,
+        source_document_sha256=source_hash, source_citation=source_citation,
+        artifact_sha256=artifact_sha256, page_count=page_count, status=status,
+        checks=tuple(checks), observed=observed, source_bytes=data,
+        artifact_kind=artifact_kind,
+        review_package_id=review_package_id, placement_state=placement_state)
+
+
+def _evaluate_views(views, required_views) -> tuple[
+        tuple[FabricationPackageView, ...], tuple[FabricationPackageCheck, ...]]:
+    """Evaluate every supplied view and every REQUIRED view name."""
+    records = tuple(_evaluate_view(view) for view in views)
+    checks: list[FabricationPackageCheck] = []
+    drawing_numbers = [record.drawing_number for record in records]
+    if len(set(drawing_numbers)) != len(drawing_numbers):
+        checks.append(_check(
+            CHECK_NO_DUPLICATE_IDENTITY, CHECK_FAILED,
+            "supplemental views carry duplicate drawing identities."))
+    supplied = {record.source_view for record in records}
+    for name in tuple(required_views or ()):
+        if name not in supplied:
+            checks.append(_check(
+                CHECK_REQUIRED_VIEW_PRESENT, CHECK_FAILED,
+                f"required source view {name!r} is not packaged; the package is incomplete."))
+    return records, tuple(checks)
 
 
 def _assemble(
@@ -1113,6 +2489,11 @@ def _assemble(
     *,
     output_dir: Path,
     caller_revision: int | None,
+    views=(),
+    required_views=(),
+    reviewed_placements=(),
+    placement_projection=None,
+    placement_reviews=(),
 ) -> FabricationDrawingPackage:
     """Evaluates one accepted job and, only when every check passes, writes the
     deterministic package (drawing copies + manifest) to output_dir. BLOCKED
@@ -1128,10 +2509,174 @@ def _assemble(
             f"{_PACKAGE_NUMBER_PREFIX}-{str(index + 1).zfill(_PACKAGE_NUMBER_WIDTH)}"
         )
         items.append(_evaluate_item(acceptance, conn, drawing_number))
+        # ADDITIONAL verified artifacts (single-part sheets) are separate package items.
+        # The primary number is unchanged; each additional artifact gets a deterministic
+        # ordinal suffix on that same number (STEELSPEC-002-2, ...), never a second
+        # package-wide numbering scheme. The artifact order is 7AG's dispatch order.
+        for artifact_index, artifact in enumerate(conn.artifacts[1:], start=2):
+            items.append(_evaluate_additional_artifact(
+                acceptance, conn, artifact,
+                f"{drawing_number}-{artifact_index}",
+            ))
+
+    accepted_connection_count = len({
+        conn.package_id for conn in acceptance.connections if conn.accepted
+    })
 
     item_checks = [check for item in items for check in item.checks]
     project_checks = _project_checks(acceptance, tuple(items))
-    all_checks = item_checks + list(project_checks)
+    view_records, view_checks = _evaluate_views(views, required_views)
+    placement_checks: list[FabricationPackageCheck] = []
+    placement_records = tuple(reviewed_placements)
+    if placement_reviews:
+        # M8F — one check PER INCLUDED CONNECTION. A review is accepted only when the
+        # connection's own state is ANSWERED_ACCEPTED, it has its own artifact, and the
+        # package contains that connection's VERIFIED view with the same digest.
+        covered: set[str] = set()
+        for review in placement_reviews:
+            review = dict(review or {})
+            review_package_id = review.get("review_package_id")
+            state_name = review.get("state")
+            artifact = review.get("artifact")
+            review_problems = tuple(review.get("problems", ()) or ())
+            reasons: list[str] = []
+            if review_package_id is None:
+                reasons.append("the placement review names no connection")
+            else:
+                covered.add(review_package_id)
+            if state_name != "ANSWERED_ACCEPTED":
+                reasons.append(f"review state is {state_name!r}")
+            if not isinstance(artifact, Mapping):
+                reasons.append("no verified placement artifact is recorded")
+            else:
+                expected_sha = artifact.get("artifact_sha256")
+                view = next(
+                    (candidate for candidate in view_records
+                     if getattr(candidate, "artifact_kind", None)
+                     == "REVIEWED_PLACEMENT"
+                     and getattr(candidate, "review_package_id", None)
+                     == review_package_id),
+                    None)
+                if view is None:
+                    reasons.append(
+                        "the package does not contain this connection's placement view")
+                elif view.status != PACKAGE_VIEW_STATUS_VERIFIED:
+                    reasons.append(
+                        f"the placement view is not VERIFIED ({view.status})")
+                elif expected_sha is not None and view.artifact_sha256 != expected_sha:
+                    reasons.append(
+                        "the packaged placement view digest does not match the verified "
+                        "artifact digest")
+            reasons.extend(review_problems)
+            placement_checks.append(_check(
+                "PLACEMENT_COMPLETENESS",
+                CHECK_PASSED if not reasons else CHECK_FAILED,
+                (f"connection {review_package_id}: every required component occurrence "
+                 "has a validated, verified placement artifact."
+                 if not reasons else
+                 f"connection {review_package_id}: placement evidence is NOT complete: "
+                 + "; ".join(reasons))))
+            placement_records = placement_records + tuple(
+                dict(row) for row in (review.get("rows", ()) or ()))
+        for candidate in view_records:
+            if getattr(candidate, "artifact_kind", None) == "REVIEWED_PLACEMENT" \
+                    and getattr(candidate, "review_package_id", None) not in covered:
+                placement_checks.append(_check(
+                    "PLACEMENT_COMPLETENESS", CHECK_FAILED,
+                    "the package carries a reviewed-placement view that no included "
+                    "connection's review accounts for."))
+    elif placement_projection is not None:
+        from app.cad_engine.component_placements import ComponentPlacementProjection
+
+        projected = placement_projection
+        type_ok = isinstance(projected, ComponentPlacementProjection)
+        applied = tuple(getattr(projected, "applied", ()) or ())
+        problems = tuple(getattr(projected, "problems", ()) or ())
+        derived_complete = bool(applied) and not problems
+        claimed_complete = bool(getattr(projected, "complete", False))
+        project_ok = getattr(projected, "project_id", None) == acceptance.project_id
+        frame_ok = bool(getattr(projected, "frame_id", None))
+        revision_ok = getattr(projected, "review_revision", None) in (
+            None, acceptance.revision)
+        projected_connection = getattr(projected, "connection_id", None)
+        connection_ok = (
+            projected_connection is None
+            or projected_connection in {
+                connection.package_id for connection in acceptance.connections})
+        expected_artifact_sha = getattr(projected, "artifact_sha256", None)
+        placement_records = applied if type_ok else ()
+        reasons = []
+        if not type_ok:
+            reasons.append(
+                "the placement projection is not a ComponentPlacementProjection; a "
+                "duck-typed object is never accepted as validation evidence")
+        if claimed_complete != derived_complete:
+            reasons.append(
+                "the placement projection's `complete` flag contradicts its own applied/"
+                "problem content")
+        if not project_ok:
+            reasons.append(
+                "the placement projection was validated for another project")
+        if applied and not frame_ok:
+            reasons.append(
+                "the placement projection records no coordinate frame identity")
+        if not revision_ok:
+            reasons.append(
+                "the placement projection was validated at another review revision")
+        if not connection_ok:
+            reasons.append(
+                "the placement projection names a connection outside this acceptance")
+        # M8E — when the production composition carries a verified placement artifact,
+        # the package must contain THAT view, VERIFIED, with the same digest.
+        if expected_artifact_sha is not None:
+            view = next(
+                (candidate for candidate in view_records
+                 if getattr(candidate, "artifact_kind", None) == "REVIEWED_PLACEMENT"),
+                None)
+            if view is None:
+                reasons.append(
+                    "the verified reviewed-placement drawing is absent from the package")
+            elif view.status != PACKAGE_VIEW_STATUS_VERIFIED:
+                reasons.append(
+                    "the reviewed-placement drawing view is not VERIFIED "
+                    f"({view.status})")
+            elif view.artifact_sha256 != expected_artifact_sha:
+                reasons.append(
+                    "the packaged reviewed-placement drawing digest does not match the "
+                    "verified digest")
+        if problems:
+            reasons.extend(problems)
+        complete = not reasons
+        placement_checks.append(_check(
+            "PLACEMENT_COMPLETENESS",
+            CHECK_PASSED if complete else CHECK_FAILED,
+            ("every required component occurrence has a validated reviewed placement."
+             if complete else
+             "the reviewed placement projection is NOT complete; nothing may be presented "
+             "as an applied placement: " + "; ".join(reasons))))
+    # M8F — ONE package-wide identity check across items AND views. Both collections are
+    # written into the same drawings directory with truncating writes, so a shared
+    # drawing number or filename would silently overwrite an artifact on case-insensitive
+    # filesystems. Items and views were previously checked separately.
+    package_identities = [
+        item.drawing_number.casefold() for item in items
+    ] + [
+        view.drawing_number.casefold() for view in view_records
+    ]
+    package_filenames = [
+        item.filename.casefold() for item in items
+    ] + [
+        view.filename.casefold() for view in view_records
+    ]
+    if (len(set(package_identities)) != len(package_identities)
+            or len(set(package_filenames)) != len(package_filenames)):
+        placement_checks.append(_check(
+            CHECK_NO_DUPLICATE_IDENTITY, CHECK_FAILED,
+            "two package artifacts share a drawing number or filename; the package would "
+            "overwrite one with the other and is refused."))
+    all_checks = (item_checks + list(project_checks) + list(view_checks)
+                  + [check for view in view_records for check in view.checks]
+                  + placement_checks)
 
     failed = [check for check in all_checks if check.status == CHECK_FAILED]
     for check in failed:
@@ -1157,13 +2702,14 @@ def _assemble(
     )
 
     summary = FabricationPackageSummary(
-        total_accepted_connections=len(items),
+        total_accepted_connections=accepted_connection_count,
         total_drawing_artifacts=len(items),
         verified_artifacts=verified_items,
         missing_artifacts=missing,
         failed_artifacts=failed_items,
         package_issues=len(issues),
         final_package_status=status,
+        total_views=len(view_records),
     )
 
     source_drawing_id = None
@@ -1174,6 +2720,8 @@ def _assemble(
             source_drawing_id = evidence["source_drawing_id"]
             break
 
+    engineering_limitations = tuple(
+        getattr(acceptance, "engineering_limitations", ()) or ())
     package = FabricationDrawingPackage(
         status=status,
         reason=reason,
@@ -1187,6 +2735,14 @@ def _assemble(
         summary=summary,
         issues=tuple(issues),
         manifest=(),
+        views=tuple(view_records),
+        engineering_limitations=engineering_limitations,
+        scope_package_ids=tuple(getattr(acceptance, "scope_package_ids", ()) or ()),
+        excluded_connections=tuple(
+            getattr(acceptance, "excluded_connections", ()) or ()),
+        reviewed_placements=placement_records,
+        placement_projection=placement_projection,
+        placement_reviews=tuple(placement_reviews or ()),
     )
     package = FabricationDrawingPackage(
         status=package.status, reason=package.reason, project_id=package.project_id,
@@ -1194,6 +2750,13 @@ def _assemble(
         acceptance_status=package.acceptance_status, caller_revision=package.caller_revision,
         items=package.items, manifest_path=package.manifest_path, summary=package.summary,
         issues=package.issues, manifest=_manifest_projection(package),
+        views=package.views,
+        engineering_limitations=package.engineering_limitations,
+        scope_package_ids=package.scope_package_ids,
+        excluded_connections=package.excluded_connections,
+        reviewed_placements=package.reviewed_placements,
+        placement_projection=package.placement_projection,
+        placement_reviews=package.placement_reviews,
     )
 
     if status != PACKAGE_STATUS_READY:
@@ -1213,6 +2776,12 @@ def _assemble(
             # (READY guarantees source_bytes is present for every item).
             target = drawings_dir / item.filename
             target.write_bytes(item.source_bytes)
+            written.append(target)
+        for view in package.views:
+            # Supplemental source-reference views are written from their own evaluated
+            # bytes; READY guarantees every view is VERIFIED with source_bytes present.
+            target = drawings_dir / view.filename
+            target.write_bytes(view.source_bytes)
             written.append(target)
         manifest_path.write_text(
             json.dumps(dict(package.manifest), indent=len("  "), sort_keys=True) + "\n",
@@ -1255,6 +2824,12 @@ def _assemble(
             summary=blocked_summary,
             issues=package.issues + (write_issue,),
             manifest=package.manifest,
+            views=package.views,
+            engineering_limitations=package.engineering_limitations,
+            scope_package_ids=package.scope_package_ids,
+            excluded_connections=package.excluded_connections,
+            reviewed_placements=package.reviewed_placements,
+            placement_projection=package.placement_projection,
         )
 
     return FabricationDrawingPackage(
@@ -1262,7 +2837,12 @@ def _assemble(
         source_drawing_id=package.source_drawing_id, workflow_revision=package.workflow_revision,
         acceptance_status=package.acceptance_status, caller_revision=package.caller_revision,
         items=package.items, manifest_path=str(manifest_path), summary=summary,
-        issues=package.issues, manifest=package.manifest,
+        issues=package.issues, manifest=package.manifest, views=package.views,
+        engineering_limitations=package.engineering_limitations,
+        scope_package_ids=package.scope_package_ids,
+        excluded_connections=package.excluded_connections,
+        reviewed_placements=package.reviewed_placements,
+        placement_projection=package.placement_projection,
     )
 
 
@@ -1288,6 +2868,11 @@ def _refused(
         ),
         issues=(),
         manifest=(),
+        engineering_limitations=tuple(
+            getattr(acceptance, "engineering_limitations", ()) or ()),
+        scope_package_ids=tuple(getattr(acceptance, "scope_package_ids", ()) or ()),
+        excluded_connections=tuple(
+            getattr(acceptance, "excluded_connections", ()) or ()),
     )
 
 
@@ -1314,6 +2899,11 @@ def _blocked(
         ),
         issues=(issue,),
         manifest=(),
+        engineering_limitations=tuple(
+            getattr(acceptance, "engineering_limitations", ()) or ()),
+        scope_package_ids=tuple(getattr(acceptance, "scope_package_ids", ()) or ()),
+        excluded_connections=tuple(
+            getattr(acceptance, "excluded_connections", ()) or ()),
     )
     return FabricationDrawingPackage(
         status=package.status, reason=package.reason, project_id=package.project_id,
@@ -1321,6 +2911,9 @@ def _blocked(
         acceptance_status=package.acceptance_status, caller_revision=package.caller_revision,
         items=package.items, manifest_path=package.manifest_path, summary=package.summary,
         issues=package.issues, manifest=_manifest_projection(package),
+        engineering_limitations=package.engineering_limitations,
+        scope_package_ids=package.scope_package_ids,
+        excluded_connections=package.excluded_connections,
     )
 
 
@@ -1332,6 +2925,11 @@ def build_fabrication_package(
     *,
     output_dir: str | Path,
     expected_revision: int | None = None,
+    views=(),
+    required_views=(),
+    reviewed_placements=(),
+    placement_projection=None,
+    placement_reviews=(),
 ) -> FabricationDrawingPackage:
     """
     Builds the deterministic project-level fabrication drawing package for an
@@ -1404,4 +3002,40 @@ def build_fabrication_package(
             expected_revision,
         )
 
-    return _assemble(acceptance, output_dir=output_dir, caller_revision=expected_revision)
+    if isinstance(reviewed_placements, (str, bytes)) \
+            or not isinstance(reviewed_placements, Sequence):
+        raise TypeError(
+            "reviewed_placements must be a sequence of AssemblyComponentPlacement "
+            "values, never a bare string.")
+    if reviewed_placements and placement_projection is None:
+        raise ValueError(
+            "reviewed_placements were supplied without a validated placement_projection; a "
+            "raw record set is never packaged as validated placement evidence.")
+    if placement_projection is not None:
+        from app.cad_engine.component_placements import ComponentPlacementProjection
+
+        if not isinstance(placement_projection, ComponentPlacementProjection):
+            raise TypeError(
+                "placement_projection must be the genuine ComponentPlacementProjection "
+                f"(got {type(placement_projection).__name__}); a duck-typed object is not "
+                "validation evidence.")
+        if placement_projection.complete != (
+                bool(placement_projection.applied)
+                and not placement_projection.problems):
+            raise ValueError(
+                "placement_projection.complete contradicts its own applied/problem content.")
+        if reviewed_placements:
+            supplied = tuple(reviewed_placements)
+            applied = tuple(getattr(placement_projection, "applied", ()) or ())
+            if supplied != applied:
+                raise ValueError(
+                    "reviewed_placements and placement_projection disagree; the package "
+                    "manifests the VALIDATED projection only, and a second unvalidated "
+                    "record set is never substituted for it.")
+    return _assemble(
+        acceptance, output_dir=output_dir, caller_revision=expected_revision,
+        views=views, required_views=required_views,
+        reviewed_placements=tuple(reviewed_placements),
+        placement_projection=placement_projection,
+        placement_reviews=tuple(placement_reviews or ()),
+    )

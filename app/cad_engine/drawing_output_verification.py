@@ -80,28 +80,67 @@ generated PDF, not assumed):
   kwargs of the dispatch, not assembly-derived identity, so they are
   not part of correspondence verification.
 """
+import dataclasses
 import hashlib
+import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
 
 from app.cad_engine.automation_pipeline import ReferenceDataIdentity
+from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
+from app.cad_engine.attachment_placement import (
+    ATTACHMENT_PLACEMENT_TOLERANCE_MM,
+    ATTACHMENT_ROTATION_TOLERANCE_DEG,
+)
+from app.cad_engine.attachment_placement_geometry import (
+    derive_connection_transform_from_placements,
+)
+from app.cad_engine.member_face_projection import (
+    MAXIMUM_ASSEMBLY_FACE_PROJECTIONS,
+    MEMBER_FACE_VIEW_ORIGIN_MM,
+    MEMBER_FACE_VIEW_REGION_MM,
+    MEMBER_FACE_VIEW_SCALE,
+    MemberFaceProjection,
+    MemberFaceProjectionError,
+    assembly_member_hole_projections,
+)
+from app.cad_engine.member_hole_occlusion import (
+    HOLE_FULLY_OCCLUDED,
+    HOLE_PARTIALLY_OCCLUDED,
+    HOLE_VISIBLE,
+)
+from app.cad_engine.solid_projection import (
+    CONNECTION_ELEVATION_ORIGIN_MM,
+    CONNECTION_ELEVATION_SCALE,
+    CONNECTION_ELEVATION_VIEW,
+    ProjectionError,
+    assembly_projection_solids,
+    project_solids,
+    projected_drawing_evidence,
+)
+import app.cad_engine.drawing_contracts as drawing_contracts
+import app.cad_engine.hole_layout as hole_layout
+from app.cad_engine.reviewed_placement_assembly import placement_sheet_rows
 from app.cad_engine.drawing_dispatch import (
     OUTPUT_STATUS_BLOCKED_CONFIRMATION,
     OUTPUT_STATUS_BLOCKED_REVIEW,
     OUTPUT_STATUS_GENERATED,
     OUTPUT_STATUS_GENERATION_FAILED,
+    DECISION_REVIEWED_PLACEMENT,
     DrawingDispatchResult,
     ProjectDrawingDispatchResult,
+    SinglePartArtifactExpectation,
 )
 from app.cad_engine.multi_member_connection import (
     ReviewedMultiMemberConnectionAssembly,
     member_label,
 )
 from app.cad_engine.reviewed_connection_assembly import ReviewedTwoMemberConnectionAssembly
+from app.cad_engine.member_section_identities import catalogue_binding_digest
 
 __all__ = [
     "VERIFICATION_STATUS_VERIFIED", "VERIFICATION_STATUS_FAILED",
@@ -111,12 +150,30 @@ __all__ = [
     "CHECK_FILE_EXISTS", "CHECK_FILE_REGULAR", "CHECK_FILE_NONEMPTY", "CHECK_ARTIFACT_HASH",
     "CHECK_FORMAT_READABLE", "CHECK_FORMAT_STRUCTURE_VALID", "CHECK_PAGE_COUNT_VALID",
     "CHECK_DRAWING_CONTENT_PRESENT", "CHECK_IDENTITY_VERIFIABLE",
-    "CHECK_GEOMETRY_FIELDS_VERIFIABLE", "VERIFICATION_CHECK_CODES",
+    "CHECK_SECTION_DECISION_BINDING",
+    "CHECK_GEOMETRY_FIELDS_VERIFIABLE", "CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE",
+    "CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE",
+    "CHECK_ELEVATION_PROJECTION_VERIFIABLE", "CHECK_PLATE_OUTLINE_VERIFIABLE",
+    "CHECK_COMPONENT_PLACEMENT_VERIFIABLE",
+    "VERIFICATION_CHECK_CODES",
     "ARTIFACT_VERIFICATION_SCOPE_STATEMENT", "PROJECT_VERIFICATION_SCOPE_STATEMENT",
     "ArtifactCheck", "ArtifactVerificationResult",
+    "ARTIFACT_KIND_CONNECTION", "ARTIFACT_KIND_SINGLE_PART", "ARTIFACT_KIND_UNKNOWN",
+    "ARTIFACT_KINDS", "SinglePartArtifactExpectation", "VerifiedArtifact",
     "ProjectConnectionArtifactVerificationOutcome", "ProjectArtifactVerificationResult",
     "verify_drawing_artifact", "verify_project_drawing_outputs",
+    "verify_reviewed_placement_drawing",
 ]
+
+# Artifact kinds. CONNECTION is the primary artifact the existing workflow dispatches.
+# SINGLE_PART is an additional artifact whose identity expectations the caller supplies;
+# UNKNOWN is an additional artifact with no supplied expectations (integrity only).
+ARTIFACT_KIND_CONNECTION = "CONNECTION"
+ARTIFACT_KIND_SINGLE_PART = "SINGLE_PART"
+ARTIFACT_KIND_UNKNOWN = "UNKNOWN"
+ARTIFACT_KINDS = (
+    ARTIFACT_KIND_CONNECTION, ARTIFACT_KIND_SINGLE_PART, ARTIFACT_KIND_UNKNOWN,
+)
 
 # Verification outcomes. NO_ARTIFACT: 7AF recorded no generated output
 # (blocked or failed generation) — there is nothing to verify and
@@ -153,7 +210,31 @@ CHECK_FORMAT_STRUCTURE_VALID = "FORMAT_STRUCTURE_VALID"
 CHECK_PAGE_COUNT_VALID = "PAGE_COUNT_VALID"
 CHECK_DRAWING_CONTENT_PRESENT = "DRAWING_CONTENT_PRESENT"
 CHECK_IDENTITY_VERIFIABLE = "IDENTITY_VERIFIABLE"
+CHECK_SECTION_DECISION_BINDING = "SECTION_DECISION_BINDING"
 CHECK_GEOMETRY_FIELDS_VERIFIABLE = "GEOMETRY_FIELDS_VERIFIABLE"
+#: M63 — the reviewed attachment-placement annotation: the exact per-member surface,
+#: plate-face, offset, rotation and frame text is present AND the values re-derive the
+#: assembly's actual plate transform from the placed member faces. Matching text alone is
+#: not accepted.
+CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE = "ATTACHMENT_PLACEMENT_VERIFIABLE"
+#: The reviewed member-face group's projected evidence: exact count/diameter/centre text
+#: AND the drawn circular vector paths at the coordinates recomputed from the placed solid.
+#: A textual claim alone is never accepted as proof of the projection.
+CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE = "MEMBER_FACE_PROJECTION_VERIFIABLE"
+#: The TRUE connection elevation: HLR-projected visible outline of the placed solids.
+#: The evidence counts/extents are recomputed from the assembly AND every expected
+#: visible edge segment is found in the artifact's vector linework.
+CHECK_ELEVATION_PROJECTION_VERIFIABLE = "ELEVATION_PROJECTION_VERIFIABLE"
+#: M7 — a reviewed plate OUTLINE. The expected outline is the DISPATCH-MEASURED solid
+#: boundary, and every expected edge must be present in the artifact's real m/l linework.
+#: Exported but deliberately NOT in VERIFICATION_CHECK_CODES: the primary-artifact check list
+#: is asserted exactly elsewhere, and this check is appended only for a component part.
+CHECK_PLATE_OUTLINE_VERIFIABLE = "PLATE_OUTLINE_VERIFIABLE"
+#: M8B — a reviewed component-placement assembly sheet. Every applied occurrence's exact
+#: identity, frame, six values, both provenances, decision and reviewer must be printed,
+#: and the projected outline is re-derived from the placed solids. A missing, duplicated or
+#: altered placement row fails; the absence of evidence never passes.
+CHECK_COMPONENT_PLACEMENT_VERIFIABLE = "COMPONENT_PLACEMENT_VERIFIABLE"
 # In the exact execution order of verify_drawing_artifact(): the hash is
 # computed for every located artifact (even an empty one), then the
 # remaining checks stop at the first failure.
@@ -168,6 +249,9 @@ VERIFICATION_CHECK_CODES = (
     CHECK_DRAWING_CONTENT_PRESENT,
     CHECK_IDENTITY_VERIFIABLE,
     CHECK_GEOMETRY_FIELDS_VERIFIABLE,
+    CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE,
+    CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE,
+    CHECK_ELEVATION_PROJECTION_VERIFIABLE,
 )
 
 ARTIFACT_VERIFICATION_SCOPE_STATEMENT = (
@@ -213,6 +297,26 @@ class ArtifactCheck:
 
 
 @dataclass(frozen=True)
+class VerifiedArtifact:
+    """One artifact's independent verification record, in dispatch order.
+
+    `artifact_kind` is CONNECTION for the primary artifact, SINGLE_PART when the caller
+    supplied identity expectations for an additional artifact, and UNKNOWN otherwise.
+    `checks`/`failures` are this artifact's own; one artifact's failure never changes
+    another's record.
+    """
+    artifact_path: Path
+    artifact_kind: str
+    verification_status: str
+    artifact_format: str | None
+    file_size_bytes: int | None
+    sha256: str | None
+    page_count: int | None
+    checks: tuple[ArtifactCheck, ...]
+    failures: tuple[ArtifactCheck, ...]
+
+
+@dataclass(frozen=True)
 class ArtifactVerificationResult:
     """
     The immutable verification manifest of one 7AF dispatch: the
@@ -239,6 +343,10 @@ class ArtifactVerificationResult:
     failures: tuple[ArtifactCheck, ...]
     summary: tuple[str, ...]
     reference_identity: ReferenceDataIdentity | None = None
+    #: Every artifact the dispatch supplied, independently verified, in dispatch order.
+    #: The singular fields above remain the PRIMARY artifact's (the first recorded file),
+    #: so existing consumers are unchanged; this tuple is additive.
+    artifacts: tuple["VerifiedArtifact", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -320,6 +428,197 @@ def _vector_drawing_present(reader) -> bool:
     return False
 
 
+def _single_hole_pattern_string(hole) -> str:
+    """The single-hole line for this MEASURED centre, from the shared grammar.
+
+    The value is still the verifier's own measured centre; only the wording is shared.
+    """
+    layout = hole_layout.classify_centres([(hole.center[0], hole.center[1])])
+    line = drawing_contracts.format_pattern_line(layout)
+    assert line is not None
+    return line
+
+
+def _hole_evidence_strings(connection) -> list[str]:
+    """Hole evidence for one generated connection.
+
+    An explicitly reviewed NO_HOLES connection carries the reviewed-absence line and no
+    diameter/pattern strings. Otherwise every generated diameter is expected, and a
+    single hole also expects its measured centre line.
+    """
+    if getattr(connection, "holes_state", None) == HOLE_STATE_NO_HOLES:
+        return ["HOLES: NONE (REVIEWED NO_HOLES)"]
+    holes = connection.holes
+    strings = [f"Ø{diameter:g}" for diameter in sorted({hole.diameter for hole in holes})]
+    if len(holes) == 1:
+        strings.append(_single_hole_pattern_string(holes[0]))
+    return strings
+
+
+def _attachment_placement_expected_strings(assembly) -> tuple[str, ...]:
+    """M63 — the exact title-block fragments for each explicit reviewed placement.
+
+    The values are the assembly's own placement records, verbatim and formatted with the
+    same g-precision the drawing uses. The datum and frame are part of the expected text,
+    so an annotation without them does not satisfy this check.
+    """
+    strings: list[str] = []
+    for placement in getattr(assembly, "attachment_placements", ()) or ():
+        offset = placement.offset_mm
+        rotation = placement.rotation_deg
+        strings.extend([
+            f"ATTACH PLACEMENT — {placement.member_mark}",
+            f"FROM {placement.surface_reference} FACE CENTROID TO CONNECTION ORIGIN",
+            f"OFFSET X {offset[0]:g} Y {offset[1]:g} Z {offset[2]:g} mm",
+            f"ROT {rotation[0]:g}/{rotation[1]:g}/{rotation[2]:g}°",
+            f"FRAME {placement.frame_id}",
+        ])
+    return tuple(strings)
+
+
+def _hole_feature_expected_strings(assembly) -> tuple[str, ...]:
+    """The exact reviewed source-located hole-feature rows the drawing must carry.
+
+    Mirrors the generator's literal formatting. Emitted only under the same conditions
+    as the generator: a reviewed centre set, generated holes, one unambiguous diameter
+    and not a reviewed NO_HOLES plate. A missing row then fails the existing geometry
+    check; a drawing cannot silently drop the feature's location or provenance.
+    """
+    connection = assembly.connection
+    holes = assembly.connection_geometry.holes
+    centres = getattr(connection, "plate_hole_centres", None)
+    if (not holes or centres is None
+            or getattr(connection, "holes_state", None) == HOLE_STATE_NO_HOLES):
+        return ()
+    diameters = sorted({round(float(hole.diameter), 6) for hole in holes})
+    if len(diameters) != 1:
+        return ()
+    return drawing_contracts.format_hole_feature_rows(
+        count=len(holes),
+        diameter=diameters[0],
+        centres=centres,
+        source_refs=getattr(connection, "source_refs", ()) or (),
+    )
+
+
+def _same_centres(left, right) -> bool:
+    left_sorted = sorted((float(x), float(y)) for x, y in left)
+    right_sorted = sorted((float(x), float(y)) for x, y in right)
+    if len(left_sorted) != len(right_sorted):
+        return False
+    return all(abs(a[0] - b[0]) <= 1e-6 and abs(a[1] - b[1]) <= 1e-6
+               for a, b in zip(left_sorted, right_sorted))
+
+
+def _bolt_callout_structure_failure(specifications, normalized: str) -> str | None:
+    """Compare the PRINTED bolt call-out rows with the reviewed specifications.
+
+    The artifact's rows are parsed and compared field-by-field with the reviewed
+    specifications — quantity, nominal designation, verbatim grade token and source address.
+    The formatter is never asked what to expect, and an address match is not accepted as proof
+    of the values.
+    """
+    specifications = tuple(specifications or ())
+    if not specifications:
+        return None
+    parsed = drawing_contracts.parse_bolt_callouts(normalized)
+    if len(parsed) != len(specifications):
+        return (f"expected {len(specifications)} reviewed bolt call-out row(s), found "
+                f"{len(parsed)}")
+    expected = []
+    for specification in specifications:
+        address = getattr(specification, "source_address", None)
+        expected.append((
+            getattr(specification, "quantity", None),
+            getattr(specification, "nominal_size", None),
+            getattr(specification, "grade_token", None),
+            getattr(address, "drawing_id", None),
+            getattr(address, "page_number", None),
+            getattr(address, "detail_reference", None),
+        ))
+    printed = [(row.quantity, row.nominal_size, row.grade_token, row.source_drawing,
+                row.source_page, row.source_detail) for row in parsed]
+    if sorted(printed, key=repr) != sorted(expected, key=repr):
+        return "the printed bolt call-out rows differ from the reviewed specification"
+    return None
+
+
+def _weld_note_structure_failure(requirement, normalized: str) -> str | None:
+    """Compare the PRINTED general-weld note with the reviewed requirement.
+
+    The note is parsed from the artifact and compared with the reviewed values; the formatter is
+    never asked what to expect. The general note is not a located weld and this check says
+    nothing about any joint.
+    """
+    if requirement is None:
+        return None
+    parsed = drawing_contracts.parse_general_weld_note(normalized)
+    if parsed.occurrences == 0:
+        return "the reviewed general weld requirement is not printed on the sheet"
+    if parsed.occurrences > 1:
+        return (f"the general weld note is printed {parsed.occurrences} times; exactly one "
+                "is required")
+    expected_type = str(getattr(requirement, "weld_type", "")).upper()
+    expected_size = float(getattr(requirement, "size_mm", 0.0))
+    if parsed.weld_type != expected_type:
+        return (f"the printed weld type {parsed.weld_type!r} is not the reviewed "
+                f"{expected_type!r}")
+    if parsed.size_mm is None or abs(parsed.size_mm - expected_size) > 1e-6:
+        return (f"the printed weld size {parsed.size_mm} is not the reviewed "
+                f"{expected_size:g} mm")
+    if parsed.all_round != bool(getattr(requirement, "all_round", False)):
+        return "the printed ALL ROUND treatment is not the reviewed one"
+    if parsed.default_scope != bool(getattr(requirement, "default_scope", False)):
+        return "the printed UNLESS NOTED OTHERWISE scope is not the reviewed one"
+    return None
+
+
+def _hole_feature_structure_failure(assembly, normalized: str) -> str | None:
+    """Compare what the ARTIFACT says about a located feature with the reviewed values.
+
+    This is not a string-presence check: the rows are PARSED from the artifact and then
+    compared with the verifier's own reviewed centres and measured holes. A formatter that
+    agreed with itself would still be caught by a wrong value here.
+    """
+    connection = assembly.connection
+    holes = assembly.connection_geometry.holes
+    centres = getattr(connection, "plate_hole_centres", None)
+    if (not holes or centres is None
+            or getattr(connection, "holes_state", None) == HOLE_STATE_NO_HOLES):
+        return None
+    diameters = sorted({round(float(hole.diameter), 6) for hole in holes})
+    if len(diameters) != 1:
+        return None  # a mixed set is not one labelled feature (existing rule)
+
+    parsed = drawing_contracts.parse_hole_feature_text(normalized)
+    if parsed.occurrences != 1:
+        return f"expected exactly one HOLE FEATURE row, found {parsed.occurrences}"
+    if parsed.count != len(holes):
+        return (f"the artifact states {parsed.count} hole(s) in the feature row; the "
+                f"reviewed assembly has {len(holes)}")
+    if parsed.diameter is None or abs(parsed.diameter - diameters[0]) > 1e-6:
+        return (f"the artifact states Ø{parsed.diameter}; the measured diameter is "
+                f"Ø{diameters[0]:g}")
+    if not _same_centres(parsed.centres, centres):
+        return "the artifact's printed centres differ from the reviewed centres"
+    for reference in getattr(connection, "source_refs", ()) or ():
+        if not isinstance(reference, dict):
+            continue
+        drawing = reference.get("drawing_id")
+        page = reference.get("page")
+        if not (isinstance(drawing, str) and drawing.strip()) and page is None:
+            continue
+        if isinstance(drawing, str) and drawing.strip() \
+                and parsed.source_drawing != drawing.strip():
+            return (f"the artifact's source row names {parsed.source_drawing!r}; the "
+                    f"reviewed source is {drawing.strip()!r}")
+        if page is not None and parsed.source_page != page:
+            return (f"the artifact's source row names page {parsed.source_page}; the "
+                    f"reviewed page is {page}")
+        break
+    return None
+
+
 def _expected_geometry_strings(
     assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly,
 ) -> tuple[str, ...]:
@@ -345,8 +644,9 @@ def _expected_geometry_strings(
                 f"SECTION {geometry.section_name}",
                 f"LENGTH {geometry.length_mm:g} mm",
             ])
-        for diameter in sorted({hole.diameter for hole in assembly.connection_geometry.holes}):
-            strings.append(f"Ø{diameter:g}")
+        strings.extend(_attachment_placement_expected_strings(assembly))
+        strings.extend(_hole_evidence_strings(assembly.connection_geometry))
+        strings.extend(_hole_feature_expected_strings(assembly))
         return tuple(strings)
 
     member_a = assembly.member_a.geometry
@@ -361,9 +661,554 @@ def _expected_geometry_strings(
         f"SECTION {member_b.section_name}",
         f"LENGTH {member_b.length_mm:g} mm",
     ]
-    for diameter in sorted({hole.diameter for hole in assembly.connection_geometry.holes}):
-        strings.append(f"Ø{diameter:g}")
+    strings.extend(_attachment_placement_expected_strings(assembly))
+    strings.extend(_hole_evidence_strings(assembly.connection_geometry))
+    strings.extend(_hole_feature_expected_strings(assembly))
     return tuple(strings)
+
+
+def _expected_face_normal_text(normal) -> str:
+    """The generator's exact normal wording: `-Y`/`+X` or the measured vector."""
+    rounded = tuple(round(float(value), 6) for value in normal)
+    for index, axis in enumerate("XYZ"):
+        if abs(abs(rounded[index]) - 1.0) <= 1e-6 and all(
+                abs(rounded[other]) <= 1e-6
+                for other in range(3) if other != index):
+            return ("+" if rounded[index] > 0 else "-") + axis
+    return "(" + ", ".join(f"{value:g}" for value in rounded) + ")"
+
+
+def _expected_member_face_projection_strings(
+    projection: MemberFaceProjection,
+) -> tuple[str, ...]:
+    """The exact text the assembly face view carries for one projected group.
+
+    Every value is reformatted from the SAME projection record the generator drew; the
+    projection itself was recomputed from the placed member solid and its reviewed group,
+    using the placement's actual rigid forward/inverse transform. These are literal labels
+    kept here, like the other expected strings, so 7AG does not trust a "VERIFIED" marker
+    the artifact may simply print.
+    """
+    is_rotated = any(abs(float(value)) > 1e-9
+                     for value in projection.placement_rotation_deg)
+    strings = [
+        f"MEMBER FACE — {projection.member_mark}",
+        f"FACE: {projection.width_mm:g} × {projection.length_mm:g} × "
+        f"{projection.thickness_mm:g} mm",
+        f"HOLES: {len(projection.holes)} × Ø{projection.holes[0].diameter_mm:g}",
+        "CENTRES: " + " | ".join(
+            f"({hole.face_x_mm:g}, {hole.face_y_mm:g})" for hole in projection.holes),
+        f"VIEW: {projection.face}",
+        f"NORMAL: {_expected_face_normal_text(projection.face_normal)}",
+        f"DATUM: {projection.datum_end}",
+        "PLACEMENT: X "
+        f"{projection.placement_mm[0]:g} Y {projection.placement_mm[1]:g} "
+        f"Z {projection.placement_mm[2]:g} mm"
+        + ("" if is_rotated else " (TRANSLATION)"),
+    ]
+    if is_rotated:
+        strings.append(
+            "ROTATION: "
+            f"RX {projection.placement_rotation_deg[0]:g} "
+            f"RY {projection.placement_rotation_deg[1]:g} "
+            f"RZ {projection.placement_rotation_deg[2]:g} deg (RIGID)")
+    visible_count = sum(
+        1 for item in projection.hole_visibility if item.status == HOLE_VISIBLE)
+    partial_count = sum(
+        1 for item in projection.hole_visibility
+        if item.status == HOLE_PARTIALLY_OCCLUDED)
+    hidden_count = sum(
+        1 for item in projection.hole_visibility
+        if item.status == HOLE_FULLY_OCCLUDED)
+    strings.extend([
+        f"ELEVATION: {projection.connection_elevation_visibility}",
+        "ELEVATION HOLES: NOT PROJECTED",
+        "FACE VIEW: FACE-ON (HOLES PROJECTED)",
+        "OCCLUSION: 9 SAMPLES/HOLE, PLACED SOLIDS",
+        f"HOLE STATE: {visible_count} VISIBLE, {partial_count} PARTIAL, "
+        f"{hidden_count} HIDDEN",
+        *[
+            f"HOLE {index + 1} ({item.face_x_mm:g}, {item.face_y_mm:g}): "
+            f"{item.status} ({item.blocked_samples}/{item.total_samples})"
+            for index, item in enumerate(projection.hole_visibility)
+        ],
+        "PROJECTION: PLACED MEMBER SOLID",
+        f"REVIEW PROVENANCE: {projection.provenance}",
+        f"ASSEMBLY/DETAIL CONSISTENCY: {projection.consistency_status}",
+    ])
+    return tuple(strings)
+
+
+@dataclasses.dataclass(frozen=True)
+class _CirclePath:
+    centre_x: float
+    centre_y: float
+    radius: float
+    dashed: bool
+
+
+#: Curve-interior validation. Four endpoints on a circle are NOT enough: a path whose
+#: control points make straight lines is a diamond, not a circle. Sample each cubic at
+#: these parameters and require the sampled points to stay on the circle. The standard
+#: four-Bézier circle approximation deviates by a small fraction of the radius at these
+#: parameters; a straight line between two cardinal points deviates by ~29% of the radius.
+_CIRCLE_SAMPLE_TS = (0.25, 0.5, 0.75)
+_CIRCLE_SAMPLE_RADIUS_FRACTION = 0.005
+_CIRCLE_SAMPLE_MIN_POINTS = 0.05
+
+
+def _bezier_interior_on_circle(segments, centre_x: float, centre_y: float,
+                               radius: float) -> bool:
+    tolerance = max(radius * _CIRCLE_SAMPLE_RADIUS_FRACTION,
+                    _CIRCLE_SAMPLE_MIN_POINTS)
+    for point0, control1, control2, point3 in segments:
+        for t in _CIRCLE_SAMPLE_TS:
+            one_minus = 1.0 - t
+            x = (one_minus ** 3 * point0[0]
+                 + 3.0 * one_minus ** 2 * t * control1[0]
+                 + 3.0 * one_minus * t ** 2 * control2[0]
+                 + t ** 3 * point3[0])
+            y = (one_minus ** 3 * point0[1]
+                 + 3.0 * one_minus ** 2 * t * control1[1]
+                 + 3.0 * one_minus * t ** 2 * control2[1]
+                 + t ** 3 * point3[1])
+            if abs(math.hypot(x - centre_x, y - centre_y) - radius) > tolerance:
+                return False
+    return True
+
+
+def _circle_paths_with_style(data: bytes) -> tuple[_CirclePath, ...]:
+    """Every circular path + its stroke-dash state in one PDF content stream.
+
+    The existing generator draws a circle as one `m` followed by four cubic Bézier `c`
+    segments. The four segment end points are 90° apart on the circle, so their centroid
+    is the centre and their mean distance from it is the radius. The latest `[array] 0 d`
+    operator before the circle start is tracked, so a circle drawn under the hidden-line
+    convention is distinguishable from a visible solid circle. A path whose four end
+    points are not on one circle is NOT reported — this reads the real vector linework.
+    """
+    tokens = data.split()
+    circles: list[_CirclePath] = []
+    dashed = False
+    bracket = ""
+    in_bracket = False
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if in_bracket:
+            part = token.decode("latin-1")
+            if part.endswith("]"):
+                bracket = f"{bracket} {part[:-1]}".strip()
+                in_bracket = False
+            else:
+                bracket = f"{bracket} {part}".strip()
+        elif token.startswith(b"["):
+            part = token[1:].decode("latin-1")
+            if part.endswith("]"):
+                bracket = part[:-1].strip()
+            else:
+                bracket = part.strip()
+                in_bracket = True
+        if token == b"d":
+            dashed = bool(bracket.strip())
+            bracket = ""
+
+        if index + 2 < len(tokens) and tokens[index + 2] == b"m":
+            try:
+                start = (float(tokens[index]), float(tokens[index + 1]))
+            except ValueError:
+                index += 1
+                continue
+            cursor = index + 3
+            endpoints: list[tuple[float, float]] = []
+            segments: list[tuple] = []
+            complete = True
+            segment_start = start
+            for _segment in range(4):
+                if cursor + 6 >= len(tokens) or tokens[cursor + 6] != b"c":
+                    complete = False
+                    break
+                try:
+                    control1 = (float(tokens[cursor]), float(tokens[cursor + 1]))
+                    control2 = (float(tokens[cursor + 2]), float(tokens[cursor + 3]))
+                    endpoint = (float(tokens[cursor + 4]), float(tokens[cursor + 5]))
+                except ValueError:
+                    complete = False
+                    break
+                segments.append((segment_start, control1, control2, endpoint))
+                endpoints.append(endpoint)
+                segment_start = endpoint
+                cursor += 7
+            if complete and len(endpoints) == 4:
+                centre_x = sum(point[0] for point in endpoints) / 4.0
+                centre_y = sum(point[1] for point in endpoints) / 4.0
+                radii = [math.hypot(point[0] - centre_x, point[1] - centre_y)
+                         for point in endpoints]
+                radius = sum(radii) / 4.0
+                closed = math.hypot(endpoints[3][0] - start[0],
+                                    endpoints[3][1] - start[1])
+                if radius > 1e-9 \
+                        and max(abs(value - radius) for value in radii) < 1e-3 \
+                        and closed < 1e-3 \
+                        and _bezier_interior_on_circle(segments, centre_x, centre_y, radius):
+                    circles.append(_CirclePath(
+                        centre_x=centre_x,
+                        centre_y=centre_y,
+                        radius=radius,
+                        dashed=dashed,
+                    ))
+                    index = cursor
+                    continue
+        index += 1
+    return tuple(circles)
+
+
+def _circle_paths_from_content(data: bytes) -> tuple[tuple[float, float, float], ...]:
+    """Compatibility view: (centre_x_pt, centre_y_pt, radius_pt) per circular path."""
+    return tuple(
+        (circle.centre_x, circle.centre_y, circle.radius)
+        for circle in _circle_paths_with_style(data)
+    )
+
+
+def _member_face_projection_check(
+    reader, text: str, assembly, *, extra_occluder_solids=(),
+) -> ArtifactCheck:
+    """Verify the artifact's member-face projection against the placed member geometry.
+
+    With no reviewed member-hole group the check PASSES with an explicit statement that no
+    projection is claimed — the check is still reported, so the verification record says
+    the face-projection question was asked and answered. A group that cannot be re-projected
+    from the genuine assembly FAILS. `extra_occluder_solids` are the SAME additional placed
+    solids the drawing used for a controlled occlusion case; they are never members.
+    """
+    try:
+        projections = assembly_member_hole_projections(
+            assembly, extra_occluder_solids=extra_occluder_solids)
+    except MemberFaceProjectionError as error:
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the authorized assembly carries a reviewed member-face group, but its "
+            f"projection could not be recomputed from the placed geometry: {error}; the "
+            "artifact is NOT verified against it.",
+        )
+    if not projections:
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_PASSED,
+            "the authorized assembly carries no reviewed member-face group; no member-face "
+            "projection is claimed by the artifact or asserted by this check.",
+        )
+    if len(projections) > MAXIMUM_ASSEMBLY_FACE_PROJECTIONS:
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            f"the authorized assembly carries {len(projections)} reviewed member-face "
+            "groups, but the sheet reserves one view; no projection is verified.",
+        )
+
+    projection = projections[0]
+    normalized = " ".join(text.split())
+    missing = [
+        value for value in _expected_member_face_projection_strings(projection)
+        if value not in normalized
+    ]
+    if missing:
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact text does not carry the reviewed member-face projection "
+            f"evidence for {projection.member_mark} ({missing}); count, diameter and centre "
+            "evidence is required, and a textual VERIFIED marker alone is not accepted.",
+        )
+
+    # The DRAWN circles must sit exactly where the placed solid's measured holes project.
+    # Points are PDF user-space points; the face-view origin and scale are the documented
+    # layout contract shared with the generator.
+    points_per_mm = 72.0 / 25.4
+    origin_x, origin_y = MEMBER_FACE_VIEW_ORIGIN_MM
+    expected_circles = tuple(
+        (
+            (origin_x + hole.face_x_mm * MEMBER_FACE_VIEW_SCALE) * points_per_mm,
+            (origin_y + hole.face_y_mm * MEMBER_FACE_VIEW_SCALE) * points_per_mm,
+            (hole.diameter_mm / 2.0 * MEMBER_FACE_VIEW_SCALE) * points_per_mm,
+            # A hole the re-assessed placed assembly occludes MUST be drawn under the
+            # hidden-geometry convention, never as a visible solid-line circle.
+            bool(index < len(projection.hole_visibility)
+                 and projection.hole_visibility[index].status != HOLE_VISIBLE),
+        )
+        for index, hole in enumerate(projection.holes)
+    )
+    region = tuple(value * points_per_mm for value in MEMBER_FACE_VIEW_REGION_MM)
+
+    drawn: list[_CirclePath] = []
+    try:
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is None:
+                continue
+            drawn.extend(_circle_paths_with_style(contents.get_data()))
+    except Exception as error:  # noqa: BLE001 — an unreadable stream cannot be verified
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector content could not be read for the member-face "
+            f"projection ({type(error).__name__}: {error}); no circle is asserted.",
+        )
+    in_region = [
+        circle for circle in drawn
+        if region[0] <= circle.centre_x <= region[2]
+        and region[1] <= circle.centre_y <= region[3]
+    ]
+
+    tolerance_pt = 0.02
+    unmatched: list[tuple[float, float, float, bool]] = []
+    remaining = list(in_region)
+    for expected in expected_circles:
+        match = next(
+            (circle for circle in remaining
+             if abs(circle.centre_x - expected[0]) <= tolerance_pt
+             and abs(circle.centre_y - expected[1]) <= tolerance_pt
+             and abs(circle.radius - expected[2]) <= tolerance_pt
+             and circle.dashed == expected[3]),
+            None,
+        )
+        if match is None:
+            unmatched.append(expected)
+        else:
+            remaining.remove(match)
+    if unmatched or len(in_region) != len(expected_circles):
+        return _check(
+            CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact's drawn member-face circles do not correspond to the placed "
+            f"member's measured holes and their line convention: expected "
+            f"{len(expected_circles)} circle(s) at "
+            f"{[(round(x, 2), round(y, 2), round(r, 2), 'HIDDEN' if dashed else 'VISIBLE') for x, y, r, dashed in expected_circles]} "
+            f"(pt), found {len(in_region)} in the reserved view "
+            f"{[(round(c.centre_x, 2), round(c.centre_y, 2), round(c.radius, 2), 'HIDDEN' if c.dashed else 'VISIBLE') for c in in_region]}; "
+            f"unmatched expected {len(unmatched)}. A missing, duplicated, misplaced or "
+            "tampered projection (including a wrong line convention) is never accepted.",
+        )
+    return _check(
+        CHECK_MEMBER_FACE_PROJECTION_VERIFIABLE, CHECK_PASSED,
+        f"the artifact carries the reviewed member-face projection for "
+        f"{projection.member_mark}: exact face/count/diameter/centre/placement text and "
+        f"{len(expected_circles)} circular vector path(s) at the coordinates measured from "
+        "the placed solid. This is artifact-to-geometry correspondence, not engineering "
+        "correctness.",
+    )
+
+
+def _ordered_segment(first, second):
+    return (first, second) if first <= second else (second, first)
+
+
+#: Segment matching resolution. 0.1 pt = 0.035 mm, well below any drawn outline
+#: distinction while absorbing the PDF writer's coordinate formatting and tiny
+#: discretisation steps.
+_SEGMENT_ROUNDING = 1
+
+
+def _segment_key_mm(point_a_mm, point_b_mm):
+    """A direction-independent key for one PAGE-MM segment, in 0.1 pt."""
+    points_per_mm = 72.0 / 25.4
+    return _ordered_segment(
+        (round(point_a_mm[0] * points_per_mm, _SEGMENT_ROUNDING),
+         round(point_a_mm[1] * points_per_mm, _SEGMENT_ROUNDING)),
+        (round(point_b_mm[0] * points_per_mm, _SEGMENT_ROUNDING),
+         round(point_b_mm[1] * points_per_mm, _SEGMENT_ROUNDING)),
+    )
+
+
+def _segment_key_pt(point_a_pt, point_b_pt):
+    """A direction-independent key for one PDF-POINT segment, rounded to 0.1 pt."""
+    return _ordered_segment(
+        (round(point_a_pt[0], _SEGMENT_ROUNDING),
+         round(point_a_pt[1], _SEGMENT_ROUNDING)),
+        (round(point_b_pt[0], _SEGMENT_ROUNDING),
+         round(point_b_pt[1], _SEGMENT_ROUNDING)),
+    )
+
+
+def _line_segments_from_content(data: bytes) -> set[tuple]:
+    """Every straight `m`/`l` segment in one PDF content stream, in points."""
+    tokens = data.split()
+    segments: set[tuple] = set()
+    current = None
+    index = 0
+    while index < len(tokens):
+        if index + 2 < len(tokens):
+            operator = tokens[index + 2]
+            if operator in (b"m", b"l"):
+                try:
+                    point = (float(tokens[index]), float(tokens[index + 1]))
+                except ValueError:
+                    point = None
+                if point is not None:
+                    if operator == b"l" and current is not None:
+                        segments.add(_segment_key_pt(current, point))
+                    current = point
+        index += 1
+    return segments
+
+
+def _plate_outline_check(
+    path: Path, expectation: SinglePartArtifactExpectation,
+) -> ArtifactCheck | None:
+    """M7 — whether the artifact actually DRAWS the dispatch-measured plate outline.
+
+    The expected outline is the vertices measured from the generated plate solid (dispatch),
+    mapped to the component sheet with the SAME pure layout the drawing uses. Every expected
+    edge must be present in the artifact's real `m`/`l` linework. A textual annotation alone
+    is never accepted, and a rectangular `re` outline cannot satisfy this check.
+    """
+    if not expectation.plate_outline:
+        return None
+    if expectation.plate_dimensions_mm is None:
+        return _check(
+            CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+            "a reviewed plate outline is expected but the dispatch recorded no measured plate "
+            "dimensions; the drawn outline cannot be located.")
+    try:
+        from app.cad_engine.component_layout import component_layout
+
+        width, height, _thickness = (
+            float(value) for value in expectation.plate_dimensions_mm)
+        origin, scale = component_layout(width, height)
+        points_mm = [
+            (origin[0] + float(x) * scale, origin[1] + float(y) * scale)
+            for x, y in expectation.plate_outline
+        ]
+    except (TypeError, ValueError) as error:
+        return _check(
+            CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+            f"the expected plate outline could not be mapped to the sheet ({error}); no "
+            "outline is asserted.")
+    expected_segments = {
+        _segment_key_mm(points_mm[index], points_mm[(index + 1) % len(points_mm)])
+        for index in range(len(points_mm))
+    }
+    drawn: set[tuple] = set()
+    try:
+        reader = PdfReader(str(path))
+        raw_text = _extract_pdf_text(reader)
+        from app.cad_engine.drawing_contracts import parse_plate_outline_text
+
+        parsed = parse_plate_outline_text(raw_text)
+        expected = parse_plate_outline_text(
+            "\n".join(expectation.plate_outline_annotation))
+        if parsed.occurrences != 1:
+            return _check(
+                CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+                f"the artifact carries {parsed.occurrences} reviewed plate-outline row(s); "
+                "exactly one is required and a duplicate or missing row is refused.")
+        if (parsed.vertex_count, parsed.chamfer_count, parsed.oblique_count,
+                parsed.straight_count, parsed.callout, parsed.source_drawing,
+                parsed.source_page, parsed.source_detail) != (
+                expected.vertex_count, expected.chamfer_count, expected.oblique_count,
+                expected.straight_count, expected.callout, expected.source_drawing,
+                expected.source_page, expected.source_detail):
+            return _check(
+                CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+                "the artifact's reviewed plate-outline rows differ from the reviewed record "
+                "(vertex/feature counts, literal callout or source address); no outline is "
+                "asserted.")
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is not None:
+                drawn.update(_line_segments_from_content(contents.get_data()))
+    except Exception as error:  # noqa: BLE001 — an unreadable stream cannot be verified
+        return _check(
+            CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector content could not be read for the plate outline "
+            f"({type(error).__name__}: {error}); no outline is asserted.")
+    missing = [segment for segment in expected_segments if segment not in drawn]
+    if missing:
+        sample = sorted(missing)[:5]
+        return _check(
+            CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_FAILED,
+            f"the artifact's linework does not contain the measured plate outline: "
+            f"{len(missing)} of {len(expected_segments)} expected edge segment(s) are missing "
+            f"(sample {sample}); a bounding box or an annotation is not the reviewed outline.")
+    return _check(
+        CHECK_PLATE_OUTLINE_VERIFIABLE, CHECK_PASSED,
+        f"the artifact draws every one of {len(expected_segments)} measured plate-outline "
+        "edge segment(s) at the reviewed cut vertices; artifact-to-measurement correspondence "
+        "only, not engineering approval.")
+
+
+def _elevation_projection_check(reader, text: str, assembly) -> ArtifactCheck:
+    """Verify the TRUE connection-elevation outline against the placed solids.
+
+    Recomputes the HLR projection from the authorized assembly, checks the exact evidence
+    text, then requires every expected VISIBLE projected edge segment to be present in the
+    artifact's real vector linework. An axis-aligned bounding-box drawing cannot satisfy
+    this: its edges are not the projected silhouette's edges.
+    """
+    try:
+        solids, _members = assembly_projection_solids(assembly)
+        drawing = project_solids(solids, CONNECTION_ELEVATION_VIEW)
+    except ProjectionError as error:
+        return _check(
+            CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the authorized assembly's connection elevation could not be recomputed from "
+            f"its placed solids: {error}; the artifact is NOT verified against it.",
+        )
+
+    normalized = " ".join(text.split())
+    expected_text = (
+        "CONNECTION ELEVATION — TRUE SOLID OUTLINE",
+        *projected_drawing_evidence(drawing),
+    )
+    missing_text = [value for value in expected_text if value not in normalized]
+    if missing_text:
+        return _check(
+            CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact text does not carry the true projected elevation evidence "
+            f"({missing_text}); an outline claim is required, and a textual marker alone "
+            "is not accepted.",
+        )
+
+    expected_segments = set()
+    for edge in drawing.visible_edges:
+        for point_a, point_b in zip(edge.points, edge.points[1:]):
+            expected_segments.add(_segment_key_mm(
+                drawing.to_page(point_a), drawing.to_page(point_b)))
+    if not expected_segments:
+        return _check(
+            CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the recomputed elevation has no visible edge segments to verify.",
+        )
+
+    drawn: set[tuple] = set()
+    try:
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is None:
+                continue
+            drawn.update(_line_segments_from_content(contents.get_data()))
+    except Exception as error:  # noqa: BLE001 — an unreadable stream cannot be verified
+        return _check(
+            CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector content could not be read for the projected elevation "
+            f"({type(error).__name__}: {error}); no outline is asserted.",
+        )
+
+    missing_segments = [segment for segment in expected_segments if segment not in drawn]
+    if missing_segments:
+        sample = sorted(missing_segments)[:5]
+        return _check(
+            CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector linework does not contain the true projected outline: "
+            f"{len(missing_segments)} of {len(expected_segments)} expected visible edge "
+            f"segment(s) are missing (sample {sample}); a bounding-box outline is not the "
+            "projected solid, and no substitute outline is accepted.",
+        )
+
+    return _check(
+        CHECK_ELEVATION_PROJECTION_VERIFIABLE, CHECK_PASSED,
+        f"the artifact carries the HLR-projected outline of {len(solids)} placed solid(s): "
+        f"{len(drawing.visible_edges)} visible / {len(drawing.hidden_edges)} hidden edges, "
+        f"extent {drawing.x_extent_mm:g} × {drawing.y_extent_mm:g} mm, and every one of "
+        f"{len(expected_segments)} expected visible edge segment is present in the vector "
+        "linework. Artifact-to-geometry correspondence only; no engineering approval.",
+    )
 
 
 def _artifact_result(
@@ -413,10 +1258,135 @@ def _artifact_result(
     )
 
 
-def verify_drawing_artifact(
+def _attachment_placement_check(assembly, text: str) -> ArtifactCheck:
+    """M63 — verify the reviewed attachment-placement annotation AND its geometry tie.
+
+    The exact per-member surface, plate-face, offset, rotation and frame text must be
+    present. Matching text is not sufficient on its own: the same placement records are
+    re-derived against the ACTUAL placed member faces and must reproduce the assembly's
+    own plate transform within the existing tolerances. Missing, altered or contradictory
+    annotations fail; an assembly with no explicit placement has no annotation to check.
+    """
+    placements = tuple(getattr(assembly, "attachment_placements", ()) or ())
+    requirement = getattr(assembly, "attachment_placement_required", False)
+    normalized = " ".join(text.split())
+    if not placements:
+        # M8B — ABSENCE IS NOT EVIDENCE OF "NOT REQUIRED". The tri-state requirement, a
+        # carried derived transform, or an annotation printed by the artifact each makes the
+        # missing evidence a refusal; only a positively-not-required assembly keeps the
+        # historical pass.
+        if getattr(assembly, "derived_connection_transform", None) is not None:
+            return _check(
+                CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+                "the assembly carries a derived connection transform but no reviewed "
+                "attachment placement records; the derivation has no evidence and is not "
+                "accepted.")
+        if "ATTACH PLACEMENT —" in normalized:
+            return _check(
+                CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+                "the artifact prints an attachment-placement annotation but the assembly "
+                "carries no reviewed attachment placement records; a rendered annotation "
+                "that no record substantiates is not accepted.")
+        if requirement is True:
+            return _check(
+                CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+                "a reviewed attachment placement is REQUIRED for this assembly, but none "
+                "is carried; the drawing carries no placement evidence and no transform can "
+                "be re-derived.")
+        if requirement is None:
+            return _check(
+                CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE,
+                CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                "whether this assembly requires an attachment placement could not be "
+                "established; absence of evidence is not treated as absence of a "
+                "requirement.")
+        return _check(
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_PASSED,
+            "no explicit attachment placement is required for this assembly; no placement "
+            "annotation is required.",
+        )
+    expected = _attachment_placement_expected_strings(assembly)
+    missing = [value for value in expected if value not in normalized]
+    if missing:
+        return _check(
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact text does not contain the reviewed attachment-placement "
+            f"annotation fragments {missing}; an annotation is required when an explicit "
+            "placement is carried, and a partial or altered one is not accepted.",
+        )
+
+    if isinstance(assembly, ReviewedMultiMemberConnectionAssembly):
+        placed_members = tuple(assembly.members)
+        attachments = tuple(assembly.attachments)
+    else:
+        placed_members = (assembly.member_a, assembly.member_b)
+        attachments = (assembly.attachment_a, assembly.attachment_b)
+    derived = derive_connection_transform_from_placements(
+        placements, placed_members=placed_members, attachments=attachments)
+    if not derived.established:
+        return _check(
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the annotated attachment placements do not state ONE transform against the "
+            "actual placed member faces: " + " ".join(derived.problems),
+        )
+
+    recorded = getattr(assembly, "derived_connection_transform", None)
+    target_translation = (
+        recorded.translation_mm if recorded is not None
+        else (assembly.location.x, assembly.location.y, assembly.location.z))
+    target_rotation = (
+        recorded.rotation_deg if recorded is not None
+        else (assembly.location.rotation_x, assembly.location.rotation_y,
+              assembly.location.rotation_z))
+    if any(abs(derived.translation_mm[index] - target_translation[index])
+           > ATTACHMENT_PLACEMENT_TOLERANCE_MM for index in range(3)) or any(
+            abs(derived.rotation_deg[index] - target_rotation[index])
+            > ATTACHMENT_ROTATION_TOLERANCE_DEG for index in range(3)):
+        return _check(
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the annotated placement values re-derive transform "
+            f"{derived.translation_mm!r}/{derived.rotation_deg!r}, which does not agree "
+            f"with the assembly's own transform {target_translation!r}/"
+            f"{target_rotation!r}; matching text is not accepted as proof of the feature.",
+        )
+
+    # M8B — the transform the plate was ACTUALLY built with. A re-pointed assembly whose
+    # records and text agree with each other must still fail when the built plate sits
+    # somewhere else.
+    built_location = getattr(
+        getattr(assembly, "connection_geometry", None), "location", None)
+    if built_location is not None:
+        built_translation = (
+            built_location.x, built_location.y, built_location.z)
+        built_rotation = (
+            built_location.rotation_x, built_location.rotation_y,
+            built_location.rotation_z)
+        if any(abs(derived.translation_mm[index] - built_translation[index])
+               > ATTACHMENT_PLACEMENT_TOLERANCE_MM for index in range(3)) or any(
+                abs(derived.rotation_deg[index] - built_rotation[index])
+                > ATTACHMENT_ROTATION_TOLERANCE_DEG for index in range(3)):
+            return _check(
+                CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+                "the reviewed placement transform does not agree with the transform the "
+                "plate was ACTUALLY built with; the assembly was re-pointed after the "
+                "plate was positioned, and matching records/text do not override the "
+                "built geometry.")
+
+    return _check(
+        CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_PASSED,
+        f"{len(placements)} attachment placement(s): the exact surface/plate-face/offset/"
+        "rotation/frame text is present AND the values re-derive the assembly's actual "
+        "plate transform from the placed member faces.",
+    )
+
+
+def _verify_single_artifact(
     dispatch_result: DrawingDispatchResult,
     *,
     assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None = None,
+    extra_occluder_solids=(),
+    weld_requirement: object | None = None,
+    bolt_specifications: Sequence[object] = (),
 ) -> ArtifactVerificationResult:
     """
     Independently inspects the actual artifact recorded by the genuine
@@ -733,22 +1703,51 @@ def verify_drawing_artifact(
             "no authorized reviewed assembly was supplied for comparison; "
             "artifact-to-assembly correspondence was not evaluated and is NOT asserted.",
         ))
+        checks.append(_check(
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "no reviewed assembly was supplied, so no attachment-placement annotation can "
+            "be checked against it; NOT asserted.",
+        ))
     else:
         expected = _expected_geometry_strings(assembly)
         normalized = " ".join(text.split())
         missing = [string for string in expected if string not in normalized]
-        if missing:
+        hole_structure_failure = _hole_feature_structure_failure(assembly, normalized)
+        # M4 — the reviewed GENERAL weld requirement is printed as a source-attributed note.
+        # It is checked only when the caller supplies one, and it is never a located weld.
+        weld_note_failure = _weld_note_structure_failure(weld_requirement, normalized)
+        # M5 — a reviewed bolt CALL-OUT is compared only when the caller supplies specifications.
+        bolt_callout_failure = _bolt_callout_structure_failure(
+            bolt_specifications, normalized)
+        structural_failures = [text for text in (hole_structure_failure, weld_note_failure,
+                                                 bolt_callout_failure) if text]
+        if missing or structural_failures:
+            detail = f"the artifact text does not contain the assembly's deterministic "
+            detail += f"fields: {missing}" if missing else ""
+            if structural_failures:
+                detail += ("; " if missing else "") + "; ".join(structural_failures)
             checks.append(_check(
-                CHECK_GEOMETRY_FIELDS_VERIFIABLE, CHECK_FAILED,
-                f"the artifact text does not contain the assembly's deterministic fields: "
-                f"{missing}",
+                CHECK_GEOMETRY_FIELDS_VERIFIABLE, CHECK_FAILED, detail,
             ))
         else:
             checks.append(_check(
                 CHECK_GEOMETRY_FIELDS_VERIFIABLE, CHECK_PASSED,
                 f"all {len(expected)} assembly-derived fields are present in the artifact text "
-                f"(connection ids, member marks, section names, lengths, hole diameters)",
+                "(connection ids, member marks, section names, lengths, hole diameters, and "
+                "reviewed hole-feature locations)",
             ))
+
+        # M63 — the explicit reviewed attachment placement: exact annotation text AND the
+        # values re-derived against the placed member faces / assembly transform.
+        checks.append(_attachment_placement_check(assembly, text))
+
+        # MILESTONE 35 — a reviewed member-face group is verified from the PLACED member
+        # geometry, not from a textual VERIFIED line: the expected evidence is recomputed and
+        # the drawn circular paths are matched at those projected coordinates.
+        checks.append(_member_face_projection_check(
+            reader, text, assembly,
+            extra_occluder_solids=extra_occluder_solids))
+        checks.append(_elevation_projection_check(reader, text, assembly))
 
     statuses = {check.status for check in checks}
     if CHECK_FAILED in statuses:
@@ -764,11 +1763,466 @@ def verify_drawing_artifact(
     )
 
 
+def _one_file_dispatch(dispatch_result: DrawingDispatchResult, path: Path) -> DrawingDispatchResult:
+    """A one-file view of the same dispatch, for the UNCHANGED per-artifact verifier."""
+    return dataclasses.replace(dispatch_result, generated_files=(path,))
+
+
+def _single_part_identity_check(
+    path: Path, expectation: SinglePartArtifactExpectation,
+) -> ArtifactCheck:
+    """Whether the part sheet's own title-block text carries the expected identity fields.
+
+    Presence only: no dimension is measured, no engineering value is judged. A missing or
+    unreadable artifact is FAILED; the generic checks already name the underlying cause.
+    """
+    try:
+        text = " ".join(_extract_pdf_text(PdfReader(path)).split())
+    except Exception as error:  # noqa: BLE001 — identity cannot be read from an unreadable file
+        return _check(
+            CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+            f"the single-part artifact could not be read for identity ({type(error).__name__}: "
+            f"{error}); no identity is asserted.",
+        )
+
+    expected = [f"MARK {expectation.piece_mark}"]
+    if expectation.section is not None:
+        expected.append(f"SECTION {expectation.section}")
+    if expectation.length_mm is not None:
+        expected.append(f"LENGTH {float(expectation.length_mm):g} mm")
+    if expectation.quantity is not None:
+        expected.append(f"QTY {expectation.quantity}")
+
+    # A component-plate part sheet must carry the reviewed plate/hole evidence. The values
+    # are the dispatch's own measured expectations (plate bounds, hole groups, edge/spacing
+    # chains and preserved source references); this is PRESENCE evidence, never a claim that
+    # the drawn geometry is dimensionally correct beyond the reviewed source.
+    plate_expected: list[str] = []
+    if expectation.member_hole_detail_required:
+        if expectation.plate_dimensions_mm is not None:
+            xlen, ylen, zlen = (
+                float(value) for value in expectation.plate_dimensions_mm)
+            plate_expected.append(
+                f"FACE: {xlen:g} × {ylen:g} × {zlen:g} mm")
+        else:
+            plate_expected.append("FACE:")
+        plate_expected.append("HOLES:")
+        plate_expected.extend(
+            f"{count} × Ø{float(diameter):g}"
+            for count, diameter in expectation.hole_groups)
+        if expectation.chain_values_mm:
+            plate_expected.append("PATTERN:")
+            plate_expected.extend(
+                f" {float(value):g} " for value in expectation.chain_values_mm)
+        if expectation.member_hole_centres_mm:
+            plate_expected.append(
+                "CENTRES: " + " | ".join(
+                    f"({float(x):g}, {float(y):g})"
+                    for x, y in expectation.member_hole_centres_mm))
+        if expectation.member_hole_provenance is not None:
+            plate_expected.append(
+                f"REVIEW PROVENANCE: {expectation.member_hole_provenance}")
+        if expectation.member_hole_consistency_status is not None:
+            plate_expected.append(
+                "ASSEMBLY/DETAIL CONSISTENCY: "
+                f"{expectation.member_hole_consistency_status}")
+    elif expectation.plate_detail_required:
+        if expectation.plate_dimensions_mm is not None:
+            xlen, ylen, zlen = (
+                float(value) for value in expectation.plate_dimensions_mm)
+            plate_expected.append(
+                f"PLATE: {xlen:g} × {ylen:g} × {zlen:g} mm")
+        else:
+            plate_expected.append("PLATE:")
+        if expectation.plate_holes_not_stated:
+            # M6 — an ADDITIONAL plate whose holes/outline are not source-established is
+            # drawn under the INCOMPLETE heading, with the exact reasons. It must NOT
+            # carry any hole/pattern evidence: a plate never borrows another plate's holes.
+            plate_expected.extend(expectation.plate_incomplete_notes)
+        elif expectation.no_holes:
+            plate_expected.append("HOLES: NONE (REVIEWED NO_HOLES)")
+        else:
+            plate_expected.append("HOLES:")
+            plate_expected.extend(
+                f"{count} × Ø{float(diameter):g}"
+                for count, diameter in expectation.hole_groups)
+            if expectation.single_hole_centre_mm is not None:
+                x, y = expectation.single_hole_centre_mm
+                plate_expected.append(
+                    f"PATTERN: 1 HOLE X={float(x):g} Y={float(y):g}")
+            else:
+                plate_expected.append("PATTERN:")
+                plate_expected.extend(
+                    f" {float(value):g} " for value in expectation.chain_values_mm)
+
+    if expectation.plate_outline_annotation:
+        # M7 — the exact reviewed outline rows, including the literal source callout and the
+        # source address. Presence only; the geometry is checked separately below.
+        plate_expected.extend(expectation.plate_outline_annotation)
+
+    if expectation.member_hole_detail_required or expectation.plate_detail_required:
+        plate_expected.extend(expectation.source_references)
+        if expectation.source_document_sha256 is not None:
+            plate_expected.append(expectation.source_document_sha256)
+        if expectation.source_mass_kg is not None:
+            plate_expected.append(
+                f"SOURCE MASS {float(expectation.source_mass_kg):.1f} kg")
+        if expectation.source_area_m2 is not None:
+            plate_expected.append(
+                f"SOURCE AREA {float(expectation.source_area_m2):.2f} m²")
+
+    if not expectation.plate_outline and "PLATE OUTLINE (REVIEWED):" in text:
+        return _check(
+            CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+            "the sheet prints a PLATE OUTLINE but no reviewed outline was supplied for this "
+            "component; a cut is never drawn or claimed without a reviewed source record.",
+        )
+
+    if expectation.plate_holes_not_stated:
+        borrowed = [label for label in ("HOLES:", "PATTERN:") if label in text]
+        if borrowed:
+            return _check(
+                CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+                "the plate's hole evidence is NOT STATED, but the sheet prints "
+                f"{borrowed}; a plate component must never carry another plate's hole "
+                "pattern or a hole count the source does not state.",
+            )
+
+    missing = [value for value in (*expected, *plate_expected) if value not in text]
+    if missing:
+        return _check(
+            CHECK_IDENTITY_VERIFIABLE, CHECK_FAILED,
+            f"the single-part artifact text does not contain the expected identity/plate "
+            f"evidence: {missing}; dimensional or engineering correctness is NOT evaluated "
+            "here.",
+        )
+    return _check(
+        CHECK_IDENTITY_VERIFIABLE, CHECK_PASSED,
+        f"the single-part artifact text carries every expected identity field "
+        f"({len(expected)})"
+        + (f" and every expected plate/hole evidence item ({len(plate_expected)})"
+           if plate_expected else "")
+        + "; identity/evidence presence only — dimensional or engineering correctness is "
+        "NOT evaluated here.",
+    )
+
+
+def _artifact_status(checks: Sequence[ArtifactCheck]) -> str:
+    statuses = {check.status for check in checks}
+    if CHECK_FAILED in statuses:
+        return VERIFICATION_STATUS_FAILED
+    if CHECK_NOT_VERIFIABLE_FROM_ARTIFACT in statuses:
+        return VERIFICATION_STATUS_NOT_VERIFIABLE
+    return VERIFICATION_STATUS_VERIFIED
+
+
+def _section_decision_binding_check(
+    expectation: SinglePartArtifactExpectation,
+    current_section_bindings: Mapping | None,
+) -> ArtifactCheck | None:
+    """M66F — is this part's recorded decision/catalogue binding still current?
+
+    An expectation with no recorded binding predates the M66F contract and gets no check
+    (existing behaviour unchanged). An expectation WITH a binding can only be called current
+    if the caller supplied the current governing binding for the same member/piece. Absence
+    of that current binding is NOT_VERIFIABLE, never PASSED: an artifact must not keep
+    appearing current merely because its bytes still hash.
+    """
+    recorded = getattr(expectation, "section_decision_binding", None)
+    if recorded is None:
+        return None
+    recorded_digest = catalogue_binding_digest(recorded)
+    if recorded_digest is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_FAILED,
+            "the part expectation records a section-decision binding without a valid digest; "
+            "it cannot be revalidated.",
+        )
+    if current_section_bindings is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "the part carries a recorded section-decision binding, but no current governing "
+            "binding was supplied; the artifact must be revalidated before it is presented as "
+            "current.",
+        )
+    key = getattr(expectation, "member_id", None) or expectation.piece_mark
+    current = current_section_bindings.get(key)
+    current_digest = catalogue_binding_digest(current)
+    if current_digest is None:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            f"no current section-decision binding is available for {key!r}; the artifact "
+            "must be revalidated before it is presented as current.",
+        )
+    if current_digest != recorded_digest:
+        return _check(
+            CHECK_SECTION_DECISION_BINDING, CHECK_FAILED,
+            f"the part was produced under section-decision binding {recorded_digest}, but "
+            f"the governing binding is {current_digest}; the artifact is STALE until "
+            "regenerated or explicitly revalidated.",
+        )
+    return _check(
+        CHECK_SECTION_DECISION_BINDING, CHECK_PASSED,
+        f"the part's recorded section-decision binding matches the governing binding "
+        f"({recorded_digest}).",
+    )
+
+
+def _additional_artifact(
+    dispatch_result: DrawingDispatchResult,
+    path: Path,
+    *,
+    artifact_kind: str,
+    expectation: SinglePartArtifactExpectation | None,
+    current_section_bindings: Mapping | None = None,
+) -> VerifiedArtifact:
+    """Verify one ADDITIONAL artifact independently, reusing the unchanged per-file checks.
+
+    The existing verifier is invoked on a one-file view with no assembly; its connection
+    filename check and assembly-correspondence check do not apply to an additional artifact
+    and are removed. A single-part artifact's identity is then checked against the caller's
+    expectations; an artifact with no expectation gets identity NOT_VERIFIABLE.
+    """
+    base = verify_drawing_artifact(_one_file_dispatch(dispatch_result, path))
+    checks = [
+        check for check in base.checks
+        if check.code not in (
+            CHECK_IDENTITY_VERIFIABLE,
+            CHECK_GEOMETRY_FIELDS_VERIFIABLE,
+            # M63 — attachment placement is a CONNECTION-artifact check. A single-part or
+            # unknown additional artifact has no connection transform or placement row; the
+            # check is not applicable and must not downgrade the part artifact's status.
+            CHECK_ATTACHMENT_PLACEMENT_VERIFIABLE,
+        )
+    ]
+    if not any(check.status == CHECK_FAILED for check in checks):
+        if artifact_kind == ARTIFACT_KIND_SINGLE_PART:
+            checks.append(_single_part_identity_check(path, expectation))
+            outline_check = _plate_outline_check(path, expectation)
+            if outline_check is not None:
+                checks.append(outline_check)
+            binding_check = _section_decision_binding_check(
+                expectation, current_section_bindings)
+            if binding_check is not None:
+                checks.append(binding_check)
+        else:
+            checks.append(_check(
+                CHECK_IDENTITY_VERIFIABLE, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                "no identity expectation was supplied for this additional artifact; it was "
+                "verified for integrity only and its identity is NOT asserted.",
+            ))
+    checks = tuple(checks)
+    return VerifiedArtifact(
+        artifact_path=path,
+        artifact_kind=artifact_kind,
+        verification_status=_artifact_status(checks),
+        artifact_format=base.artifact_format,
+        file_size_bytes=base.file_size_bytes,
+        sha256=base.sha256,
+        page_count=base.page_count,
+        checks=checks,
+        failures=tuple(check for check in checks if check.status == CHECK_FAILED),
+    )
+
+
+def _verify_every_artifact(
+    dispatch_result: DrawingDispatchResult,
+    *,
+    assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None,
+    single_part_expectations: Sequence[SinglePartArtifactExpectation],
+    extra_occluder_solids=(),
+    current_section_bindings: Mapping | None = None,
+    weld_requirement: object | None = None,
+    bolt_specifications: Sequence[object] = (),
+) -> ArtifactVerificationResult:
+    """Verify every recorded artifact; the primary keeps the existing singular fields."""
+    files = tuple(dispatch_result.generated_files)
+    expectations: dict[Path, SinglePartArtifactExpectation] = {}
+    for expectation in single_part_expectations:
+        if not isinstance(expectation, SinglePartArtifactExpectation):
+            raise TypeError(
+                "single_part_expectations must hold SinglePartArtifactExpectation records "
+                f"(got {type(expectation).__name__}).")
+        if not isinstance(expectation.piece_mark, str) or not expectation.piece_mark.strip():
+            raise ValueError("a single-part expectation requires a non-empty piece_mark.")
+        if expectation.section is not None and (
+            not isinstance(expectation.section, str) or not expectation.section.strip()
+        ):
+            raise ValueError("a single-part expectation's section must be a non-empty string.")
+        if expectation.length_mm is not None and (
+            isinstance(expectation.length_mm, bool)
+            or not isinstance(expectation.length_mm, (int, float))
+        ):
+            raise ValueError("a single-part expectation's length_mm must be a number.")
+        if expectation.quantity is not None and (
+            isinstance(expectation.quantity, bool)
+            or not isinstance(expectation.quantity, int) or expectation.quantity < 1
+        ):
+            raise ValueError(
+                "a single-part expectation's quantity must be a positive whole number.")
+        path = Path(expectation.path)
+        if path in expectations:
+            raise ValueError(f"more than one single-part expectation names {path}.")
+        if path not in files:
+            raise ValueError(
+                f"the single-part expectation names {path}, which the dispatch did not record.")
+        if path == files[0]:
+            raise ValueError(
+                "the first recorded artifact is the PRIMARY connection artifact and cannot "
+                "be named by a single-part expectation.")
+        expectations[path] = expectation
+
+    primary_base = verify_drawing_artifact(
+        _one_file_dispatch(dispatch_result, files[0]),
+        assembly=assembly,
+        extra_occluder_solids=extra_occluder_solids,
+        weld_requirement=weld_requirement,
+        bolt_specifications=bolt_specifications,
+    )
+    records: list[VerifiedArtifact] = [VerifiedArtifact(
+        artifact_path=files[0],
+        artifact_kind=ARTIFACT_KIND_CONNECTION,
+        verification_status=primary_base.verification_status,
+        artifact_format=primary_base.artifact_format,
+        file_size_bytes=primary_base.file_size_bytes,
+        sha256=primary_base.sha256,
+        page_count=primary_base.page_count,
+        checks=primary_base.checks,
+        failures=primary_base.failures,
+    )]
+    for path in files[1:]:
+        expectation = expectations.get(path)
+        records.append(_additional_artifact(
+            dispatch_result, path,
+            artifact_kind=ARTIFACT_KIND_SINGLE_PART if expectation is not None
+            else ARTIFACT_KIND_UNKNOWN,
+            expectation=expectation,
+            current_section_bindings=current_section_bindings,
+        ))
+
+    statuses = {record.verification_status for record in records}
+    if VERIFICATION_STATUS_FAILED in statuses:
+        overall_status = VERIFICATION_STATUS_FAILED
+    elif VERIFICATION_STATUS_NOT_VERIFIABLE in statuses:
+        overall_status = VERIFICATION_STATUS_NOT_VERIFIABLE
+    else:
+        overall_status = VERIFICATION_STATUS_VERIFIED
+
+    primary = records[0]
+    summary_lines = [
+        ARTIFACT_VERIFICATION_SCOPE_STATEMENT,
+        f"verification_status = {overall_status}",
+        f"dispatch_output_status = {dispatch_result.output_status}",
+    ]
+    parts = [f"artifact = {primary.artifact_path}"]
+    if primary.file_size_bytes is not None:
+        parts.append(f"{primary.file_size_bytes} bytes")
+    if primary.sha256 is not None:
+        parts.append(f"sha256 = {primary.sha256}")
+    if primary.page_count is not None:
+        parts.append(f"{primary.page_count} page(s)")
+    summary_lines.append(", ".join(parts))
+    summary_lines.append(
+        f"note: the manifest records {len(files)} generated files; verification inspected "
+        "every recorded artifact")
+    for index, record in enumerate(records[1:], start=2):
+        summary_lines.append(
+            f"artifact[{index}] = {record.artifact_path}, kind = {record.artifact_kind}, "
+            f"{record.verification_status}, sha256 = {record.sha256}, "
+            f"{record.page_count} page(s)")
+    return ArtifactVerificationResult(
+        connection_id=dispatch_result.connection_id,
+        dispatch_output_status=dispatch_result.output_status,
+        verification_status=overall_status,
+        artifact_path=primary.artifact_path,
+        artifact_format=primary.artifact_format,
+        file_size_bytes=primary.file_size_bytes,
+        sha256=primary.sha256,
+        page_count=primary.page_count,
+        checks=primary.checks,
+        failures=primary.failures,
+        summary=tuple(summary_lines),
+        reference_identity=dispatch_result.reference_identity,
+        artifacts=tuple(records),
+    )
+
+
+def verify_drawing_artifact(
+    dispatch_result: DrawingDispatchResult,
+    *,
+    assembly: ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly | None = None,
+    single_part_expectations: Sequence[SinglePartArtifactExpectation] = (),
+    extra_occluder_solids=(),
+    current_section_bindings: Mapping | None = None,
+    weld_requirement: object | None = None,
+    bolt_specifications: Sequence[object] = (),
+) -> ArtifactVerificationResult:
+    """Verify EVERY artifact the dispatch recorded; the primary keeps its existing fields.
+
+    A single artifact with no expectations takes the unchanged single-artifact verifier and
+    gains only a one-entry `artifacts` tuple. More than one artifact — or any supplied
+    single-part expectation — verifies every file independently.
+
+    `extra_occluder_solids` are the SAME additional placed solids a controlled synthetic
+    drawing used for the member-face hole visibility assessment. They are never assembly
+    members and never affect identity, title-block or outline correspondence.
+    """
+    if not isinstance(dispatch_result, DrawingDispatchResult):
+        raise TypeError(
+            f"dispatch_result must be the genuine DrawingDispatchResult (got "
+            f"{type(dispatch_result).__name__}); verification inspects what 7AF actually "
+            "recorded, never anything else."
+        )
+    if assembly is not None and not isinstance(
+        assembly, (ReviewedTwoMemberConnectionAssembly, ReviewedMultiMemberConnectionAssembly)
+    ):
+        raise TypeError(
+            f"assembly must be a ReviewedTwoMemberConnectionAssembly or a "
+            f"ReviewedMultiMemberConnectionAssembly (got {type(assembly).__name__}); "
+            "correspondence is verified against the genuine reviewed assembly only."
+        )
+
+    if dispatch_result.output_status == OUTPUT_STATUS_GENERATED and (
+        dispatch_result.generated_files
+        and (len(dispatch_result.generated_files) > 1 or single_part_expectations)
+    ):
+        return _verify_every_artifact(
+            dispatch_result,
+            assembly=assembly,
+            single_part_expectations=single_part_expectations,
+            extra_occluder_solids=extra_occluder_solids,
+            current_section_bindings=current_section_bindings,
+            weld_requirement=weld_requirement,
+            bolt_specifications=bolt_specifications,
+        )
+
+    result = _verify_single_artifact(
+        dispatch_result, assembly=assembly,
+        extra_occluder_solids=extra_occluder_solids,
+        weld_requirement=weld_requirement,
+        bolt_specifications=bolt_specifications)
+    if result.artifact_path is None:
+        return result
+    record = VerifiedArtifact(
+        artifact_path=result.artifact_path,
+        artifact_kind=ARTIFACT_KIND_CONNECTION,
+        verification_status=result.verification_status,
+        artifact_format=result.artifact_format,
+        file_size_bytes=result.file_size_bytes,
+        sha256=result.sha256,
+        page_count=result.page_count,
+        checks=result.checks,
+        failures=result.failures,
+    )
+    return dataclasses.replace(result, artifacts=(record,))
+
+
 def verify_project_drawing_outputs(
     project_dispatch_result: ProjectDrawingDispatchResult,
     assemblies: Mapping[
         str, ReviewedTwoMemberConnectionAssembly | ReviewedMultiMemberConnectionAssembly
     ] | None = None,
+    current_section_bindings: Mapping | None = None,
 ) -> ProjectArtifactVerificationResult:
     """
     Verifies every artifact the genuine 7AF project dispatch recorded,
@@ -804,6 +2258,7 @@ def verify_project_drawing_outputs(
             verification_result=verify_drawing_artifact(
                 outcome.dispatch_result,
                 assembly=assembly_by_id.get(outcome.review_package_id),
+                current_section_bindings=current_section_bindings,
             ),
         )
         for outcome in project_dispatch_result.connection_outputs
@@ -860,3 +2315,275 @@ def verify_project_drawing_outputs(
         connection_results=outcomes,
         summary=tuple(lines),
     )
+
+
+# ======================================================================================
+# M8B — verify a reviewed component-placement assembly sheet.
+# ======================================================================================
+def _placement_row_fragments(row: Mapping) -> tuple[str, ...]:
+    """Every exact text fragment the sheet must carry for one occurrence."""
+    contact = row["contact"]
+    if contact is None:
+        contact_text = "NONE DECLARED — NO CONTACT CLAIM"
+    else:
+        contact_text = (
+            f"TARGET {contact['target'] or 'NOT STATED'}"
+            f"#{contact['target_occurrence'] if contact['target_occurrence'] is not None else '?'}"
+            f" SURFACE {contact['surface_reference'] or '—'}"
+            f" PLATE FACE {contact['plate_face_reference'] or '—'}"
+            f" SIDE {contact['side_label'] or '—'} (A SOURCE SIDE, NEVER A ROTATION)")
+    return (
+        f"{row['label']} — FRAME {row['frame_id']}",
+        f"{row['mark']} / {row['kind']} / {row['occurrence']}",
+        f"{row['x_mm']:g} / {row['y_mm']:g} / {row['z_mm']:g}",
+        f"{row['rotation_x_deg']:g} / {row['rotation_y_deg']:g} / "
+        f"{row['rotation_z_deg']:g}",
+        str(row["placement_provenance"]),
+        str(row["geometry_provenance"]),
+        str(row["decision_id"] or "NOT RECORDED"),
+        f"{row['reviewer']} / {row['review_revision']}",
+        contact_text,
+    )
+
+
+def _placement_elevation_check(reader, text: str, assembly) -> ArtifactCheck:
+    """Re-derive the sheet's HLR outline from the placed solids and require it drawn."""
+    from app.cad_engine.reviewed_placement_assembly import ReviewedPlacementAssembly
+
+    if not isinstance(assembly, ReviewedPlacementAssembly):
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the verifier was given no reviewed placement assembly; absence of evidence is "
+            "not verified.")
+    solids = assembly.solids
+    try:
+        drawing = project_solids(solids, CONNECTION_ELEVATION_VIEW)
+    except ProjectionError as error:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            f"the assembly outline could not be recomputed from its placed solids: {error}; "
+            "the artifact is NOT verified against it.")
+
+    normalized = " ".join(text.split())
+    expected_text = (
+        "ASSEMBLY ELEVATION — TRUE SOLID OUTLINE",
+        *projected_drawing_evidence(drawing),
+    )
+    missing_text = [value for value in expected_text if value not in normalized]
+    if missing_text:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact text does not carry the projected assembly evidence "
+            f"({missing_text}); a title alone is not an outline.")
+
+    expected_segments = set()
+    for edge in drawing.visible_edges:
+        for point_a, point_b in zip(edge.points, edge.points[1:]):
+            expected_segments.add(_segment_key_mm(
+                drawing.to_page(point_a), drawing.to_page(point_b)))
+    if not expected_segments:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the recomputed assembly outline has no visible edge segments to verify.")
+    drawn: set[tuple] = set()
+    try:
+        for page in reader.pages:
+            contents = page.get_contents()
+            if contents is None:
+                continue
+            drawn.update(_line_segments_from_content(contents.get_data()))
+    except Exception as error:  # noqa: BLE001 — an unreadable stream cannot be verified
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector content could not be read for the assembly outline "
+            f"({type(error).__name__}: {error}); no outline is asserted.")
+    missing_segments = [segment for segment in expected_segments if segment not in drawn]
+    if missing_segments:
+        sample = sorted(missing_segments)[:5]
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact's vector linework does not contain the true projected assembly "
+            f"outline: {len(missing_segments)} of {len(expected_segments)} expected visible "
+            f"edge segment(s) are missing (sample {sample}).")
+
+    rows = placement_sheet_rows(assembly)
+    missing_fragments: list[str] = []
+    for row in rows:
+        for fragment in _placement_row_fragments(row):
+            if fragment not in normalized:
+                missing_fragments.append(fragment)
+        # The occurrence-qualified label is drawn once in the elevation and once in the
+        # title block; a single occurrence proves one of the two blocks was omitted.
+        if normalized.count(str(row["label"])) < 2:
+            missing_fragments.append(
+                f"{row['label']} (drawn fewer than twice: elevation and title rows)")
+    if missing_fragments:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact text does not carry the reviewed placement evidence for every "
+            f"occurrence: {missing_fragments[:8]}"
+            + (" ..." if len(missing_fragments) > 8 else "")
+            + "; matching text alone would not be accepted either, and every expected "
+            "visible edge is separately required.")
+    if normalized.count(" — FRAME ") != len(rows):
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact does not carry exactly one title-block placement group per "
+            f"expected occurrence ({normalized.count(' — FRAME ')} found, {len(rows)} "
+            "required); an extra row is unverified evidence.")
+    if "NOT ENGINEERING APPROVAL; NOT FABRICATION-READY" not in normalized:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact does not carry the NOT ENGINEERING APPROVAL / NOT "
+            "FABRICATION-READY statement; a placement sheet without it overstates its "
+            "authority.")
+    if "NO SOURCE COORDINATE OR ORIENTATION EXISTS" not in normalized:
+        return _check(
+            CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_FAILED,
+            "the artifact does not state that no source coordinate or orientation exists; "
+            "a placement sheet without that statement implies a source authority it does "
+            "not have.")
+    return _check(
+        CHECK_COMPONENT_PLACEMENT_VERIFIABLE, CHECK_PASSED,
+        f"the artifact carries all {len(rows)} reviewed placement row(s), both provenance "
+        f"axes, and the HLR projected outline of {len(solids)} placed solid(s) "
+        f"({len(drawing.visible_edges)} visible / {len(drawing.hidden_edges)} hidden edges, "
+        f"extent {drawing.x_extent_mm:g} × {drawing.y_extent_mm:g} mm). "
+        "Artifact-to-record correspondence only; NOT engineering approval or "
+        "fabrication readiness.")
+
+
+def verify_reviewed_placement_drawing(
+    dispatch_result: DrawingDispatchResult,
+    *,
+    assembly,
+) -> ArtifactVerificationResult:
+    """Verify ONE dispatched reviewed-placement assembly sheet against its records.
+
+    The verification recomputes the expected placement rows and the HLR outline from the
+    authorized assembly. It never parses a value out of the PDF to decide what the assembly
+    is, and an absent/unreadable artifact is never reported as verified.
+    """
+    from app.cad_engine.reviewed_placement_assembly import ReviewedPlacementAssembly
+
+    if not isinstance(dispatch_result, DrawingDispatchResult):
+        raise TypeError(
+            "dispatch_result must be the genuine DrawingDispatchResult (got "
+            f"{type(dispatch_result).__name__}).")
+    if not isinstance(assembly, ReviewedPlacementAssembly):
+        raise TypeError(
+            "assembly must be a ReviewedPlacementAssembly (got "
+            f"{type(assembly).__name__}); correspondence is verified against the genuine "
+            "reviewed assembly only.")
+    if dispatch_result.output_status != OUTPUT_STATUS_GENERATED \
+            or not dispatch_result.generated_files:
+        return _no_artifact_result(
+            dispatch_result,
+            "the dispatch recorded no generated artifact; there is nothing to verify.")
+    # M8E — the artifact must be the PLACEMENT dispatch for THIS assembly, not merely a
+    # file that happens to pass the content checks.
+    identity_reasons = []
+    if dispatch_result.decision != DECISION_REVIEWED_PLACEMENT:
+        identity_reasons.append(
+            f"decision is {dispatch_result.decision!r}, not "
+            f"{DECISION_REVIEWED_PLACEMENT!r}")
+    if dispatch_result.connection_id != assembly.assembly_id:
+        identity_reasons.append(
+            f"connection_id {dispatch_result.connection_id!r} is not the assembly "
+            f"{assembly.assembly_id!r}")
+    if len(dispatch_result.generated_files) != 1:
+        identity_reasons.append(
+            f"{len(dispatch_result.generated_files)} files are recorded; exactly one "
+            "placement sheet is required")
+    expected_sha = getattr(dispatch_result, "artifact_sha256", None)
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        identity_reasons.append("the dispatch recorded no usable SHA-256 digest")
+    if identity_reasons:
+        checks = (_check(CHECK_GEOMETRY_FIELDS_VERIFIABLE, CHECK_FAILED,
+                         "the dispatch is not the reviewed-placement artifact for this "
+                         f"assembly: {'; '.join(identity_reasons)}."),)
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED,
+            Path(dispatch_result.generated_files[0]) if dispatch_result.generated_files
+            else None, None, None, None, checks, len(dispatch_result.generated_files))
+    path = Path(dispatch_result.generated_files[0])
+    expected_filename = f"{assembly.assembly_id}-assembly.pdf"
+    if path.name != expected_filename:
+        checks = (_check(
+            CHECK_GEOMETRY_FIELDS_VERIFIABLE, CHECK_FAILED,
+            f"the artifact filename {path.name!r} is not the placement sheet name "
+            f"{expected_filename!r}."),)
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, None, None, None,
+            checks, 1)
+    recorded_count = len(dispatch_result.generated_files)
+
+    checks: list[ArtifactCheck] = []
+    if not path.exists():
+        checks.append(_check(CHECK_FILE_EXISTS, CHECK_FAILED,
+                             f"the recorded artifact {path} does not exist."))
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, None, None, None,
+            tuple(checks), recorded_count)
+    checks.append(_check(CHECK_FILE_EXISTS, CHECK_PASSED, f"artifact {path} exists."))
+    if not path.is_file():
+        checks.append(_check(CHECK_FILE_REGULAR, CHECK_FAILED,
+                             f"the recorded artifact {path} is not a regular file."))
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, None, None, None,
+            tuple(checks), recorded_count)
+    checks.append(_check(CHECK_FILE_REGULAR, CHECK_PASSED,
+                         "the artifact is a regular file."))
+    file_size = path.stat().st_size
+    sha256 = _sha256_of(path)
+    expected_sha = getattr(dispatch_result, "artifact_sha256", None)
+    if expected_sha is not None and expected_sha != sha256:
+        checks.append(_check(
+            CHECK_ARTIFACT_HASH, CHECK_FAILED,
+            f"the artifact on disk hashes to {sha256}, but the dispatch recorded "
+            f"{expected_sha}; the bytes changed after dispatch and are NOT verified."))
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, file_size, sha256, None,
+            tuple(checks), recorded_count)
+    checks.append(_check(CHECK_ARTIFACT_HASH, CHECK_PASSED,
+                         f"sha256 = {sha256}"
+                         + (f" (matches the dispatch-recorded digest)."
+                            if expected_sha is not None else ".")))
+    if file_size == 0:
+        checks.append(_check(CHECK_FILE_NONEMPTY, CHECK_FAILED,
+                             "the artifact is empty."))
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, file_size, sha256, None,
+            tuple(checks), recorded_count)
+    checks.append(_check(CHECK_FILE_NONEMPTY, CHECK_PASSED,
+                         f"{file_size} bytes."))
+
+    try:
+        reader = PdfReader(str(path))
+        page_count = len(reader.pages)
+        text = _extract_pdf_text(reader)
+    except Exception as error:  # noqa: BLE001 — an unreadable artifact is a failure
+        checks.append(_check(
+            CHECK_FORMAT_READABLE, CHECK_FAILED,
+            f"the artifact could not be read as a PDF ({type(error).__name__}: {error})."))
+        return _artifact_result(
+            dispatch_result, VERIFICATION_STATUS_FAILED, path, file_size, sha256, None,
+            tuple(checks), recorded_count)
+    checks.append(_check(CHECK_FORMAT_READABLE, CHECK_PASSED,
+                         "the artifact is a readable PDF."))
+    checks.append(_check(
+        CHECK_PAGE_COUNT_VALID,
+        CHECK_PASSED if page_count == 1 else CHECK_FAILED,
+        f"{page_count} page(s); exactly one placement sheet is required."))
+    checks.append(_check(
+        CHECK_DRAWING_CONTENT_PRESENT,
+        CHECK_PASSED if "STEELSPEC" in text else CHECK_FAILED,
+        "the sheet masthead is present." if "STEELSPEC" in text
+        else "the artifact carries no sheet masthead."))
+    checks.append(_placement_elevation_check(reader, text, assembly))
+
+    failures = tuple(check for check in checks if check.status == CHECK_FAILED)
+    status = VERIFICATION_STATUS_FAILED if failures else VERIFICATION_STATUS_VERIFIED
+    return _artifact_result(
+        dispatch_result, status, path, file_size, sha256, page_count,
+        tuple(checks), recorded_count)

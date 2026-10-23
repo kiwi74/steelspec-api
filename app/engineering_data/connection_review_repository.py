@@ -76,6 +76,7 @@ from typing import Any
 from app.cad_engine.connection_review_snapshot import (
     CITATION_TABLE,
     ITEM_TABLE,
+    SNAPSHOT_REFUSED_INSTANCE_AMBIGUOUS,
     SNAPSHOT_REFUSED_PROJECT_UNKNOWN,
     SNAPSHOT_REFUSED_REVISION_GAP,
     SNAPSHOT_REFUSED_UNREPRESENTABLE,
@@ -91,6 +92,7 @@ from app.cad_engine.connection_review_snapshot import (
 
 __all__ = [
     "NO_PERSISTED_CONNECTION_REVIEW_STATE",
+    "REVIEW_STATE_AMBIGUOUS_MULTI_INSTANCE",
     "REVIEW_STATE_RECORDED",
     "WRITER_FUNCTION",
     "RecordedReviewState",
@@ -119,6 +121,11 @@ CITATION_WRITER_FUNCTION = "record_connection_review_citations"
 #: path states — never an empty review that a caller could mistake for one.
 NO_PERSISTED_CONNECTION_REVIEW_STATE = "NO_PERSISTED_CONNECTION_REVIEW_STATE"
 REVIEW_STATE_RECORDED = "REVIEW_STATE_RECORDED"
+#: M67H — a project-scoped read met more than one review instance and was named
+#: none. Neither instance is chosen and no item is merged: an artifact reference
+#: belongs to the instance that produced it, and this state says so instead of
+#: inventing an attribution.
+REVIEW_STATE_AMBIGUOUS_MULTI_INSTANCE = "REVIEW_STATE_AMBIGUOUS_MULTI_INSTANCE"
 
 # The PostgreSQL conditions this module translates, and the J21 refusal each one IS. The
 # vocabulary is J21's; only the words are PostgreSQL's.
@@ -228,8 +235,9 @@ def _refusal_from(exc) -> SnapshotRefused | None:
     if code == _UNIQUE_VIOLATION:
         return SnapshotRefused(
             SNAPSHOT_REFUSED_REVISION_GAP,
-            "this (project, revision) pair is already recorded; a recorded revision is never "
-            f"overwritten ({message})",
+            "this (review instance, revision) or (review instance, revision, package) "
+            "is already recorded; a recorded revision is never overwritten "
+            f"({message})",
         )
     if code == _CHECK_VIOLATION:
         return SnapshotRefused(
@@ -265,23 +273,49 @@ def _project_id(project_id) -> str:
     return project_id
 
 
+def _instance_id(review_instance_id) -> str:
+    """A NAMED review instance. Only ever called when one was named.
+
+    `None` is deliberately not accepted here: to every function below, `None` means "no
+    instance was named", which is the project-scoped question and NOT the statement that a
+    revision's instance is null. Collapsing the two would turn every existing caller's
+    question into a different one.
+    """
+    if not isinstance(review_instance_id, str) or not review_instance_id.strip():
+        raise ValueError(
+            f"review_instance_id must be a non-empty str when it is given (got "
+            f"{review_instance_id!r}); an unnamed instance is stated by omitting the argument, "
+            "not by passing a value that is not one."
+        )
+    return review_instance_id
+
+
 # ======================================================================================
 # Reading what has been recorded.
 # ======================================================================================
-def latest_recorded_revision(project_id: str, *, client=None) -> int | None:
+def latest_recorded_revision(
+    project_id: str, *, review_instance_id: str | None = None, client=None
+) -> int | None:
     """The highest revision this project has recorded, or None when it has recorded none.
 
     This reads the revision HEADERS only. It is the chain's own answer to "where is this
     project's review?", and it is read here rather than remembered anywhere: a cached
     revision would be a second revision system, which J21 forbids.
+
+    `review_instance_id` (Stage 7V) narrows the chain to ONE review instance — one evidence
+    picture of one of the project's documents. It is OPTIONAL and absent by default, and an
+    absent one is not "the instance is null": it is the PROJECT-scoped question this function
+    has always answered, which is what every existing caller asks. A caller that names an
+    instance asks about that instance's own chain, and the two questions have different
+    answers as soon as a project reviews a second document.
     """
-    rows = _rows(
-        _client(client)
-        .table(SNAPSHOT_TABLE)
-        .select("review_revision")
-        .eq("project_id", _project_id(project_id))
-        .execute()
+    project = _project_id(project_id)
+    query = _client(client).table(SNAPSHOT_TABLE).select("review_revision").eq(
+        "project_id", project
     )
+    if review_instance_id is not None:
+        query = query.eq("review_instance_id", _instance_id(review_instance_id))
+    rows = _rows(query.execute())
     revisions = [
         row["review_revision"]
         for row in rows
@@ -292,7 +326,7 @@ def latest_recorded_revision(project_id: str, *, client=None) -> int | None:
 
 
 def load_review_snapshot(
-    project_id: str, review_revision: int, *, client=None
+    project_id: str, review_revision: int, *, review_instance_id: str | None = None, client=None
 ) -> ReviewSnapshot | None:
     """One recorded revision, assembled from its own rows — or None when it is not recorded.
 
@@ -309,28 +343,58 @@ def load_review_snapshot(
     if not isinstance(review_revision, int) or isinstance(review_revision, bool):
         raise TypeError("review_revision must be an int.")
 
-    header = _rows(
+    # `review_instance_id` is the same optional narrowing `latest_recorded_revision` takes,
+    # and it means the same thing here: a revision read out of ONE instance's chain rather
+    # than out of every picture the project has recorded. The header and its items are read
+    # with the SAME scope, so a replay can never assemble a revision from two chains.
+    instance = None if review_instance_id is None else _instance_id(review_instance_id)
+
+    header_query = (
         store.table(SNAPSHOT_TABLE)
         .select("*")
         .eq("project_id", project)
         .eq("review_revision", review_revision)
-        .execute()
     )
-    if not header:
-        return None
-    items = _rows(
+    items_query = (
         store.table(ITEM_TABLE)
         .select("*")
         .eq("project_id", project)
         .eq("review_revision", review_revision)
-        .execute()
     )
+    if instance is not None:
+        header_query = header_query.eq("review_instance_id", instance)
+        items_query = items_query.eq("review_instance_id", instance)
+
+    header = _rows(header_query.execute())
+    if not header:
+        return None
+    # M67H — an UNNAMED read must not choose one of several headers or merge their
+    # items. Under the live project-scoped key at most one header exists for a
+    # (project, revision); this guard is what keeps the moment that key is
+    # instance-qualified from silently attributing instance A's durable artifact
+    # reference to instance B. A single header states its own instance, and the
+    # items are read under that same scope; a legacy NULL scope is unchanged.
+    if instance is None:
+        distinct = {row.get("review_instance_id") for row in header}
+        if len(header) > 1 or len(distinct) > 1:
+            raise SnapshotRefused(
+                SNAPSHOT_REFUSED_INSTANCE_AMBIGUOUS,
+                f"project {project!r} has {len(header)} recorded header row(s) at "
+                f"revision {review_revision} naming {len(distinct)} review instance "
+                "scope(s), and this read named none. Choosing one, or merging their "
+                "items, would attribute one review instance's recorded state to "
+                "another; name the document/review instance to read one chain",
+            )
+        header_instance = header[0].get("review_instance_id")
+        if header_instance is not None:
+            items_query = items_query.eq("review_instance_id", header_instance)
+    items = _rows(items_query.execute())
     ordered = sorted(items, key=lambda row: row.get("review_package_id") or "")
     return snapshot_from_rows(header[0], ordered)
 
 
 def load_review_citations(
-    project_id: str, review_revision: int, *, client=None
+    project_id: str, review_revision: int, *, review_instance_id: str | None = None, client=None
 ) -> tuple[ReviewFieldCitation, ...]:
     """One recorded revision's citations, decoded — or none when it has none recorded.
 
@@ -347,17 +411,37 @@ def load_review_citations(
     project = _project_id(project_id)
     if not isinstance(review_revision, int) or isinstance(review_revision, bool):
         raise TypeError("review_revision must be an int.")
-    rows = _rows(
+    query = (
         store.table(CITATION_TABLE)
         .select("*")
         .eq("project_id", project)
         .eq("review_revision", review_revision)
-        .execute()
     )
+    if review_instance_id is not None:
+        query = query.eq("review_instance_id", _instance_id(review_instance_id))
+    rows = _rows(query.execute())
+    if review_instance_id is None:
+        # M67H1 — the same fail-closed rule `load_review_snapshot` applies. An unnamed
+        # citation read must not merge two instances' field addresses; a single header
+        # scope is adopted, a legacy NULL scope is unchanged.
+        distinct = {row.get("review_instance_id") for row in rows}
+        if len(distinct) > 1:
+            raise SnapshotRefused(
+                SNAPSHOT_REFUSED_INSTANCE_AMBIGUOUS,
+                f"project {project!r} records citations at revision {review_revision} "
+                f"under {len(distinct)} review instance scopes, and this read named "
+                "none. Returning both would merge two pictures' field addresses; name "
+                "the document/review instance to read one chain",
+            )
+        only = next(iter(distinct), None)
+        if only is not None:
+            rows = tuple(row for row in rows if row.get("review_instance_id") == only)
     return tuple(citation_from_row(row) for row in rows)
 
 
-def read_connection_review_state(project_id: str, *, client=None) -> RecordedReviewState:
+def read_connection_review_state(
+    project_id: str, *, review_instance_id: str | None = None, client=None
+) -> RecordedReviewState:
     """What this project's review store holds: the current revision, or its explicit absence.
 
     The current revision is the HIGHEST one recorded, which is J21's `latest_snapshot` rule.
@@ -366,12 +450,25 @@ def read_connection_review_state(project_id: str, *, client=None) -> RecordedRev
     """
     store = _client(client)
     project = _project_id(project_id)
-    rows = _rows(
-        store.table(SNAPSHOT_TABLE)
-        .select("review_revision")
-        .eq("project_id", project)
-        .execute()
-    )
+    # M67H — read the instance column too. A project-scoped question that sees more
+    # than one instance has no single chain to answer from; it is stated as
+    # ambiguous rather than answered from the project-wide maximum, which would mix
+    # two instances' revisions and (worse) their durable artifact references.
+    query = store.table(SNAPSHOT_TABLE).select("*").eq("project_id", project)
+    if review_instance_id is not None:
+        query = query.eq("review_instance_id", _instance_id(review_instance_id))
+    rows = _rows(query.execute())
+    resolved_instance = review_instance_id
+    if review_instance_id is None:
+        distinct = {row.get("review_instance_id") for row in rows}
+        if len(distinct) > 1:
+            return RecordedReviewState(
+                project_id=project,
+                code=REVIEW_STATE_AMBIGUOUS_MULTI_INSTANCE,
+                snapshot=None,
+                revisions=(),
+            )
+        resolved_instance = next(iter(distinct), None)
     revisions = tuple(
         sorted(
             row["review_revision"]
@@ -387,7 +484,9 @@ def read_connection_review_state(project_id: str, *, client=None) -> RecordedRev
             snapshot=None,
             revisions=(),
         )
-    snapshot = load_review_snapshot(project, revisions[-1], client=client)
+    snapshot = load_review_snapshot(
+        project, revisions[-1], review_instance_id=resolved_instance, client=client
+    )
     if snapshot is None:
         # The header listed a revision whose own rows could not be read back. A review is
         # never half-reported: the absence is stated rather than a partial one rendered.
@@ -403,7 +502,12 @@ def read_connection_review_state(project_id: str, *, client=None) -> RecordedRev
     # with one more recorded field; nothing is recomputed and no citation is invented.
     snapshot = replace(
         snapshot,
-        citations=load_review_citations(project, snapshot.review_revision, client=client),
+        citations=load_review_citations(
+            project,
+            snapshot.review_revision,
+            review_instance_id=resolved_instance,
+            client=client,
+        ),
     )
     return RecordedReviewState(
         project_id=project,
@@ -436,13 +540,22 @@ def project_evidence_rows(project_id: str, *, repository=None) -> dict[str, tupl
 # ======================================================================================
 # Writing one revision.
 # ======================================================================================
-def persist_review_snapshot(snapshot: ReviewSnapshot, *, client=None) -> ReviewSnapshot:
+def persist_review_snapshot(
+    snapshot: ReviewSnapshot, *, review_instance_id: str | None = None, client=None
+) -> ReviewSnapshot:
     """Persists ONE already-built revision: its header and all of its items, or nothing.
 
     The snapshot must already exist — this function builds no part of it and takes no
     project id it could build one from. What it does is transport it: the two payload sets
     go as JSON text, the writer function inserts the header and every item inside one
     transaction, and a refusal from the database comes back as the J21 refusal it is.
+
+    `review_instance_id` (Stage 7V) names WHICH evidence picture this revision extends. It is
+    named only when the caller has one: the argument is OMITTED from the call when it is
+    None, so the request the deployed application sends is byte-for-byte the request it sent
+    before this parameter existed, and the writer resolves it exactly as it did then. Sending
+    an explicit null instead would be a different call to PostgREST and, on a deployment whose
+    writer predates the parameter, no call at all.
 
     Returns the snapshot it was given, so a caller can chain the read that proves what was
     stored.
@@ -461,6 +574,10 @@ def persist_review_snapshot(snapshot: ReviewSnapshot, *, client=None) -> ReviewS
         "p_project_status": header["project_status"],
         "p_items": _json_text([dict(item) for item in items]),
     }
+    if review_instance_id is not None:
+        # Only a call that HAS an instance names one. See the docstring: an explicit null is
+        # not the same request as an omitted argument to this RPC.
+        params["p_review_instance_id"] = _instance_id(review_instance_id)
     response = _client(client).rpc(WRITER_FUNCTION, params)
     try:
         response.execute()
@@ -476,6 +593,7 @@ def persist_connection_review_citations(
     snapshot: ReviewSnapshot,
     review_package_id: str,
     *,
+    review_instance_id: str | None = None,
     client=None,
 ) -> tuple[dict, ...]:
     """Persists ONE reviewed connection's citations, or none of them. INSERT only.
@@ -512,6 +630,8 @@ def persist_connection_review_citations(
         "p_review_package_id": review_package_id,
         "p_citations": _json_text([dict(row) for row in rows]),
     }
+    if review_instance_id is not None:
+        params["p_review_instance_id"] = _instance_id(review_instance_id)
     response = _client(client).rpc(CITATION_WRITER_FUNCTION, params)
     try:
         response.execute()
@@ -529,6 +649,11 @@ def record_project_review(
     *,
     evidence_rows: Mapping[str, Sequence[Mapping[str, Any]]],
     evidence_run_ids: Sequence[str] = (),
+    review_instance_id: str | None = None,
+    welded_evidence=None,
+    durable_references: Mapping[str, tuple[str | None, str | None]] | None = None,
+    stage_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+    pointer_observations: Mapping[str, Mapping[str, Any]] | None = None,
     client=None,
 ) -> ReviewSnapshot:
     """Records one genuine workflow revision against the project this request authorized.
@@ -554,6 +679,10 @@ def record_project_review(
     authenticated reviewer was ALLOWED, so there is no argument to this function that could
     make it write against someone else's project. No owner, user or role is read from
     anywhere — J19 remains the single authorization path.
+
+    `welded_evidence` (M51A) is OPTIONAL and absent for every non-welded review. When it is
+    present, the revision and that exact evidence record are written by ONE RPC in one
+    transaction; when it is absent, the call is byte-for-byte the existing write.
     """
     binding_type = _binding_type()
     if not isinstance(binding, binding_type):
@@ -563,7 +692,13 @@ def record_project_review(
             "and a binding is the proof of that authorization"
         )
     project_id = _project_id(binding.project_id)
-    previous_revision = latest_recorded_revision(project_id, client=client)
+    # Stage 7V — the chain this revision extends is the NAMED INSTANCE's own chain when one is
+    # named, and the project's when none is. Both the head and the prior items below are read
+    # with the same scope, so the revision the builder expects and the items it compares
+    # against are guaranteed to come from one chain.
+    previous_revision = latest_recorded_revision(
+        project_id, review_instance_id=review_instance_id, client=client
+    )
 
     # J77 — the previous revision's own items, read ONCE and read from the SAME
     # `previous_revision` the builder is told to expect. Reading it from a second head
@@ -575,7 +710,12 @@ def record_project_review(
     # connection from the current reconstruction, which is precisely what J77 stops.
     prior_items: dict[str, ReviewSnapshotItem] | None = None
     if previous_revision is not None:
-        prior = load_review_snapshot(project_id, previous_revision, client=client)
+        prior = load_review_snapshot(
+            project_id,
+            previous_revision,
+            review_instance_id=review_instance_id,
+            client=client,
+        )
         if prior is None:
             raise SnapshotRefused(
                 SNAPSHOT_REFUSED_UNREPRESENTABLE,
@@ -594,8 +734,34 @@ def record_project_review(
         evidence_run_ids=evidence_run_ids,
         previous_revision=previous_revision,
         prior_items=prior_items,
+        # M67H — the durable artifact addresses THIS request stored, keyed by the
+        # connection that produced them. They are written inside the same RPC
+        # transaction as the revision; the append-only table offers no later slot.
+        durable_references=durable_references,
+        review_instance_id=review_instance_id,
+        stage_evidence=stage_evidence,
+        # Per-connection pointer observations made before this request overwrites the
+        # project's single last-write pointer. Attached to an UNTOUCHED connection's
+        # carried stage, so it commits with this revision and survives later overwrites.
+        pointer_observations=pointer_observations,
     )
-    return persist_review_snapshot(snapshot, client=client)
+    if welded_evidence is not None:
+        # M51A — the evidence and this revision are one RPC, one transaction. Imported here
+        # rather than at module scope so the ordinary review path carries no dependency on
+        # the welded-evidence contract.
+        from app.engineering_data.welded_review_evidence_repository import (
+            persist_review_snapshot_with_welded_evidence,
+        )
+
+        return persist_review_snapshot_with_welded_evidence(
+            snapshot,
+            welded_evidence,
+            review_instance_id=review_instance_id,
+            client=client,
+        )
+    return persist_review_snapshot(
+        snapshot, review_instance_id=review_instance_id, client=client
+    )
 
 
 def _binding_type():

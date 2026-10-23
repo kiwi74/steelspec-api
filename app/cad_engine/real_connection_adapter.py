@@ -74,6 +74,7 @@ from typing import Any
 from app.cad_engine import connections as connection_geometry
 from app.cad_engine import interface as cad_interface
 from app.cad_engine.errors import GeometryValidationError
+from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
 from app.cad_engine.interface import ValidatedConnection
 
 __all__ = ["real_connection_to_validated_connection"]
@@ -220,10 +221,60 @@ def _require_plate_geometry(record: dict, connection_id: str) -> dict:
             "the source drawing. Refusing to substitute a typical/standard plate dimension."
         )
 
-    return {"width": float(width), "height": float(height), "thickness": float(thickness)}
+    plate_spec = {
+        "width": float(width), "height": float(height), "thickness": float(thickness)}
+    outline = plate.get("outline")
+    if outline is not None:
+        # M7 — the reviewed outline is validated against THIS plate's own dimensions before
+        # it can reach the geometry builder. The raw record is carried unchanged so the
+        # source callout/address and the reviewed vertices remain separately identifiable.
+        from app.cad_engine.plate_outline import (
+            outline_from_mapping,
+            outline_geometry_reasons,
+        )
+        from app.cad_engine.reviewed_core import PROVENANCE_HUMAN_SUPPLEMENTED
+        try:
+            record = outline_from_mapping(
+                outline, provenance=PROVENANCE_HUMAN_SUPPLEMENTED)
+        except ValueError as error:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': the reviewed plate outline is invalid: "
+                f"{error}") from error
+        reasons = outline_geometry_reasons(
+            record, width_mm=float(width), height_mm=float(height))
+        if reasons:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': the reviewed plate outline does not describe "
+                f"a valid cut of the {float(width):g} x {float(height):g} plate: "
+                f"{', '.join(reasons)}.")
+        plate_spec["outline"] = outline
+    return plate_spec
 
 
-def _require_hole_geometry(record: dict, connection_id: str) -> dict:
+def _explicit_mark_or_none(record: dict, key: str, connection_id: str) -> str | None:
+    """One EXPLICIT reviewed piece mark, or None when the record states none.
+
+    Presence is the record's own statement: an absent key (or None) is missing
+    identity and stays missing — it is never derived from the plate's
+    dimensions, the connection id, a member mark or any other proxy. A key that
+    IS present but holds a blank or non-string value is malformed and is
+    refused rather than silently treated as absent.
+    """
+    value = record.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': {key} must be a non-empty piece-mark string when "
+            f"recorded (got {value!r}). Plate identity and hole-pattern ownership are never "
+            "inferred or defaulted."
+        )
+    return value
+
+
+def _require_hole_geometry(
+    record: dict, connection_id: str, *, explicit_centres: tuple[tuple[float, float], ...] | None = None,
+) -> dict:
     bolts = record.get("bolts")
     if not bolts:
         raise GeometryValidationError(
@@ -242,9 +293,22 @@ def _require_hole_geometry(record: dict, connection_id: str) -> dict:
         missing.append("quantity")
     if not _is_positive_finite_number(diameter):
         missing.append("diameter_mm")
-    if not _is_positive_finite_number(vertical_spacing):
+    # A single hole has no grid: its one centre is explicitly reviewed input. Absent an
+    # explicit centre, no centred default is ever substituted.
+    if explicit_centres is None and _is_positive_finite_integer(quantity) \
+            and int(quantity) == 1:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}' cannot generate CAD geometry: a single-hole "
+            "pattern requires explicit reviewed centres; a centre is never inferred."
+        )
+    # An EXPLICIT reviewed centre set is itself the pattern. A spacing is then
+    # optional (and, if present, must agree with it — see
+    # _explicit_hole_centres_or_none). Without explicit centres the existing
+    # symmetric-grid precondition is unchanged.
+    if explicit_centres is None and not _is_positive_finite_number(vertical_spacing):
         missing.append("vertical_spacing_mm")
-    if quantity in connection_geometry.SUPPORTED_HOLE_QUANTITIES and quantity == 4:
+    if explicit_centres is None and quantity in connection_geometry.SUPPORTED_HOLE_QUANTITIES \
+            and quantity == 4:
         if not _is_positive_finite_number(horizontal_spacing):
             missing.append("horizontal_spacing_mm")
     if missing:
@@ -260,10 +324,128 @@ def _require_hole_geometry(record: dict, connection_id: str) -> dict:
             f"is not a supported pattern. Supported: {sorted(connection_geometry.SUPPORTED_HOLE_QUANTITIES)}."
         )
 
-    hole_spec = {"diameter": float(diameter), "quantity": int(quantity), "vertical_spacing": float(vertical_spacing)}
-    if quantity == 4:
+    hole_spec = {"diameter": float(diameter), "quantity": int(quantity)}
+    if _is_positive_finite_number(vertical_spacing):
+        hole_spec["vertical_spacing"] = float(vertical_spacing)
+    if quantity == 4 and _is_positive_finite_number(horizontal_spacing):
         hole_spec["horizontal_spacing"] = float(horizontal_spacing)
     return hole_spec
+
+
+def _explicit_hole_centres_or_none(
+    record: dict, plate_spec: dict, hole_spec: dict, connection_id: str,
+) -> tuple[tuple[float, float], ...] | None:
+    """Explicit reviewed centres `(along_length_mm, along_width_mm)`, or None.
+
+    None means the record states none, and the existing symmetric-pattern path
+    is used unchanged. A present value is the reviewed placement and is
+    validated here:
+
+      - a sequence of two-number pairs, finite and non-boolean;
+      - exactly `quantity` centres;
+      - each centre strictly inside the plate's own length x width footprint
+        (the geometry builder separately checks the full circle and overlap);
+      - no duplicate centre;
+      - if the bolt group also carries a spacing, the symmetric pattern that
+        spacing implies must MATCH this set. A spacing that disagrees is a
+        contradiction, not a fallback: it is refused rather than silently
+        ignored or allowed to override the reviewed coordinates.
+    """
+    value = record.get("plate_hole_centres")
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': plate_hole_centres must be a sequence of "
+            f"[along_length_mm, along_width_mm] pairs or absent (got {value!r})."
+        )
+    centres: list[tuple[float, float]] = []
+    for index, pair in enumerate(value, start=1):
+        if isinstance(pair, (str, bytes)) or not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': plate_hole_centres entry {index} must be a "
+                f"[along_length_mm, along_width_mm] pair (got {pair!r})."
+            )
+        along_length, along_width = pair
+        if not _is_positive_finite_number(along_length) or not _is_positive_finite_number(along_width):
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': plate_hole_centres entry {index} must hold two "
+                f"positive finite numbers (got {pair!r})."
+            )
+        if not (_is_positive_finite_number(along_width) and along_width < plate_spec["width"]):
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': hole centre {index}'s along-width coordinate "
+                f"{along_width!r} is outside the plate's {plate_spec['width']:g} mm width."
+            )
+        if not (_is_positive_finite_number(along_length) and along_length < plate_spec["height"]):
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': hole centre {index}'s along-length coordinate "
+                f"{along_length!r} is outside the plate's {plate_spec['height']:g} mm length."
+            )
+        centre = (float(along_length), float(along_width))
+        if centre in centres:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': plate_hole_centres repeats the centre {centre!r}; "
+                "an ambiguous pattern is never accepted."
+            )
+        centres.append(centre)
+
+    quantity = hole_spec["quantity"]
+    if len(centres) != quantity:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}': plate_hole_centres states {len(centres)} hole(s) but "
+            f"the bolt group's quantity is {quantity}; the reviewed pattern must place exactly "
+            "the stated number of holes."
+        )
+    if quantity == 1:
+        # One hole has no pattern spacing. A supplied spacing could not describe it and is
+        # refused as ambiguous rather than silently ignored.
+        bolt_group = record["bolts"][0] if record.get("bolts") else {}
+        if bolt_group.get("vertical_spacing_mm") is not None or \
+                bolt_group.get("horizontal_spacing_mm") is not None:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}': a single-hole pattern has no spacing; a "
+                "supplied spacing is ambiguous and is refused."
+            )
+        return tuple(centres)
+
+    # CONTRADICTION WITH A SPACING. The spacing describes the symmetric grid the
+    # older path would build. When an explicit reviewed pattern is present, a
+    # spacing that implies DIFFERENT centres is refused — a stale 100 mm (or any
+    # other) spacing can never silently override the reviewed coordinates.
+    spacing = record["bolts"][0].get("vertical_spacing_mm") \
+        if record.get("bolts") else None
+    if _is_positive_finite_number(spacing):
+        width, height = float(plate_spec["width"]), float(plate_spec["height"])
+        if quantity == 2:
+            implied = {
+                (height / 2 - float(spacing) / 2, width / 2),
+                (height / 2 + float(spacing) / 2, width / 2),
+            }
+        else:  # quantity == 4 (the only other supported pattern)
+            horizontal = record["bolts"][0].get("horizontal_spacing_mm")
+            if not _is_positive_finite_number(horizontal):
+                implied = None
+            else:
+                implied = {
+                    (height / 2 + dy, width / 2 + dx)
+                    for dy in (-float(spacing) / 2, float(spacing) / 2)
+                    for dx in (-float(horizontal) / 2, float(horizontal) / 2)
+                }
+        if implied is not None:
+            given = set(centres)
+            if len(given) != len(implied) or any(
+                min((abs(a - c) + abs(b - d))
+                    for c, d in implied) > 1e-6
+                for a, b in given
+            ):
+                raise GeometryValidationError(
+                    f"Connection '{connection_id}': plate_hole_centres disagrees with the bolt "
+                    f"group's stated spacing (centres {sorted(centres)} vs the symmetric pattern "
+                    f"the spacing implies); the reviewed coordinates are authoritative and the "
+                    "contradiction is refused rather than silently resolved."
+                )
+    return tuple(centres)
 
 
 def real_connection_to_validated_connection(record: dict) -> ValidatedConnection:
@@ -289,6 +471,8 @@ def real_connection_to_validated_connection(record: dict) -> ValidatedConnection
         horizontal_spacing, when quantity is 4) are missing,
         non-numeric, or not positive — a nominal bolt size string
         ("M20") is never read as a hole diameter;
+      - a single-hole pattern has no explicit reviewed centre, or
+        carries a spacing (a one-hole pattern has no spacing);
       - hole quantity is not one of
         app.cad_engine.connections.SUPPORTED_HOLE_QUANTITIES.
 
@@ -302,7 +486,49 @@ def real_connection_to_validated_connection(record: dict) -> ValidatedConnection
     connection_type = _require_supported_connection_type(record, connection_id)
     position = _require_explicit_position(record, connection_id)
     plate_spec = _require_plate_geometry(record, connection_id)
-    hole_spec = _require_hole_geometry(record, connection_id)
+    holes_state = record.get("holes_state")
+    if holes_state is not None and holes_state != HOLE_STATE_NO_HOLES:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}' cannot generate CAD geometry: holes_state "
+            f"{holes_state!r} is not a supported reviewed state. Supported: "
+            f"[{HOLE_STATE_NO_HOLES!r}]."
+        )
+    if holes_state == HOLE_STATE_NO_HOLES:
+        # NO_HOLES is an explicit reviewed statement. It cannot be combined with
+        # bolt-hole data or explicit centres; either combination is a contradiction.
+        if record.get("bolts"):
+            raise GeometryValidationError(
+                f"Connection '{connection_id}' cannot generate CAD geometry: a reviewed "
+                "NO_HOLES state cannot also carry bolt-hole data."
+            )
+        if record.get("plate_hole_centres") is not None:
+            raise GeometryValidationError(
+                f"Connection '{connection_id}' cannot generate CAD geometry: a reviewed "
+                "NO_HOLES state cannot also carry explicit hole centres."
+            )
+        hole_specs: list[dict] = []
+        plate_hole_centres = None
+    else:
+        raw_centres = record.get("plate_hole_centres")
+        # The hole spec is validated first without requiring a spacing when explicit
+        # centres are present; the centres themselves are validated against that spec
+        # and the plate in _explicit_hole_centres_or_none().
+        hole_spec = _require_hole_geometry(
+            record, connection_id,
+            explicit_centres=(raw_centres if raw_centres is not None else None),
+        )
+        plate_hole_centres = _explicit_hole_centres_or_none(
+            record, plate_spec, hole_spec, connection_id)
+        hole_specs = [hole_spec]
+    plate_mark = _explicit_mark_or_none(record, "plate_mark", connection_id)
+    hole_pattern_owner_mark = _explicit_mark_or_none(
+        record, "hole_pattern_owner_mark", connection_id)
+    if holes_state == HOLE_STATE_NO_HOLES and hole_pattern_owner_mark is not None:
+        raise GeometryValidationError(
+            f"Connection '{connection_id}' cannot generate CAD geometry: a reviewed "
+            "NO_HOLES state cannot also carry hole_pattern_owner_mark; a plate with no "
+            "holes has no hole-pattern owner."
+        )
 
     source_refs: list[dict[str, Any]] = []
     if record.get("source_page") is not None:
@@ -315,7 +541,8 @@ def real_connection_to_validated_connection(record: dict) -> ValidatedConnection
         connection_id=connection_id,
         connected_members=connected_members,
         plates=[plate_spec],
-        bolts=[hole_spec],
+        bolts=hole_specs,
+        holes_state=holes_state,
         welds=[],
         dimensions=None,
         source_refs=source_refs,
@@ -323,4 +550,10 @@ def real_connection_to_validated_connection(record: dict) -> ValidatedConnection
         connection_type=connection_type,
         position=position,
         physical_bolts=None,
+        plate_mark=plate_mark,
+        hole_pattern_owner_mark=hole_pattern_owner_mark,
+        plate_hole_centres=plate_hole_centres,
+        # M5A — reviewed BOLT CALL-OUTS, carried verbatim to the assembly so the drawing can
+        # print them and the verifier can compare them. They are evidence, never hardware.
+        reviewed_bolt_specifications=tuple(record.get("reviewed_bolt_specifications") or ()),
     )

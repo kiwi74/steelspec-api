@@ -1,0 +1,2293 @@
+[
+  {
+    "page_number": 1,
+    "drawing_number": null,
+    "drawing_title": null,
+    "revision": null,
+    "raw_members": [],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "clean_json",
+    "source_region": null
+  },
+  {
+    "page_number": 2,
+    "drawing_number": "S001",
+    "drawing_title": "STANDARD NOTES & DETAILS",
+    "revision": "05.16",
+    "raw_members": [],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 3,
+    "drawing_number": "S100",
+    "drawing_title": "LOW LEVEL FLOOR & FOUNDATION PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "C1",
+        "member_type": "column",
+        "section": "89x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "C2",
+        "member_type": "column",
+        "section": "200PFC PORTAL LEGS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "W1",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, D12 - 600 E.W. CENTRAL",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "W2",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, HD16 - 400 (V), HD12 - 400 (H)",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "F1",
+        "member_type": "foundation",
+        "section": "300W EDGE FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "F2",
+        "member_type": "foundation",
+        "section": "400Wx300D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "1/S301",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "F3",
+        "member_type": "foundation",
+        "section": "1200x400x400D CONC PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "9/S301",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "F4",
+        "member_type": "foundation",
+        "section": "400Wx300D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F5",
+        "member_type": "foundation",
+        "section": "1000SQx300 PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "F6",
+        "member_type": "foundation",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "5/S301",
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F7",
+        "member_type": "foundation",
+        "section": "125 SENTON POST IN 300Wx600D FTG",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "P1",
+        "member_type": "pile",
+        "section": "450\u00d8 PILE",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "16/S302",
+        "assembly_reference": null,
+        "confidence": 85
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 4,
+    "drawing_number": "S101",
+    "drawing_title": "MAIN LEVEL FLOOR & FOUNDATION PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "B1",
+        "member_type": "beam",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "B2",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B3",
+        "member_type": "beam",
+        "section": "230x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B4",
+        "member_type": "beam",
+        "section": "2/140x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B5",
+        "member_type": "beam",
+        "section": "250UB31",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B6",
+        "member_type": "beam",
+        "section": "250PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B7",
+        "member_type": "beam",
+        "section": "200PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B8",
+        "member_type": "beam",
+        "section": "230PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B9",
+        "member_type": "beam",
+        "section": "2/190x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B10",
+        "member_type": "beam",
+        "section": "2/140x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B11",
+        "member_type": "beam",
+        "section": "2/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B12",
+        "member_type": "beam",
+        "section": "200x100x5 RHU",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "B13",
+        "member_type": "beam",
+        "section": "140x190 BLOCK LINTEL",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "B14",
+        "member_type": "beam",
+        "section": "150UB18",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B15",
+        "member_type": "beam",
+        "section": "250UCT3",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "B16",
+        "member_type": "beam",
+        "section": "75x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B17",
+        "member_type": "beam",
+        "section": "250x250x45 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "R1",
+        "member_type": "beam",
+        "section": "140x45 SG8 - 900 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "R2",
+        "member_type": "beam",
+        "section": "240x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "CJ1",
+        "member_type": "beam",
+        "section": "140x45 SG8 - 900 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "C1",
+        "member_type": "column",
+        "section": "89x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "C2",
+        "member_type": "column",
+        "section": "200PFC PORTAL LEGS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "C3",
+        "member_type": "column",
+        "section": "390x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "J1",
+        "member_type": null,
+        "section": "240x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "J2",
+        "member_type": null,
+        "section": "190x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "J3",
+        "member_type": null,
+        "section": "140x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F1",
+        "member_type": "foundation",
+        "section": "300W EDGE FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F2",
+        "member_type": "foundation",
+        "section": "400Wx3000D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "T/S301",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F3",
+        "member_type": "foundation",
+        "section": "1200x400x4000 CONC PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "S/S301",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F4",
+        "member_type": "foundation",
+        "section": "400Wx500D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F5",
+        "member_type": "foundation",
+        "section": "1000Dx200 PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "F6",
+        "member_type": "foundation",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "S/S301",
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "F7",
+        "member_type": "foundation",
+        "section": "125 SENTON POST IN 300Wx600D FTG",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "P1",
+        "member_type": "pile",
+        "section": "400\u00d8 PILE",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "18/S302",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "FS1",
+        "member_type": null,
+        "section": "135 RIB - 900 CRS + 25 TIMBER + 100 TOPPING, 2 LAYER SE62 MESH - 30 TOP CVR",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "W1",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, D12 - 600 E.W. CENTRAL",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "W2",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, HD15 - 400 (V), HD12 - 400 (H)",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 5,
+    "drawing_number": "S102",
+    "drawing_title": "UPPER LEVEL FLOOR & LOW ROOF PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "B1",
+        "member_type": "beam",
+        "section": "2/190x45 + 180x6 PL, M12 BOLTS STAGGERED - 600 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "B2",
+        "member_type": "beam",
+        "section": "200UB30",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B3",
+        "member_type": "beam",
+        "section": "2/190x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B4",
+        "member_type": "beam",
+        "section": "2/140x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B5",
+        "member_type": "beam",
+        "section": "250UB31",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B6",
+        "member_type": "beam",
+        "section": "200PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B7",
+        "member_type": "beam",
+        "section": "200PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B8",
+        "member_type": "beam",
+        "section": "230PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B9",
+        "member_type": "beam",
+        "section": "2/290x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B10",
+        "member_type": "beam",
+        "section": "2/240x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B11",
+        "member_type": "beam",
+        "section": "2/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B12",
+        "member_type": "beam",
+        "section": "200x100x5 RHU",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B13",
+        "member_type": "beam",
+        "section": "400x190 BLOCK LINTEL, 4 - D12 + R6 STPS - 200 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "B14",
+        "member_type": "beam",
+        "section": "150UB18",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B15",
+        "member_type": "beam",
+        "section": "250UC73",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B16",
+        "member_type": "beam",
+        "section": "75x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B17",
+        "member_type": "beam",
+        "section": "250x250x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "R1",
+        "member_type": "rafter/roof member",
+        "section": "140x45 SG8 - 900 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "R2",
+        "member_type": "rafter/roof member",
+        "section": "240x45 SG8 - 450 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "CJ1",
+        "member_type": "ceiling joist",
+        "section": "140x45 SG8 - 900 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "C1",
+        "member_type": "column",
+        "section": "89x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "C2",
+        "member_type": "column",
+        "section": "200PFC PORTAL LEGS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "C3",
+        "member_type": "column",
+        "section": "3/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "J1",
+        "member_type": "joist/floor member",
+        "section": "240x45 SG8 - 600 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "J2",
+        "member_type": "joist/floor member",
+        "section": "190x45 SG8 - 600 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "J3",
+        "member_type": "joist/floor member",
+        "section": "140x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "FS1",
+        "member_type": "floor system",
+        "section": "125 R/B5 - 900 CRS + 25 TIMBER + 100 TOPPING - 1 LAYER SE52 MESH - 30 TOP CVR",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "F1",
+        "member_type": "foundation",
+        "section": "300W EDGE FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F2",
+        "member_type": "foundation",
+        "section": "400Wx300D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "7/S301",
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F3",
+        "member_type": "foundation",
+        "section": "1200x400x400D CONC PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "9/S301",
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F4",
+        "member_type": "foundation",
+        "section": "400Wx500D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F5",
+        "member_type": "foundation",
+        "section": "1000SQx300 PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "F6",
+        "member_type": "foundation",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "5/S301",
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "F7",
+        "member_type": "foundation",
+        "section": "125 SENTON POST IN 300x200x600 FTG",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "P1",
+        "member_type": "pile",
+        "section": "400B PILE",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "19/S302",
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "W1",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, D12 x 600 E.W. CENTRAL",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "W2",
+        "member_type": "wall",
+        "section": "200 BLOCK WALL, HD16 - 400 (V), HD12 - 400 (H)",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 6,
+    "drawing_number": "S103",
+    "drawing_title": "HIGH ROOF PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "B1",
+        "member_type": "beam",
+        "section": "2/180x45 PL, M12 BOLTS STAGGERED - 600 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 72
+      },
+      {
+        "mark": "B2",
+        "member_type": "beam",
+        "section": "200UB31",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B3",
+        "member_type": "beam",
+        "section": "2/180x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B4",
+        "member_type": "beam",
+        "section": "2/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B5",
+        "member_type": "beam",
+        "section": "250UB31",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B6",
+        "member_type": "beam",
+        "section": "200PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B7",
+        "member_type": "beam",
+        "section": "200PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B8",
+        "member_type": "beam",
+        "section": "230PFC",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B9",
+        "member_type": "beam",
+        "section": "2/290x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B10",
+        "member_type": "beam",
+        "section": "2/240x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B11",
+        "member_type": "beam",
+        "section": "2/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B12",
+        "member_type": "beam",
+        "section": "200x102x6 RHU",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B13",
+        "member_type": "beam",
+        "section": "400x190 BLOCK LINTEL, 4 - D12 + R6 STPS - 200 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "B14",
+        "member_type": "beam",
+        "section": "150UB18",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B15",
+        "member_type": "beam",
+        "section": "290UC73",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B16",
+        "member_type": "beam",
+        "section": "75x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B17",
+        "member_type": "beam",
+        "section": "250x250x8 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "R1",
+        "member_type": "rafter/purlin",
+        "section": "140x45 SG8 - 450 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "R2",
+        "member_type": "rafter/purlin",
+        "section": "240x45 SG8 - 450 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "CJ1",
+        "member_type": "ceiling joist",
+        "section": "140x45 SG8 - 900 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "C1",
+        "member_type": "column",
+        "section": "89x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 90
+      },
+      {
+        "mark": "C2",
+        "member_type": "column",
+        "section": "200PFC PORTAL LEGS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 88
+      },
+      {
+        "mark": "C3",
+        "member_type": "column",
+        "section": "3/90x45 SG8",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "J1",
+        "member_type": "floor joist",
+        "section": "240x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "J2",
+        "member_type": "floor joist",
+        "section": "190x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "J3",
+        "member_type": "floor joist",
+        "section": "140x45 SG8 - 400 CRS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 82
+      },
+      {
+        "mark": "F1",
+        "member_type": "foundation",
+        "section": "300W EDGE FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F2",
+        "member_type": "foundation",
+        "section": "400Wx300D STRIP FOOTING, REFER 7/S301",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "7/S301",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F3",
+        "member_type": "foundation",
+        "section": "1200x400x400D CONC PAD REFER 3/S301",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "3/S301",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F4",
+        "member_type": "foundation",
+        "section": "400Wx500D STRIP FOOTING",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F5",
+        "member_type": "foundation",
+        "section": "1000SQx300 PAD",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "F6",
+        "member_type": "foundation",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "S/S301",
+        "assembly_reference": null,
+        "confidence": 70
+      },
+      {
+        "mark": "F7",
+        "member_type": "foundation",
+        "section": "125 SENTON POST IN 3000x600D FTG",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "P1",
+        "member_type": "pile",
+        "section": "400D PILE REFER 19/S302",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "19/S302",
+        "assembly_reference": null,
+        "confidence": 78
+      },
+      {
+        "mark": "FS1",
+        "member_type": "floor slab",
+        "section": "125 RIB - 800 CRS + 25 TIMBER + 100 TOPPING, 1 LAYER SE62 MESH - 30 TOP CVR",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 75
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 7,
+    "drawing_number": "S104",
+    "drawing_title": "MAIN FLOOR BRACING PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "B/8",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 52
+      },
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/8",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 52
+      },
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/8",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 52
+      },
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "G/8",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 52
+      },
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "H/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 52
+      },
+      {
+        "mark": "GS1-N",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "J/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 50
+      },
+      {
+        "mark": "GS1-4t",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "B/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 48
+      },
+      {
+        "mark": "GS TN/TR",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "C/5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 45
+      },
+      {
+        "mark": "BL1",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D-E/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 48
+      },
+      {
+        "mark": "BL1",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 48
+      },
+      {
+        "mark": "BL1",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": "D/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 48
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "unknown",
+    "source_region": null
+  },
+  {
+    "page_number": 8,
+    "drawing_number": "S105",
+    "drawing_title": "UPPER FLOOR BRACING PLAN",
+    "revision": "F",
+    "raw_members": [
+      {
+        "mark": "GS1-N 1.2m",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 1200,
+        "grid_reference": "C-D/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 42
+      },
+      {
+        "mark": "GS1-N 1.3m",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 1300,
+        "grid_reference": "D/2-3",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 38
+      },
+      {
+        "mark": "GS1-76T 7.2m",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 7200,
+        "grid_reference": "C-D/4-5",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 35
+      },
+      {
+        "mark": "GS1-N 7.4m",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 7400,
+        "grid_reference": "D-E/5-6",
+        "detail_reference": null,
+        "assembly_reference": null,
+        "confidence": 35
+      }
+    ],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "unknown",
+    "source_region": null
+  },
+  {
+    "page_number": 9,
+    "drawing_number": "S301",
+    "drawing_title": "CONCRETE DETAILS SHEET",
+    "revision": "F",
+    "raw_members": [],
+    "raw_connections": [],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 10,
+    "drawing_number": "S302",
+    "drawing_title": "CONCRETE DETAILS SHEET 2",
+    "revision": "E",
+    "raw_members": [
+      {
+        "mark": "P1",
+        "member_type": null,
+        "section": null,
+        "quantity": null,
+        "length_mm": 4000,
+        "grid_reference": null,
+        "detail_reference": "18/S101",
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "15/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted flitch beam",
+        "bolts": [
+          {
+            "quantity": null,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "steel flitch plate",
+            "thickness_mm": null,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "material": null,
+        "confidence": 60
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 11,
+    "drawing_number": "S303",
+    "drawing_title": "CONCRETE DETAILS SHEET 3",
+    "revision": "D",
+    "raw_members": [
+      {
+        "mark": "F7",
+        "member_type": null,
+        "section": "190x45 BNDRY JOST",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "23/S101",
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "24/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": null,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "ribbon plate",
+            "thickness_mm": null,
+            "width_mm": 190,
+            "depth_mm": 45
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 65
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 12,
+    "drawing_number": "S401",
+    "drawing_title": "STEEL DETAILS SHEET",
+    "revision": "E",
+    "raw_members": [
+      {
+        "mark": null,
+        "member_type": "purlin/channel",
+        "section": "250UC73",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "20/S101",
+        "assembly_reference": null,
+        "confidence": 60
+      },
+      {
+        "mark": "B15",
+        "member_type": "beam",
+        "section": "250UC73",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "38/S101",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B15",
+        "member_type": "beam",
+        "section": "250UC73",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "38/S101",
+        "assembly_reference": null,
+        "confidence": 85
+      },
+      {
+        "mark": "B17",
+        "member_type": "beam",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "38/S101",
+        "assembly_reference": null,
+        "confidence": 80
+      },
+      {
+        "mark": "B16",
+        "member_type": "beam",
+        "section": "75x5 SHS",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "38/S101",
+        "assembly_reference": null,
+        "confidence": 75
+      },
+      {
+        "mark": "B3",
+        "member_type": "beam",
+        "section": "200UB",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "29/S102",
+        "assembly_reference": null,
+        "confidence": 65
+      },
+      {
+        "mark": "B1",
+        "member_type": "beam",
+        "section": null,
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "29/S102",
+        "assembly_reference": null,
+        "confidence": 60
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "20/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "end plate",
+            "thickness_mm": 10,
+            "width_mm": 150,
+            "depth_mm": null
+          }
+        ],
+        "welds": null,
+        "material": null,
+        "confidence": 72
+      },
+      {
+        "detail_reference": "21/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted and welded",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "end plate",
+            "thickness_mm": 10,
+            "width_mm": 150,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "22/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "flange plate",
+            "thickness_mm": 8,
+            "width_mm": 200,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "23/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "base plate - bolted to concrete",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M16",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "base plate",
+            "thickness_mm": 10,
+            "width_mm": 90,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 70
+      },
+      {
+        "detail_reference": "24/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "strap connection",
+        "bolts": [],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "25/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted cleat to concrete",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "8.8"
+          },
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "cleat plate",
+            "thickness_mm": 10,
+            "width_mm": 250,
+            "depth_mm": 90
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "26/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted to masonry wall",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "flange end plate",
+            "thickness_mm": 10,
+            "width_mm": 250,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 65
+      },
+      {
+        "detail_reference": "28/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "base plate - bolted to slab",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "base plate",
+            "thickness_mm": 13,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "29/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted rafter connection",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M16",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "30/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted top plate connection",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "top plate",
+            "thickness_mm": 12,
+            "width_mm": 90,
+            "depth_mm": 45
+          }
+        ],
+        "welds": [
+          {
+            "type": "fillet",
+            "size_mm": 6
+          }
+        ],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "31/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted",
+        "bolts": [
+          {
+            "quantity": null,
+            "size": "M12",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "32/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted portal to roof beam",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "portal flange end cap and stiffener plate",
+            "thickness_mm": null,
+            "width_mm": 150,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "33/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "timber plate bolted to portal",
+        "bolts": [
+          {
+            "quantity": null,
+            "size": "M13",
+            "grade": null
+          }
+        ],
+        "plates": [
+          {
+            "type": "timber plate",
+            "thickness_mm": 45,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "34/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "end plate bolted",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M16",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "end plate",
+            "thickness_mm": 10,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 60
+      },
+      {
+        "detail_reference": "35/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted wall framing connection",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M12",
+            "grade": null
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "36/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted beam to joist",
+        "bolts": [
+          {
+            "quantity": null,
+            "size": "M12",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "37/S102",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "joist hanger",
+        "bolts": [],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "38/S101",
+        "grid_reference": null,
+        "connects_members": [
+          "B15",
+          "B17",
+          "B16"
+        ],
+        "connection_type": "bolted end plate",
+        "bolts": [
+          {
+            "quantity": 4,
+            "size": "M20",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "end plate",
+            "thickness_mm": 10,
+            "width_mm": 250,
+            "depth_mm": null
+          },
+          {
+            "type": "stiffener plate",
+            "thickness_mm": 10,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 70
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  },
+  {
+    "page_number": 13,
+    "drawing_number": "S402",
+    "drawing_title": "STEEL DETAILS SHEET 2",
+    "revision": "B",
+    "raw_members": [
+      {
+        "mark": null,
+        "member_type": "stiffener",
+        "section": "100x10",
+        "quantity": null,
+        "length_mm": null,
+        "grid_reference": null,
+        "detail_reference": "39/S101",
+        "assembly_reference": null,
+        "confidence": 72
+      }
+    ],
+    "raw_connections": [
+      {
+        "detail_reference": "39/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "welded/pinned",
+        "bolts": [],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 55
+      },
+      {
+        "detail_reference": "40/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "welded",
+        "bolts": [],
+        "plates": [],
+        "welds": [],
+        "material": null,
+        "confidence": 50
+      },
+      {
+        "detail_reference": "41/S101",
+        "grid_reference": null,
+        "connects_members": [],
+        "connection_type": "bolted/chemset",
+        "bolts": [
+          {
+            "quantity": 2,
+            "size": "M16",
+            "grade": "8.8"
+          }
+        ],
+        "plates": [
+          {
+            "type": "web_cleat",
+            "thickness_mm": 10,
+            "width_mm": null,
+            "depth_mm": null
+          },
+          {
+            "type": "plate",
+            "thickness_mm": 10,
+            "width_mm": null,
+            "depth_mm": null
+          }
+        ],
+        "welds": [],
+        "material": null,
+        "confidence": 72
+      }
+    ],
+    "parse_failed": false,
+    "stop_reason": null,
+    "raw_response_excerpt": null,
+    "response_shape": "fenced_json",
+    "source_region": null
+  }
+]

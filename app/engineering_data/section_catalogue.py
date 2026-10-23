@@ -33,19 +33,27 @@ sources or approximate calculation:
     160X10PL / 165X10PL / 81X10PL rows of that plate group, each with
     its own width and weight. The three PL variants stay three rows.
 
-  * Fourteen PLATE rows (Milestone D — Evidence-Backed Plate
-    Catalogue Expansion). Width and thickness come from the genuine
-    Selby engineer drawings' own section labels — "210x10PL" states
+  * Sixteen PLATE rows: the fourteen Milestone D rows plus the two
+    A006 source-backed rows (82X10PL, 180X10FL). Width and thickness
+    come from the drawings' own section labels — "210x10PL" states
     width 210, thickness 10; "130x12FL" states width 130, thickness
-    12. Nothing is derived from memory, standards, another section,
-    calculation or the internet. Each row's provenance (drawing page,
-    member mark, and where a connection-plate record independently
-    corroborates the same width/thickness) is noted per row below.
-    NO weight_per_metre key exists on these rows — no genuine
-    repository evidence ever recorded a weight for them, and none was
-    invented or calculated. Their geometry (the plate builder needs
-    exactly width + thickness) is fully supported; their tonnage is
-    honestly NOT_CALCULATED wherever a weight is required.
+    12; the A006 material lists print "PL032 82X10PL" and
+    "PL052 180X10FL". Nothing is derived from memory, standards,
+    another section, calculation or the internet. Each row's
+    provenance (drawing page, member mark, and where a
+    connection-plate record independently corroborates the same
+    width/thickness) is noted per row below. NO weight_per_metre key
+    exists on these rows — the A006 material lists state line/piece
+    weights, not catalogue unit weights, and none was invented or
+    calculated. Their geometry (the plate builder needs exactly
+    width + thickness) is fully supported; their tonnage is honestly
+    NOT_CALCULATED wherever a weight is required.
+
+  * One source-backed SHS row (75X5.0SHS, A006 mark CL006). Its
+    designation itself states width 75 and thickness 5.0 (SHS is
+    square by definition); the source is ASSY A006 p6 rev 2 and FABS
+    055X p45 rev 2. It carries NO weight_per_metre key: the source's
+    3.3 kg is a two-piece line total, not a catalogue unit weight.
 
   * Seven rows enriched with the live steel_sections snapshot's
     authoritative dimensions (Milestone E1 — safe geometry
@@ -80,27 +88,27 @@ sources or approximate calculation:
 The three truth distinctions the product already makes are preserved,
 not merged:
 
-  * catalogue-present: all 32 rows (CATALOGUE contains the row);
-  * geometry-supported: the 29 dimensioned rows whose family has a
+  * catalogue-present: all 35 rows (CATALOGUE contains the row);
+  * geometry-supported: the 32 dimensioned rows whose family has a
     CAD profile builder AND whose dimensions are present
     (app.cad_engine.sections.PROFILE_BUILDERS is the authority,
     never re-listed here);
   * production-proven: rows that have gone through the genuine
     workflow to AUTO -> GENERATED -> VERIFIED -> ACCEPTED ->
     PACKAGED. That is the eight fully-traced rows only — the
-    fourteen plate rows and the seven E1-enriched rows are
-    catalogue-present, dimensioned and geometry-supported, but NOT
-    production-proven (no genuine reviewed production journey
-    exists for them yet). 200UC46.2 stays catalogue-present but
-    geometry-unsupported (UC has no builder) and
-    production-unproven.
+    sixteen plate rows, the one A006 SHS row and the seven
+    E1-enriched rows are catalogue-present, dimensioned and
+    geometry-supported, but NOT production-proven (no genuine
+    reviewed production journey exists for them yet). 200UC46.2
+    stays catalogue-present but geometry-unsupported (UC has no
+    builder) and production-unproven.
 
 Row shape is the existing row-dict contract the builders consume
 (dict with name / family / dimension / weight_per_metre keys, mm and
 kg/m). Every row carries exactly the keys its evidence supports —
 never more: the fully-traced rows carry dimensions and weight; the
-fourteen plate rows carry name, family, width and thickness (no
-weight key); the three weight-only rows carry name, family and
+sixteen plate rows and the one A006 SHS row carry name, family, width
+and thickness (no weight key); the three weight-only rows carry name, family and
 weight only (no dimension keys). The seven E1-enriched rows carry
 their live dimensions and weight plus two additive keys the builders
 never read: a `provenance` key from the fixed taxonomy below, and —
@@ -326,6 +334,32 @@ _DIMENSIONED_SECTIONS = {
         # Selby p13 PL003
         "name": "300X8FL", "family": "FL",
         "width": 300.0, "thickness": 8.0,
+    },
+    # --- A006 source-backed geometry rows. The designations below are the
+    # drawings' own section labels, and the dimensions are the values those
+    # labels state. NO weight_per_metre key: the A006 material lists state
+    # line/piece weights, not catalogue unit weights; those source weights
+    # stay separate and are never substituted here.
+    #
+    # 82X10PL — ASSY A006 p6 rev 2 and FABS 054X p44 rev 2 print
+    #   `PL032 82X10PL`; the captured `82x10FL` is the extraction error and
+    #   is deliberately NOT a row.
+    "82X10PL": {
+        "name": "82X10PL", "family": "PL",
+        "width": 82.0, "thickness": 10.0,
+    },
+    # 180X10FL — ASSY A006 p6 rev 2 and FABS 055X p45 rev 2 print
+    #   `PL052 180X10FL`.
+    "180X10FL": {
+        "name": "180X10FL", "family": "FL",
+        "width": 180.0, "thickness": 10.0,
+    },
+    # 75X5.0SHS — ASSY A006 p6 rev 2 and FABS 055X p45 rev 2 print
+    #   `CL006 75X5.0SHS`; SHS is square by definition, so the label states
+    #   width 75 and thickness 5.0.
+    "75X5.0SHS": {
+        "name": "75X5.0SHS", "family": "SHS",
+        "width": 75.0, "thickness": 5.0,
     },
     # --- Milestone E1: safe live-catalogue geometry enrichment. Each
     # row's dimensions are the live steel_sections snapshot values

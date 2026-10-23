@@ -89,11 +89,20 @@ framework; this milestone still only supports the flat END_PLATE case,
 where "normal to the plate" and "which member end" are the same fact.
 """
 from dataclasses import dataclass, field
+import math
 from typing import Any
+
+import cadquery as cq
+from cadquery import Solid
 
 from app.cad_engine import connections as connection_geometry
 from app.cad_engine import sections
 from app.cad_engine.errors import GeometryValidationError, UnsupportedSectionFamilyError
+from app.cad_engine.member_face_holes import (
+    MemberFaceHoleResult,
+    cut_member_face_holes_on_solid,
+)
+from app.cad_engine.member_hole_group import MemberHoleGroup
 
 # Connection types with a supported geometry builder. Only one exists
 # yet — a flat end plate with a fixed 2-hole pattern (see
@@ -101,9 +110,16 @@ from app.cad_engine.errors import GeometryValidationError, UnsupportedSectionFam
 # than being silently ignored or guessed at.
 SUPPORTED_CONNECTION_TYPES = {"END_PLATE"}
 
+#: EXPLICIT SINGLE-PART ROUTING. This is a PRESENTATION/ROUTING fact only: it says which
+#: sheet builder a part artifact must use. It never changes geometry, placement or
+#: `plate_orientation`. `None` is the existing generic single-part sheet.
+SINGLE_PART_DETAIL_PLATE_COMPONENT = "PLATE_COMPONENT"
+SINGLE_PART_DETAIL_KINDS = (SINGLE_PART_DETAIL_PLATE_COMPONENT,)
+
 __all__ = [
     "ValidatedSteelMember", "ValidatedConnection", "GeneratedHole", "GeneratedConnection",
     "GeneratedMemberGeometry", "GeometryValidationError", "UnsupportedSectionFamilyError", "generate_geometry",
+    "SINGLE_PART_DETAIL_PLATE_COMPONENT", "SINGLE_PART_DETAIL_KINDS",
 ]
 
 
@@ -122,6 +138,30 @@ class ValidatedSteelMember:
     # reference geometry, not just the matched name in `section`. None
     # when the member's section didn't match anything in steel_sections.
     section_properties: dict[str, Any] | None = None
+    # EXPLICIT MATERIAL ORIENTATION. None is the existing, unchanged case: a plate family is
+    # built as a bar whose material-list LENGTH runs along the connection axis. "FACE" states
+    # that a plate family is mounted PERPENDICULAR to that axis: its width and material-list
+    # length are the face dimensions and its section thickness lies along the connection axis.
+    # Orientation is REVIEWED INPUT, never inferred from the section name, the mark, the
+    # material-list length or the connection geometry. Any value other than None/"FACE" is
+    # refused.
+    plate_orientation: str | None = None
+    # EXPLICIT SINGLE-PART ROUTING — REVIEWED INPUT, never inferred. None is the existing
+    # generic single-part sheet. "PLATE_COMPONENT" states that this member's part sheet is
+    # the reviewed connection plate and must use the component-plate detail path. It is a
+    # PRESENTATION/ROUTING classification only: it does not affect `plate_orientation`, the
+    # generated solid, placement, attachment or any engineering value.
+    single_part_detail: str | None = None
+    #: EXPLICITLY REVIEWED MEMBER-FACE HOLES. None is the existing member geometry.
+    #: When present, generate_geometry() cuts these holes into the local EA solid before
+    #: placement/assembly; the same cut solid feeds the component detail.
+    member_hole_group: MemberHoleGroup | None = None
+    #: M66F — the persisted member this row came from and the catalogue binding of the
+    #: governing section decision, when one applied. Both are additive and default to None;
+    #: they are carried to the single-part artifact expectation so an output can be assessed
+    #: against a later decision/catalogue change. They are provenance, not geometry.
+    member_id: str | None = None
+    section_decision_binding: dict[str, Any] | None = None
 
 
 @dataclass
@@ -155,6 +195,40 @@ class ValidatedConnection:
     # is the hole-VOID pattern cut into the steel plate, not a modelled
     # bolt solid.
     physical_bolts: dict | None = None
+    # EXPLICIT REVIEWED PLATE IDENTITY. Both default to None, so every existing
+    # connection fixture and caller is unchanged and missing identity stays
+    # missing. They are copied verbatim from an explicit human review answer —
+    # never inferred from plate dimensions, section sizes, proximity, geometry
+    # or an existing plate-joint decision (see plate_identity.py).
+    #
+    # `plate_mark` is the connection plate's own piece mark;
+    # `hole_pattern_owner_mark` is the piece mark of the part that RECEIVES the
+    # connection's hole pattern (often, but not necessarily, the same plate).
+    # Neither field affects connection geometry: they carry reviewed identity
+    # forward to consumers such as a component-plate detail sheet.
+    plate_mark: str | None = None
+    hole_pattern_owner_mark: str | None = None
+    # EXPLICIT REVIEWED HOLE CENTRES, in the plate's own drawing axes:
+    # `(along_length_mm, along_width_mm)`, the SAME convention
+    # `app.cad_engine.plate_hole_detail.resolve_hole_placement()` returns
+    # (the plate's length is the member length / connection depth; its width
+    # is the flat bar's width). None means no explicit reviewed placement
+    # exists, and the connection keeps its existing symmetric-pattern path.
+    #
+    # When present, the assembly builders place the holes at THESE centres
+    # (mapping along_width -> local x and along_length -> local y, the same
+    # mapping the local demo uses) and never at a spacing-derived grid. A
+    # pattern is never inferred from a spacing: an explicit reviewed centre
+    # set and a contradictory `vertical_spacing` are refused by the adapter.
+    plate_hole_centres: tuple[tuple[float, float], ...] | None = None
+    #: M5A — REVIEWED BOLT CALL-OUTS. Source-evidence records only (literal call-out,
+    #: quantity, nominal designation, verbatim grade token, source address). Never
+    #: physical hardware and never a hole. Empty means no reviewed call-out.
+    reviewed_bolt_specifications: tuple[Any, ...] = ()
+    #: EXPLICIT REVIEWED HOLE STATE. None is the ordinary hole-bearing connection;
+    #: HOLE_STATE_NO_HOLES states that the reviewer explicitly confirmed the plate has
+    #: no holes. Missing hole evidence never becomes this value.
+    holes_state: str | None = None
 
 
 @dataclass
@@ -218,6 +292,18 @@ class GeneratedConnection:
     holes: list["GeneratedHole"] = field(default_factory=list)
     hardware: list[Any] = field(default_factory=list)
     outward_normal: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    #: The explicit reviewed hole state, copied from the ValidatedConnection. None is
+    #: the ordinary hole-bearing connection; HOLE_STATE_NO_HOLES is a reviewed no-hole
+    #: statement and is the only value that makes an empty `holes` list meaningful.
+    holes_state: str | None = None
+    #: Additive information rows the drawing prints after PLATE/HOLES/BOLTS/PATTERN.
+    #: Used for the reviewed source-located hole feature; empty (the default) leaves
+    #: every existing connection sheet byte-identical.
+    extra_info_lines: tuple[str, ...] = ()
+    #: M5A — the reviewed BOLT CALL-OUTS this connection carries, copied from the
+    #: ValidatedConnection that produced it. Empty (the default) leaves every existing
+    #: connection sheet byte-identical. Evidence only: never hardware and never a hole.
+    reviewed_bolt_specifications: tuple[Any, ...] = ()
 
     @property
     def geometry_bounds(self):
@@ -262,6 +348,16 @@ class GeneratedMemberGeometry:
     # One GeneratedConnection per resolved connection (Milestone 6C) —
     # the explicit answer to "which connection owns this hardware?".
     connections: list["GeneratedConnection"] = field(default_factory=list)
+    # The reviewed material orientation this geometry was built for (see
+    # ValidatedSteelMember.plate_orientation). None is the existing longitudinal member; "FACE"
+    # is a plate mounted perpendicular to the connection axis.
+    plate_orientation: str | None = None
+    #: The reviewed member-hole group whose cut produced this solid, and the measured
+    #: cut result (local cut solid + face plate + measured holes). Carried through
+    #: place_member_geometry() unchanged; the dispatch/detail uses THIS result rather
+    #: than rebuilding the member.
+    member_hole_group: MemberHoleGroup | None = None
+    member_face_result: MemberFaceHoleResult | None = None
 
 
 def _resolve_connections(
@@ -383,8 +479,66 @@ def generate_geometry(
             f"{sorted(sections.CAD_FAMILY_PROJECTION)}."
         )
 
-    profile = sections.PROFILE_BUILDERS[cad_family](member.section_properties, member.mark)
-    solid = profile.extrude(member.length_mm)
+    # ---- MATERIAL ORIENTATION (Milestone 9) -------------------------------------------
+    # Orientation is a REVIEWED declaration, not an inference. None is the existing
+    # longitudinal member path and is byte-for-byte unchanged. "FACE" is a plate mounted
+    # perpendicular to the connection axis: its section width and material-list length are
+    # the FACE dimensions and its section thickness lies along the connection axis. The
+    # material dimensions stay where they were (width/thickness from the section row,
+    # length from the member); only the axis each lies on is stated explicitly here.
+    plate_orientation = getattr(member, "plate_orientation", None)
+    if plate_orientation not in (None, "FACE"):
+        raise GeometryValidationError(
+            f"Member '{member.mark}': plate_orientation {plate_orientation!r} is not a "
+            "supported material orientation; the only accepted values are None (the existing "
+            "longitudinal member) and 'FACE' (a plate perpendicular to the connection axis)."
+        )
+    if plate_orientation == "FACE":
+        if cad_family not in ("FL", "PL"):
+            raise GeometryValidationError(
+                f"Member '{member.mark}': plate_orientation 'FACE' requires a plate section "
+                f"family, but this member's CAD family is {cad_family!r}. An orientation is "
+                "never applied to a section that is not a plate."
+            )
+        if resolved_connections:
+            raise GeometryValidationError(
+                f"Member '{member.mark}': a FACE plate is the connection plate itself and is "
+                "positioned by the connection, not built onto as a carrier member; a FACE "
+                "member therefore cannot also carry attached connection geometry."
+            )
+        width = member.section_properties.get("width")
+        thickness = member.section_properties.get("thickness")
+        for field_name, value in (("width", width), ("thickness", thickness)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(float(value)) or float(value) <= 0:
+                raise GeometryValidationError(
+                    f"Member '{member.mark}': a FACE plate requires a positive, finite "
+                    f"{field_name} in the matched section row (got {value!r})."
+                )
+        # x = the section width, y = the material-list length (the plate's DEPTH on the
+        # face), z = the section thickness (along the connection axis). No rotation is
+        # needed to make this face-on; the existing placement/validation scope is unchanged.
+        solid = cq.Workplane(obj=Solid.makeBox(float(width), float(member.length_mm),
+                                               float(thickness)))
+    else:
+        profile = sections.PROFILE_BUILDERS[cad_family](member.section_properties, member.mark)
+        solid = profile.extrude(member.length_mm)
+
+    # ---- EXPLICITLY REVIEWED MEMBER-FACE HOLES ----------------------------------------
+    # The one shared cut: apply it to the member's own local solid here, BEFORE any
+    # placement or assembly consumption. The returned cut solid is the member that
+    # enters placement/assembly and the component detail; the dispatch never rebuilds it.
+    member_hole_group = getattr(member, "member_hole_group", None)
+    member_face_result = None
+    if member_hole_group is not None:
+        if resolved_connections:
+            raise GeometryValidationError(
+                f"Member '{member.mark}': a reviewed member-face hole group cannot be "
+                "combined with attached connection geometry in this slice; the member "
+                "would have two independent geometry owners.")
+        member_face_result = cut_member_face_holes_on_solid(
+            solid, member, member_hole_group.quantity, member_hole_group)
+        solid = member_face_result.member_solid
 
     hardware: list[Any] = []
     generated_connections: list[GeneratedConnection] = []
@@ -415,6 +569,11 @@ def generate_geometry(
                 holes=holes,
                 hardware=connection_hardware,
                 outward_normal=(0.0, 0.0, outward_dir),
+                holes_state=connection.holes_state,
+                # M5A — carried VERBATIM from the validated connection so the drawing
+                # prints and the verifier compares the same reviewed records.
+                reviewed_bolt_specifications=tuple(
+                    getattr(connection, "reviewed_bolt_specifications", ()) or ()),
             )
         )
 
@@ -435,4 +594,7 @@ def generate_geometry(
         connection_types=[c.connection_type for c in resolved_connections],
         hardware=hardware,
         connections=generated_connections,
+        plate_orientation=plate_orientation,
+        member_hole_group=member_hole_group,
+        member_face_result=member_face_result,
     )

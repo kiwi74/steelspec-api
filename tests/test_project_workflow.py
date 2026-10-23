@@ -808,10 +808,84 @@ def test_no_parameter_can_inject_a_decision_or_a_verification():
     assert list(start_params) == [
         "collection", "intake", "member_rows", "member_placements", "section_matcher",
         "request_material_specification",
+        # A separate part-detail review request; it is not a connection decision and
+        # cannot name an outcome (the gate still decides).
+        "request_member_hole_marks",
+        # M5A: the connections whose OPTIONAL reviewed bolt-call-out task this build
+        # explicitly requests. It is SOURCE-EVIDENCE scope, not a decision: it never names
+        # an outcome, changes no blocker, and an empty tuple preserves every existing build.
+        "request_bolt_callout_package_ids",
+        # M8B: the connections whose OPTIONAL reviewed component-placement task this build
+        # explicitly requests, and the reviewer's own assembly reference. Both are
+        # SOURCE-EVIDENCE scope: they never name an outcome, change no blocker, and empty
+        # defaults preserve every existing build.
+        "request_component_placement_package_ids",
+        "component_placement_assembly_reference",
+        "component_placement_assembly_references",
+        # J63J3: the plate-joint READER, declared here rather than absorbed. It is a reader of the
+        # decision STORE, bound to the project — not a decision, not a verification and not an
+        # outcome: it hands the pipeline the store's own answer, which the pipeline then gates, and
+        # the forbidden-substring check below still holds over its name.
+        "plate_joint_reader",
+        # SOURCE-EVIDENCE disagreements, declared here rather than absorbed — the same allowance
+        # J63J3 made for plate_joint_reader. It is EVIDENCE, not a decision: it states which
+        # captured values the recorded drawing CONTRADICTS, is looked up by the caller that holds
+        # the reconstruction's pages, and is passed to the gate, which then decides. It cannot
+        # name an outcome — the forbidden-substring check below still holds over its name — and
+        # absent (the default) it changes nothing.
+        "source_disagreements_by_package_id",
     ]
     resolve_params = inspect.signature(workflow_module.resolve_project_connection).parameters
     assert list(resolve_params) == [
         "workflow", "package_id", "resolutions", "output_dir", "expected_revision", "drawing_entry",
+        # The same EVIDENCE, for the rebuilt package's own gate evaluations (sites C and D). The
+        # rebuild reuses the SAME extraction object, so the address it was looked up against is
+        # preserved; a test pins that.
+        "source_disagreements_by_package_id",
+        # ASSEMBLY SCHEDULE (7L-P). EVIDENCE and not a decision on the same terms: it is the
+        # schedule the RECORDED pages state for a NAMED assembly, looked up and supplied by the
+        # caller that holds those pages (`app.production_assembly_schedule`), and it reaches only
+        # the multi-member drawing entry as presentation. It cannot name an outcome — the gate has
+        # already decided and the drawing builder refuses an unsettled schedule — and absent (the
+        # default) it changes nothing.
+        "assembly_schedule",
+        # Explicitly requested ADDITIONAL single-part sheets. A member mark is not a decision,
+        # verification or outcome; it selects which preserved member the caller asked to draw.
+        "single_part_member_mark",
+        "single_part_member_marks",
+        # OPTIONAL reviewed member-face hole groups, keyed by member mark. A reviewed
+        # part-detail input, not a connection decision or verification.
+        "reviewed_member_hole_groups",
+        # A REVIEWED GENERAL WELD REQUIREMENT. This is a human-reviewed, source-cited value
+        # (never an AI reading) and the workflow validates it and binds it to the package's own
+        # source drawing/page before the rerun. It is not a gate decision or a verification.
+        "reviewed_weld_requirement",
+        # SOURCE-STATED SHEET MATERIAL LIST (Milestone 1). The draughtsman's own material-list
+        # rows, source-cited and source-hash-bound to this connection's sheet. It is EVIDENCE:
+        # the gate has already decided, and the drawing builder prints the source weights beside
+        # (never instead of) its catalogue calculation. It cannot name an outcome.
+        "source_material_list",
+        # Source-issue identity (document SHA/revision/date) used for the title block;
+        # reviewed evidence, not a gate decision. The following presentation-only
+        # relationship/envelope fields are likewise not decisions.
+        "source_issue",
+        "relationship_panel",
+        "envelope_label",
+        "envelope_note",
+        # The source's own general notes and their citation. Verbatim evidence, not a decision;
+        # a note without a source is refused before anything is generated.
+        "general_notes",
+        "general_notes_source",
+        # Presentation-only title-block date. It is neither an engineering value nor an
+        # outcome, and it changes no gate or verification.
+        "drawing_date",
+        # The SOURCE-SUPPORTED project display name, kept separate from the workflow's
+        # internal project_id. It is presentation metadata, not a decision or verification.
+        "project_name",
+        # M50 — the AUTHENTICATED reviewer identity the production route resolved from the
+        # request's own credential. It is authority, not a decision: the welded dispatcher
+        # records it and refuses without it, and it cannot name an outcome.
+        "reviewer",
     ]
     refresh_params = inspect.signature(workflow_module.refresh_project_workflow).parameters
     assert list(refresh_params) == ["workflow", "output_dir"]
@@ -839,6 +913,7 @@ def test_workflow_states_are_frozen():
 ALLOWED_IMPORTS = {
     "collections.abc",
     "dataclasses",
+    "datetime",
     "pathlib",
     "app.cad_engine.automation_gate",
     "app.cad_engine.automation_pipeline",
@@ -846,11 +921,43 @@ ALLOWED_IMPORTS = {
     "app.cad_engine.drawing_output_verification",
     "app.cad_engine.exception_resolution",
     "app.cad_engine.fabrication_output_gate",
+    # Existing geometry-validation error vocabulary and the existing member adapter,
+    # used only to bind a reviewed member-hole group to its row before the rerun.
+    "app.cad_engine.errors",
+    "app.cad_engine.real_member_adapter",
+    # The reviewed member-face hole contract/validator; a part-detail input, not CAD.
+    "app.cad_engine.member_hole_group",
+    # 7L-P: the reviewed assembly TYPE, so a supplied schedule reaches the entry that can draw
+    # it. Dispatch picks its entry with this same isinstance, so the workflow cannot decide
+    # differently from the dispatch it is handing the schedule to.
+    "app.cad_engine.multi_member_connection",
+    # The reviewed two-member assembly type used by the existing envelope/panel guards.
+    "app.cad_engine.reviewed_connection_assembly",
+    # Source-issue identity validation for the title block.
+    "app.cad_engine.source_issue",
     "app.cad_engine.project_automation",
     "app.cad_engine.project_connection_review",
     "app.cad_engine.project_extraction_intake",
     "app.cad_engine.resolution_rerun",
+    # M50 — the dedicated supported-WELDED production dispatcher. It is reached only for a
+    # reviewed WELDED connection whose generic 7AA gate is already the blocker; it carries
+    # the M49 outcome and never weakens that gate.
+    "app.cad_engine.production_welded_dispatch",
     "app.cad_engine.reviewed_connection_specification",
+    # The reviewed general weld requirement is validated and source-bound before the rerun;
+    # the workflow imports the vocabulary, not a drawing/CAD/gate entry.
+    "app.cad_engine.weld_requirements",
+    # M5A — the pure reviewed bolt call-out binding exception/vocabulary, used to turn a
+    # source-binding refusal into the workflow's own stage failure.
+    "app.cad_engine.bolt_specification",
+    # M7 — the pure reviewed-outline binding exception.
+    "app.cad_engine.plate_outline",
+    # M59 — the located-hole binding exception, likewise converted to a stage failure.
+    "app.cad_engine.hole_feature_binding",
+    # The source material-list vocabulary and its binding/validation rules. This module is
+    # pure (no reportlab, no CAD, no I/O): the workflow validates the list and binds it to the
+    # connection's recorded source address, then forwards it as presentation data.
+    "app.drawing_generator.material_list",
 }
 
 

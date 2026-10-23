@@ -76,6 +76,10 @@ STORAGE_WRITE_TIMEOUT_SECONDS = 120.0
 STORAGE_DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 
+class StorageDownloadTooLarge(Exception):
+    """The object exceeded the caller's finite `max_bytes` cap."""
+
+
 class StorageDownloadTimeout(Exception):
     """The bounded read exceeded `STORAGE_DOWNLOAD_DEADLINE_SECONDS`.
 
@@ -94,6 +98,7 @@ def download_from_uploads(
     read_timeout: float = STORAGE_READ_TIMEOUT_SECONDS,
     deadline: float = STORAGE_DOWNLOAD_DEADLINE_SECONDS,
     chunk_bytes: int = STORAGE_DOWNLOAD_CHUNK_BYTES,
+    max_bytes: int | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> bytes:
     """Download `path` from `bucket` under a per-read bound and a total bound.
@@ -142,6 +147,11 @@ def download_from_uploads(
         _raise_for_status(response)
         for chunk in response.iter_bytes(chunk_bytes):
             body.extend(chunk)
+            if max_bytes is not None and len(body) > max_bytes:
+                raise StorageDownloadTooLarge(
+                    f"storage object exceeded the {max_bytes}-byte cap after "
+                    f"{len(body)} bytes: {url.path}"
+                )
             elapsed = clock() - started
             if elapsed > deadline:
                 raise StorageDownloadTimeout(
