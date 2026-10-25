@@ -292,6 +292,13 @@ def surface(production, monkeypatch):
             {"document_id": DOC_B, "file_name": "b.pdf", "has_readings": True},
         ],
     )
+    # The per-page capture identity is a collaborator the read route consults beside the
+    # composition. This file is about the document SCOPE, not the captures, so it is
+    # doubled here and the response below is unchanged by it.
+    monkeypatch.setattr(
+        production.main, "page_identities_for_document",
+        lambda project_id, document_id: None,
+    )
     composed: list = []
 
     def _compose(project_id, *, document_id=None, **_kwargs):

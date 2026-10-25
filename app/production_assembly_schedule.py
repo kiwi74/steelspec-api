@@ -76,6 +76,7 @@ __all__ = [
     "RecordedDocument",
     "recorded_documents_for_project",
     "recorded_pages_for_project",
+    "page_identities_for_document",
     "assembly_schedule_for_project",
 ]
 
@@ -187,6 +188,10 @@ class RecordedDocument:
     drawing_set_id: str
     drawing_number: str | None
     pages: tuple[Mapping[str, Any], ...]
+    #: The `project_documents.id` this drawing row names, when the caller asked the read to
+    #: carry document identity. It is None on the ordinary project-wide read, which reads no
+    #: document row and must not pretend it did.
+    document_id: str | None = None
 
 
 def _rows(value: Any) -> list[Mapping[str, Any]]:
@@ -202,6 +207,7 @@ def _text(value: Any) -> str | None:
 
 def recorded_documents_for_project(
     project_id: str, *, repository: Any = None,
+    with_document_identity: bool = False,
 ) -> tuple[RecordedDocument, ...]:
     """Every source document of this project that carries a recorded reading, with its pages.
 
@@ -248,6 +254,9 @@ def recorded_documents_for_project(
             documents.append(RecordedDocument(
                 drawing_id=drawing_id, drawing_set_id=set_id,
                 drawing_number=drawing_number, pages=pages,
+                document_id=(
+                    _text(drawing.get("document_id"))
+                    if with_document_identity else None),
             ))
 
     if not documents:
@@ -271,6 +280,99 @@ def recorded_pages_for_project(
     return tuple(page for document in recorded_documents_for_project(project_id,
                                                                     repository=repository)
                  for page in document.pages)
+
+
+def _project_store_for(repository: Any):
+    if repository is not None:
+        return repository
+    from app.engineering_data import repository as project_store
+
+    return project_store
+
+
+def _selected_lineage(store: Any, document_id: str) -> str | None:
+    """The store's recorded lineage selection for one document, or None.
+
+    Read, never chosen. A store without the reader has no selection.
+    """
+    selector = getattr(store, "selected_drawing_id_for_document", None)
+    if not callable(selector):
+        return None
+    value = selector(document_id)
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def page_identities_for_document(
+    project_id: str, document_id: str, *, repository: Any = None,
+) -> dict[str, Any]:
+    """The RECORDED per-page drawing identity of ONE document, for read-only display.
+
+    The source is the SAME `recorded_documents_for_project` mapping the source-scope resolver
+    reads: each page's own capture `drawing_number`, `revision` and `parse_failed`. It never
+    borrows the drawing row's first-page number, never invents a page and never repairs an
+    absent field — an unrecorded value is returned as `None`.
+
+    A document with several recorded lineages and no lineage selection (or a selection naming
+    another drawing) is reported as AMBIGUOUS with no pages, rather than choosing one. A
+    document with no recorded reading returns an empty page list. This function reads only; it
+    writes nothing and takes no authority decision.
+    """
+    empty = {
+        "document_id": document_id,
+        "drawing_id": None,
+        "ambiguous": False,
+        "pages": [],
+    }
+    if not isinstance(document_id, str) or not document_id.strip():
+        return empty
+
+    store = _project_store_for(repository)
+    try:
+        documents = recorded_documents_for_project(
+            project_id, repository=store, with_document_identity=True)
+    except AssemblyEvidenceUnavailable:
+        return empty
+
+    matching = [document for document in documents
+                if document.document_id == document_id]
+    if not matching:
+        return empty
+
+    selected = _selected_lineage(store, document_id)
+    if len(matching) == 1:
+        if selected is not None and selected != matching[0].drawing_id:
+            return {**empty, "ambiguous": True}
+        chosen = matching[0]
+    else:
+        selected_matching = [
+            document for document in matching
+            if selected is not None and document.drawing_id == selected
+        ]
+        if len(selected_matching) != 1:
+            return {**empty, "ambiguous": True}
+        chosen = selected_matching[0]
+
+    pages: list[dict[str, Any]] = []
+    for page in chosen.pages:
+        number = page.get("page_number")
+        parse_failed = page.get("parse_failed")
+        pages.append({
+            "page_number": (
+                number if isinstance(number, int) and not isinstance(number, bool)
+                else None),
+            "drawing_number": _text(page.get("drawing_number")),
+            "revision": _text(page.get("revision")),
+            "parse_failed": (
+                parse_failed if isinstance(parse_failed, bool) else None),
+        })
+    pages.sort(key=lambda item: (
+        item["page_number"] is None, item["page_number"] or 0))
+    return {
+        "document_id": document_id,
+        "drawing_id": chosen.drawing_id,
+        "ambiguous": False,
+        "pages": pages,
+    }
 
 
 def assembly_schedule_for_project(

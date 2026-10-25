@@ -107,7 +107,10 @@ from app.production_connection_review import (
 )
 from app.production_review_wire import workflow_wire
 from app.production_document_ingest import ingest_documents
-from app.production_assembly_schedule import AssemblyEvidenceUnavailable
+from app.production_assembly_schedule import (
+    AssemblyEvidenceUnavailable,
+    page_identities_for_document,
+)
 from app.production_shop_drawing_package import (
     SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
     SHOP_DRAWING_PACKAGE_DATE_REQUIRED,
@@ -1003,11 +1006,20 @@ def production_review_read(
     """
     _authorized_project(project_id, reviewer)
     document_id = _review_document_scope(project_id, document_id)
+    # The recorded per-page drawing identity for the ONE document this read is scoped to.
+    # It is read only after authorization and the project's own document check, and it is
+    # the same capture mapping the source-scope resolver reads. No unscoped request gets it:
+    # there is no single document whose pages could honestly be stated.
+    page_captures = (
+        page_identities_for_document(project_id, document_id)
+        if document_id is not None else None
+    )
     return workflow_wire(
         build_workflow_review(project_id, document_id=document_id),
         # The project's own documents, so the client can be TOLD which one a review is about
         # rather than the reconstruction having to choose between them.
         documents=review_documents(project_id),
+        page_captures=page_captures,
     )
 
 

@@ -178,7 +178,8 @@ def _connection_wire(item) -> dict[str, Any]:
     }
 
 
-def workflow_wire(review, *, documents: Iterable[dict] = ()) -> dict[str, Any]:
+def workflow_wire(review, *, documents: Iterable[dict] = (),
+                  page_captures: dict[str, Any] | None = None) -> dict[str, Any]:
     """The whole review as data, from the composition the page route already renders.
 
     `revision` is the revision the store HAS RECORDED — the same value `POST /open`
@@ -194,7 +195,7 @@ def workflow_wire(review, *, documents: Iterable[dict] = ()) -> dict[str, Any]:
     view = review.view if review.view is not None else review.persisted_view
     recorded = tuple(review.persisted_revisions)
 
-    return {
+    payload: dict[str, Any] = {
         "project_id": review.project_id,
         # E2E-002G — the project's source documents and whether each carries readings, so a
         # client can be TOLD which document a review is about instead of the reconstruction
@@ -250,3 +251,10 @@ def workflow_wire(review, *, documents: Iterable[dict] = ()) -> dict[str, Any]:
         if view is not None
         else [],
     }
+    # The per-page capture identity of the document this read is scoped to. It is added
+    # only for a document-scoped request: an unscoped review has no one document whose
+    # pages it could honestly state. The values are the recorded capture's own; a page
+    # whose capture is absent is simply not in the list.
+    if page_captures is not None:
+        payload["page_captures"] = dict(page_captures)
+    return payload
