@@ -73,7 +73,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app.config import ALLOWED_ORIGINS, SUPABASE_URL
 from app.storage_download import download_from_uploads
@@ -106,6 +106,12 @@ from app.production_connection_review import (
     review_documents,
 )
 from app.production_review_wire import workflow_wire
+from app.production_review.source_inventory import (
+    SOURCE_INVENTORY_CAPTURE_UNREADABLE,
+    SOURCE_INVENTORY_STORE_UNAVAILABLE,
+    SourceInventoryRefused,
+    build_source_inventory,
+)
 from app.production_document_ingest import ingest_documents
 from app.production_assembly_schedule import (
     AssemblyEvidenceUnavailable,
@@ -1061,6 +1067,71 @@ def _shop_drawing_package_date(project: dict) -> datetime.date:
         "the project's recorded creation date is unavailable, so the package title-block "
         "date cannot be stated without implying a drawing issue date. No package was "
         "generated.",
+    )
+
+
+# ======================================================================================
+# M1.40 — THE PROJECT'S SOURCE INVENTORY.
+#
+# A real drawing package is SEVERAL source documents, while every existing review
+# surface is deliberately per-document: the reconstruction refuses a project whose
+# readings belong to more than one document, because choosing one is a human
+# lifecycle decision. This route answers the package-level question that refusal
+# leaves open, WITHOUT choosing anything: for every source document, what it is,
+# which of its readings is the lineage, what was read, what failed to parse, and
+# every AI connection candidate with the review report's own missing fields and
+# issues. Candidates are never merged across documents and no recorded human
+# decision is applied.
+#
+# READ-ONLY. No claim, revision, artifact, working directory, storage read or write.
+# ======================================================================================
+def _status_for_source_inventory_refusal(code: str) -> int:
+    """The status a named source-inventory refusal is answered with."""
+    if code == SOURCE_INVENTORY_STORE_UNAVAILABLE:
+        return 503
+    if code == SOURCE_INVENTORY_CAPTURE_UNREADABLE:
+        return 409
+    return 422
+
+
+@app.get("/production/review/{project_id}/source-inventory")
+def production_source_inventory(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's whole source inventory, as structured JSON.
+
+    Authentication and project authorisation happen first, from this request's own
+    credential. The route takes NO selector: the inventory is about the whole project,
+    and a caller cannot name a document, a drawing, a path or a bucket. It writes
+    nothing and promotes nothing; `fabrication_ready` and `engineering_approval` are
+    hard False in the response.
+    """
+    _authorized_project(project_id, reviewer)
+    if request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "SOURCE_INVENTORY_INPUT_REFUSED",
+                "the source inventory takes no query field: it states the whole "
+                "authorized project, and a caller cannot select a document, drawing, "
+                "path or bucket.",
+            ),
+        )
+    try:
+        inventory = build_source_inventory(project_id)
+    except SourceInventoryRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_source_inventory_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=inventory.to_response(),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

@@ -771,6 +771,13 @@ FROZEN_ROUTES = (
     # takes no claim, records no revision, writes no pointer or storage object and generates
     # no connection drawing; every unavailable member is named as a blocker.
     (("GET",), "/production/review/{project_id}/shop-drawings"),
+    # M1.40: the READ-ONLY project source inventory. A GET that states, for every source
+    # document of the authorized project, its recorded identity, the lineage its readings
+    # came from, its page coverage and every AI connection candidate the existing 7Y/7X
+    # layers already report — per document, never merged across documents. It accepts no
+    # decision, takes no claim, records no revision, generates no artifact, applies no
+    # recorded decision and writes nothing, so the vocabulary rule below still holds.
+    (("GET",), "/production/review/{project_id}/source-inventory"),
     # J25: the milestone that decided to bind. It is the READ-ONLY reconstruction
     # surface — it renders the queue and adds no route that accepts a decision, so the
     # vocabulary rule below still holds and the route carries none of its ten words.
