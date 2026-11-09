@@ -213,3 +213,14 @@ def test_the_ingest_script_lists_the_superseded_answer_and_still_applies_the_fab
     assert summary["counts"]["ignored"] == 1
     ignored = __import__("json").loads((tmp_path / "out" / "review-ingest-result.json").read_text())["ignored"]
     assert ignored[0]["by"] == "Chad Sunde"
+
+
+def test_the_ingest_script_writes_the_engineer_list_with_the_pages_wording(tmp_path):
+    from scripts.ingest_review_answers import run
+    answers = [doc("rule-e1", "ASK_ENGINEER", at="2026-11-10T01:00:00Z"),
+               doc("rule-e2", "ASK_ENGINEER", by="Chad Sunde", at="2026-11-10T02:00:00Z")]
+    page = {"rule-e1": {"title": "Beam ending on another beam's web", "ask": "Is that a web cleat?", "why": "Detail 32 shows it."}}
+    summary = run(answers, register(), {}, ["Blair Ashton"], tmp_path / "out", questions=page, job="38958")
+    assert summary["engineer_queries"] == 1  # Chad is not on the role list, so his referral is not passed on
+    text = (tmp_path / "out" / "engineer-queries.txt").read_text()
+    assert "38958" in text and "Is that a web cleat?" in text and "rule-e2" not in text
