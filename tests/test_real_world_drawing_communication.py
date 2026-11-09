@@ -234,15 +234,24 @@ class TestTheRealDrawingCommunicates:
     def test_the_reviewed_plate_is_communicated(self, communicated_drawing):
         assert "PLATE: 160 × 298 × 10 mm" in communicated_drawing.lines
 
-    # 7 — the holes and their pattern.
+    # 7 — the holes and their pattern. The source's own 96 | 140 | 62 chain
+    # separates the two holes by 140 mm; the old unsupported 100 mm value is gone.
     def test_the_reviewed_holes_are_communicated(self, communicated_drawing):
         assert "HOLES: 2 × Ø18" in communicated_drawing.lines
-        assert "PATTERN: 100 V" in communicated_drawing.lines
+        assert "PATTERN: 140 V" in communicated_drawing.lines
+        assert "PATTERN: 100 V" not in communicated_drawing.lines
 
-    # 8 — welds: NOT in the reviewed record, so NOT printed (truthful
-    # omission — the raw capture's weld note was never reviewed).
-    def test_welds_are_not_invented(self, communicated_drawing):
-        assert "WELD" not in communicated_drawing.text
+    # 8 — the reviewed GENERAL weld requirement is printed as a source-attributed
+    # note. It is explicitly not a located weld: no symbol, joint, length, side or
+    # coordinate is fabricated, and the raw AI weld reading alone was never enough.
+    def test_welds_are_communicated_only_as_a_general_requirement(self, communicated_drawing):
+        text = communicated_drawing.text
+        assert "WELD REQUIRED: FILLET 6 MM, ALL ROUND, UNLESS NOTED OTHERWISE" in text
+        assert "GENERAL SOURCE REQUIREMENT, NOT A LOCATED WELD" in text
+        assert "SOURCE: SELBY SQUARE C1136 SHEET 005, NOTES BLOCK" in text
+        for fabricated in ("WELD SYMBOL", "WELD LENGTH", "MM LONG", "ARROW SIDE",
+                           "OTHER SIDE", "WELD AT", "JOINT", "X MM", "Y MM", "Z MM"):
+            assert fabricated not in text, fabricated
 
     # 9 — the reviewed location, in ConnectionLocation's established
     # mm/degrees semantics — never relabelled as FROM BASE / FROM TOP.
@@ -413,15 +422,21 @@ class TestHonestOmissions:
 
     # 21 — no invented engineering meaning anywhere on the real drawing: no
     # coordinate semantics the record does not establish, no approval claim,
-    # no raw-extraction grade, no un-reviewed weld/connection-type wording.
+    # no raw-extraction grade, no un-reviewed connection-type wording. The ONE
+    # weld wording allowed is the reviewed general requirement note, which says
+    # explicitly that it is not a located weld.
     @needs_selby_capture
     def test_no_invented_engineering_meaning_anywhere_on_the_real_drawing(
             self, communicated_drawing):
         text = communicated_drawing.text
         for invented in ("FROM BASE", "FROM TOP", "APPROVED",
-                         "FOR FABRICATION", "300PLUS", "WELD", "WELDED",
-                         "BOLTED"):
+                         "FOR FABRICATION", "300PLUS", "WELDED", "BOLTED"):
             assert invented not in text, invented
+        assert "WELD REQUIRED: FILLET 6 MM, ALL ROUND, UNLESS NOTED OTHERWISE" in text
+        assert "GENERAL SOURCE REQUIREMENT, NOT A LOCATED WELD" in text
+        for fabricated in ("WELD SYMBOL", "WELD LENGTH", "MM LONG", "ARROW SIDE",
+                           "OTHER SIDE", "WELD AT", "JOINT"):
+            assert fabricated not in text, fabricated
         # Every printed semantic equals the reviewed record's value.
         reviewed = JOURNEY_ANSWERS_BY_TASK_TYPE[TASK_PROVIDE_LOCATION]
         location = communicated_drawing.assembly.location

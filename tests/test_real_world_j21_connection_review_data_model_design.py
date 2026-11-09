@@ -122,7 +122,7 @@ from tests.test_real_world_exception_proof import (
     HUMAN_SUPPLIED_SECTION_MATCHER,
 )
 from tests.test_real_world_j20_connection_review_persistence_gap import (
-    FROZEN_ROUTES,
+    expected_routes,
     _declared_routes,
 )
 
@@ -406,6 +406,70 @@ def _paths(value, prefix=()):
         for item in value:
             found |= _paths(item, prefix)
     return found
+
+
+#: The keys an engineering payload may NEVER carry: a copy of the persisted member columns
+#: (`section_name`, the two measurements, the mark) or of geometry. Named ONCE so the gate
+#: and the single exemption it allows cannot drift apart — the set is unchanged from the
+#: assertion it was extracted from.
+FORBIDDEN_PAYLOAD_KEYS = frozenset({
+    "section_name", "total_weight_kg", "mass_kg", "mark", "length_mm",
+    "solid", "geometry", "dxf", "step_file",
+})
+
+#: The two keys EVERY entry of a member-review answer carries. A payload shaped
+#: `{member_mark: {"status": ..., "length_mm": ...}}` is the ONLY answer keyed by an OPEN
+#: set whose every entry states both — so requiring the pair is what proves a
+#: forbidden-named key is a member mark (or that entry's own length) rather than a smuggled
+#: measurement.
+MEMBER_ENTRY_FIELDS = ("status", "length_mm")
+
+
+def _member_review_entry(paths, prefix) -> bool:
+    """True when `prefix` names a member-review ENTRY: the path exists and BOTH entry fields
+    hang beneath it. Proven from the payload's own path set, never assumed — a bare
+    measurement, or a value under an unrelated key, cannot satisfy it."""
+    return bool(prefix) and all(prefix + (field,) in paths for field in MEMBER_ENTRY_FIELDS)
+
+
+def _exempt_member_review(path, paths) -> bool:
+    """The ONE exemption the measurement gate allows — and the narrowest that admits the
+    genuine payload.
+
+    Inside a recorded answer a forbidden-named key is permitted only where a member-review
+    entry puts it: as the MARK (`answer -> member_mark`, and with it every deeper path that
+    runs THROUGH that mark), or as that entry's own `length_mm` (`answer -> member_mark ->
+    length_mm`) — and only when the entry proves itself by carrying both entry fields.
+    Everything else falls through to the gate: a bare `length_mm` in the answer position, a
+    `solid`/`section_name` beside a mark, a measurement nested under an unrelated key, a
+    forbidden key deeper than an entry's own two fields, and any forbidden key outside an
+    answer at all.
+
+    The test is per KEY rather than per path, which is what lets a mark that happens to be
+    NAMED `solid`, `mark` or `section_name` pass: the name is the reviewer's own string, and
+    every path running through that mark carries it legitimately. A collision of names is
+    not a duplicated measurement.
+    """
+    if "answer" not in path or "resolution" not in path:
+        return False
+    base = path[:path.index("answer") + 1]
+    tail = path[len(base):]
+    if not tail or not _member_review_entry(paths, base + (tail[0],)):
+        return False
+    allowed = {tail[0]}                              # the mark, at every depth it appears
+    if len(tail) >= 2 and tail[1] == "length_mm":
+        allowed.add("length_mm")                     # the entry's own length, nothing deeper
+    return not (set(tail) & (FORBIDDEN_PAYLOAD_KEYS - allowed))
+
+
+def _forbidden_payload_paths(paths) -> list:
+    """Every path that carries a forbidden key and is NOT the one exempt member-review
+    shape, sorted. Empty is the property the gate asserts; non-empty is what it must catch,
+    which is what the mutation controls below exercise."""
+    return sorted(
+        path for path in paths
+        if set(path) & FORBIDDEN_PAYLOAD_KEYS and not _exempt_member_review(path, paths)
+    )
 
 
 #: The tables this model must never read: the engineering evidence, the intake ledger and
@@ -1522,14 +1586,19 @@ class TestJ19AuthorizationIsReused:
         assert item_types["review_revision"] == "integer"
 
     def test_the_j19_binding_is_unchanged(self, env_bound_modules):
+        """M1.1.1 added the project's RECORDED storage namespace beside the caller's
+        identity — the caller and the owner are no longer the same person — and the
+        binding still holds no workflow and no connection-review model."""
         ProjectReviewBinding = env_bound_modules.binding.ProjectReviewBinding
         assert [field.name for field in dataclasses.fields(ProjectReviewBinding)] == [
-            "identity", "record", "decision",
+            "identity", "record", "decision", "storage_owner_id",
         ]
         assert not (REPO / "app" / "production_review" / "connection_review_snapshot.py").exists()
 
     def test_no_route_was_added(self, production):
-        assert _declared_routes(production.main.app) == FROZEN_ROUTES
+        assert _declared_routes(production.main.app) == expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_the_production_review_package_does_not_import_this_model(self):
         # J46 is the one declared exception, and it is named rather than waved through.
@@ -1583,7 +1652,7 @@ class TestNoDuplicateEngineeringTruth:
             elif isinstance(node, ast.Import):
                 imported.update(alias.name for alias in node.names)
         assert imported == {
-            "__future__", "copy", "hashlib", "json",
+            "__future__", "copy", "hashlib", "json", "re",
             "collections.abc", "dataclasses", "typing",
             "app.cad_engine.automation_gate",
             "app.cad_engine.candidate_origin_address",
@@ -1594,7 +1663,7 @@ class TestNoDuplicateEngineeringTruth:
             "app.cad_engine.project_connection_review",
             "app.cad_engine.project_workflow",
             "app.cad_engine.review_contract",
-        }, sorted(imported - {"__future__", "copy", "hashlib", "json",
+        }, sorted(imported - {"__future__", "copy", "hashlib", "json", "re",
                               "collections.abc", "dataclasses", "typing"})
 
     def test_no_engineering_data_or_persistence_module_is_imported(self):
@@ -1645,6 +1714,10 @@ class TestNoDuplicateEngineeringTruth:
                # member of the review package's own ENGINEERING_FIELDS vocabulary, so it is
                # a KEY and never a measurement; the gate below is unchanged and still strict.
                "field_name",
+               # M67H — the durable artifact reference is an ADDRESS the store recorded,
+               # not an engineering measurement: a Storage object identity and the digest
+               # of the verified bytes. It lives in its own columns, never in `evidence`.
+               "durable_artifact_path", "durable_artifact_sha256",
                "evidence_kind", "evidence_tables", "evidence_digest", TUPLE_TAG}
         )
         passthrough = {"answer", "current_ai_value", "malformed_fields",
@@ -1652,23 +1725,28 @@ class TestNoDuplicateEngineeringTruth:
                        "provenance"}
         labels = {PROVENANCE_AI_EXTRACTED, PROVENANCE_HUMAN_REVIEWED,
                   PROVENANCE_HUMAN_SUPPLEMENTED}
+        columns = _column_names(ITEM_TABLE_COLUMNS) | _column_names(SNAPSHOT_TABLE_COLUMNS)
         for snapshot in (revision_zero, revision_one):
             header, rows = snapshot.to_rows()
-            for path in _paths([header, list(rows)]):
+            paths = _paths([header, list(rows)])
+            for path in paths:
                 smuggled = set(path) - structural
                 assert not smuggled or set(path) & passthrough, path
             for item in snapshot.items:
                 # The provenance mapping's keys are the report's own field names (verbatim);
                 # its values are the 7V labels and nothing else — no datum hides in a label.
                 assert set(item.provenance.values()) <= labels, item.provenance
-            for path in _paths([header, list(rows)]):
-                if path[0] in _column_names(ITEM_TABLE_COLUMNS) | _column_names(
-                    SNAPSHOT_TABLE_COLUMNS
-                ):
-                    assert not set(path) & {
-                        "section_name", "total_weight_kg", "mass_kg", "mark", "length_mm",
-                        "solid", "geometry", "dxf", "step_file",
-                    }, path
+            # The measurement gate. A RECORDED HUMAN ANSWER is verbatim content, not the
+            # payload holding a measurement "of its own": the reviewer's own plate thickness,
+            # hole diameter and — with MVP member review — member length are recorded there
+            # because recording them IS the answer. The exemption is the NARROWEST that
+            # admits that record: a member-review entry's mark and its own `length_mm`, and
+            # nothing else anywhere under an answer. Every other path is still gated, which
+            # is where a copy of `steel_members` could hide.
+            offending = _forbidden_payload_paths(
+                [path for path in paths if path[0] in columns]
+            )
+            assert offending == [], offending
 
     def test_the_module_writes_nothing(self):
         """No persistence call of any kind exists in the module: it computes rows, it never
@@ -1678,6 +1756,111 @@ class TestNoDuplicateEngineeringTruth:
                           "table", "rpc", "send", "write", "write_text", "write_bytes"):
             assert forbidden not in plain and forbidden not in methods, forbidden
         assert not {"open", "urlopen", "Popen", "system"} & plain
+
+
+class TestTheMeasurementGateDiscriminates:
+    """The gate's own controls. The exemption is worth nothing unless the gate can still
+    FAIL for what it exists to catch, so these prove it rejects every smuggled shape, admits
+    the one shape it exempts — including a mark whose NAME collides with a forbidden key —
+    and stays load-bearing rather than dead code. The injection control follows the J82
+    house pattern: mutate one recorded value and require the pin to notice."""
+
+    @staticmethod
+    def _answer_paths(answer):
+        """The path set of one persisted connection whose single recorded answer is
+        `answer`, in the shape the rows carry: item -> tasks -> resolution -> answer."""
+        return _paths([{"tasks": [{"resolution": {"answer": answer}}]}])
+
+    def test_the_genuine_member_review_entry_passes(self):
+        paths = self._answer_paths({"L2": {"status": "confirmed", "length_mm": 4200.0}})
+        # the gate really does see the measurement it is exempting
+        assert ("tasks", "resolution", "answer", "L2", "length_mm") in paths
+        assert _forbidden_payload_paths(paths) == []
+
+    def test_a_member_mark_named_like_a_forbidden_key_passes(self):
+        """A collision of NAMES is not a duplicated measurement. The entry proves itself by
+        carrying both entry fields, so a mark called `solid` is admitted — and a rule that
+        rejected it would fail on a legitimate reviewer's own mark."""
+        for mark in ("solid", "mark", "section_name", "length_mm", "geometry", "dxf"):
+            paths = self._answer_paths({mark: {"status": "confirmed", "length_mm": 4200.0}})
+            assert _forbidden_payload_paths(paths) == [], mark
+
+    def test_a_measurement_beside_a_mark_is_caught(self):
+        """The exemption admits the mark and the entry's OWN length — not a third key."""
+        for planted in ("solid", "section_name", "geometry", "dxf", "mark"):
+            paths = self._answer_paths(
+                {"L2": {"status": "confirmed", "length_mm": 4200.0, planted: 1}}
+            )
+            assert _forbidden_payload_paths(paths) == [
+                ("tasks", "resolution", "answer", "L2", planted)
+            ], planted
+
+    def test_a_bare_length_in_the_answer_position_is_caught(self):
+        assert _forbidden_payload_paths(self._answer_paths({"length_mm": 4200.0})) == [
+            ("tasks", "resolution", "answer", "length_mm")
+        ]
+
+    def test_a_measurement_nested_under_an_unrelated_key_is_caught(self):
+        """The exemption needs the ENTRY shape, so a `length_mm` whose parent carries no
+        `status` sibling is not a member-review entry and does not ride it."""
+        assert _forbidden_payload_paths(
+            self._answer_paths({"thickness_mm": {"length_mm": 4200.0}})
+        ) == [("tasks", "resolution", "answer", "thickness_mm", "length_mm")]
+
+    def test_a_measurement_outside_an_answer_is_caught(self):
+        """The gate's original reach is untouched: only a recorded answer is ever exempt."""
+        assert _forbidden_payload_paths(
+            _paths([{"tasks": [{"current_ai_value": {"section_name": "310UB40"}}]}])
+        ) == [("tasks", "current_ai_value", "section_name")]
+
+    def test_the_exemption_is_load_bearing_and_the_gate_is_not_vacuous(
+            self, revision_zero, revision_one):
+        """Exactly the genuine member-review length paths need the exemption, and the gate
+        WOULD fail without it — so neither the exemption nor the assertion is dead code."""
+        columns = _column_names(ITEM_TABLE_COLUMNS) | _column_names(SNAPSHOT_TABLE_COLUMNS)
+        hits, exempted = [], []
+        for snapshot in (revision_zero, revision_one):
+            header, rows = snapshot.to_rows()
+            paths = _paths([header, list(rows)])
+            scoped = [path for path in paths if path[0] in columns]
+            hits += [path for path in scoped if set(path) & FORBIDDEN_PAYLOAD_KEYS]
+            exempted += [
+                path for path in scoped
+                if (set(path) & FORBIDDEN_PAYLOAD_KEYS) and _exempt_member_review(path, paths)
+            ]
+        assert hits, "no recorded answer carries a measurement; the exemption is dead code"
+        # It admits exactly the hits, and no more. (That the FULL genuine path set reports
+        # nothing is the gate's own assertion above; this test is about the exemption.)
+        assert sorted(hits) == sorted(exempted)
+        # The SAME paths offered without their sibling entry fields ARE findings, so the
+        # assertion can still fail: only the proven entry shape keeps them clean.
+        assert _forbidden_payload_paths(hits) == sorted(hits)
+
+    def test_a_measurement_injected_into_the_real_answer_is_caught(self, revision_one):
+        """THE INJECTION CONTROL. The genuine rev-1 payload is mutated in exactly one place —
+        a `solid` key added beside the reviewer's own length — and the gate must catch it,
+        while the unmutated payload stays clean."""
+        header, rows = revision_one.to_rows()
+        mutated = copy.deepcopy(rows)
+        injected = 0
+        for row in mutated:
+            for task in row.get("tasks") or ():
+                resolution = task.get("resolution")
+                answer = resolution.get("answer") if isinstance(resolution, dict) else None
+                if isinstance(answer, dict) and isinstance(answer.get("L2"), dict):
+                    answer["L2"]["solid"] = "310UB40"
+                    injected += 1
+        assert injected, "the genuine rev-1 payload carries no member-review answer to mutate"
+
+        columns = _column_names(ITEM_TABLE_COLUMNS) | _column_names(SNAPSHOT_TABLE_COLUMNS)
+        offending = _forbidden_payload_paths(
+            [path for path in _paths([header, mutated]) if path[0] in columns]
+        )
+        assert offending == [("tasks", "resolution", "answer", "L2", "solid")], offending
+        # The control discriminates: unmutated, the same rows report nothing.
+        assert _forbidden_payload_paths(
+            [path for path in _paths([header, list(rows)]) if path[0] in columns]
+        ) == []
 
 
 # =============================================================================
@@ -1728,6 +1911,12 @@ class TestThisDesignIsUnwired:
             # is what the docstring above said had not happened; the guard is updated to
             # name it rather than widened, so a further consumer still has to be declared.
             "app/production_review_resolution.py",
+            # STAGE 7I-D: the reviewed-length read behind the member schedule. It imports
+            # exactly the design's staleness authority — `evidence_identity` and
+            # `snapshot_is_stale` — to compare a recorded revision's fingerprint against the
+            # project's current evidence. It reads the design; it writes none of it, names
+            # none of the design's tables or codecs itself, and records no revision.
+            "app/report/reviewed_lengths.py",
         ], importers
 
     def test_no_migration_was_written(self):
@@ -1764,6 +1953,63 @@ class TestThisDesignIsUnwired:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            "20261007000000_k1a_review_instances.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            # J63G2 (Stage 1) added one, and it is not this design's either: it records a human's
+            # plate hole datum decision, and neither table below is written in it.
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            # J63G2 (Stage 3C) added one, and it is not this design's either: it records a plate's
+            # hole source evidence, and neither table below is written in it.
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            # 7L-T added one, and it is not this design's either: it records a human-approved
+            # fabrication MARK identity in one append-only table, and neither table below is
+            # written in it.
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            # Stage 7V's, added by the same rule: it creates the review-instance registry's
+            # per-document key — the one fact a project reviewing TWO of its documents needs
+            # stated by the database rather than inferred by the application. It is ONE partial
+            # unique index: no table, column, key, trigger, function or privilege is touched, no
+            # instance is created, no row is backfilled and no document is assigned to any
+            # historical chain. It carries no owner, no role and no membership of its own.
+            "20261016000000_7v_review_instance_document_key.sql",
+            # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+            # two documents of one project no longer contend for one claim. It alters the claim
+            # table's key and replaces both claim functions; it carries no owner, no role and no
+            # membership of its own, and it rewrites no applied file.
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            # Stage 8B added one, and it is not this design's either: a coexistence decision
+            # writes neither table below.
+            "20261018000000_8b_review_instance_coexistence.sql",
+            # Stage 8C.2 added one, and it is not this design's either: it replaces one function's
+            # return projection, and it writes neither table below.
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+    # P4, M1.0.1 and M1.1.1 are authored migrations in the repository. P4 adds
+    # document-supersession integrity; M1.0.1 adds the service-role-only
+    # clarification tables; M1.1.1 replaces owner SELECT policies with
+    # workspace-wide authenticated SELECT policies. None is applied here.
+    "20261104000000_p4_document_supersession_integrity.sql",
+    "20261105000000_m1_clarification_foundation.sql",
+    "20261105010000_m1_1_1_workspace_project_read_access.sql",
+    "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+    "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         ], migrations
         written_in = {}
         for path in sorted((REPO / "supabase").rglob("*.sql")):
@@ -1784,14 +2030,67 @@ class TestThisDesignIsUnwired:
         # alters nothing in it, and adds no second snapshot writer or second item writer.
         # Nothing here is relaxed; the permission is for these two migrations to name these
         # two tables, not a licence to name them anywhere.
+        # K1A RATIFIED THE SNAPSHOT TABLE'S THIRD MENTION, AND ONLY THAT ONE. The registry
+        # it adds is BACKFILLED from the recorded snapshots — one instance per recorded
+        # chain, carrying that chain's own `evidence_run_ids` — so its migration has to read
+        # the snapshot table, and it is the third file permitted to name it. The permission
+        # is exactly that: a read, as the source of a select and the subject of a read-only
+        # count. K1A writes no snapshot row, alters nothing in it, and adds no second writer
+        # of either table — which is why the ITEM table's list was UNCHANGED by it.
+        #
+        # K1B RATIFIED BOTH TABLES' FOURTH MENTION, ON A DIFFERENT GROUND AGAIN. It is the
+        # first migration to ALTER either table: it adds the instance column, maps every
+        # existing row to its own project's instance, and replaces the primary keys. That is
+        # a structural change, not an allowance — and it is why both entries move together
+        # this time, where K1A moved only one. The assertion is still an EXACT SET: a fifth
+        # file naming either table has to be declared here rather than absorbed, and the two
+        # lists are still named by two different rights so that neither can be read as a
+        # licence for the other. What K1B does NOT do is add a second writer: the two
+        # existing RPCs are untouched by it, deliberately, and both are impossible under the
+        # new keys until the milestone that adapts them.
+        # K1C-1 IS THE FIFTH FILE AND THE SECOND WRITER. It is K1B's expand half: the same
+        # structural change split so that the deployed application keeps working while it
+        # lands. It adds the instance column to both tables and REPLACES both writer
+        # functions with versions that take an optional instance — which is a writer
+        # change, unlike K1B's, and the reason it is the step that is applied. K1B remains
+        # on the list because it is authored; it is superseded by K1C-1 and must not be
+        # applied.
+        # K2 replaces the snapshot writer's BODY again (same signature), so it names both
+        # tables by the same right K1C-1 does: it is the one writer, not a second one.
         assert written_in == {
             SNAPSHOT_TABLE: [
                 "20260925000000_j22_connection_review_persistence.sql",
                 "20260929010000_j66_field_evidence_citations.sql",
+                "20261007000000_k1a_review_instances.sql",
+                "20261007010000_k1b_review_instance_qualification.sql",
+                "20261007020000_k1c1_review_instance_expand.sql",
+                "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+                "20261008000000_k2_atomic_first_review_instance.sql",
+                # M51A names the snapshot table only for its composite FK (project_id,
+                # review_revision). It writes no snapshot row and adds no second writer;
+                # M66F (which names neither table) is recorded in the list above.
+                "20261020000000_m51a_welded_review_evidence.sql",
+                # M67H re-emits the one writer with the durable-artifact columns, so it
+                # names both tables as the writer. It creates no second writer.
+                "20261024000000_m67h_durable_artifact_reference.sql",
+                # M67H1 moves both keys to the instance-qualified identity and re-points
+                # their foreign keys; it defines no writer.
+                "20261024010000_m67h1_instance_scoped_review_keys.sql",
             ],
             ITEM_TABLE: [
                 "20260925000000_j22_connection_review_persistence.sql",
                 "20260929010000_j66_field_evidence_citations.sql",
+                "20261007010000_k1b_review_instance_qualification.sql",
+                "20261007020000_k1c1_review_instance_expand.sql",
+                "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+                "20261008000000_k2_atomic_first_review_instance.sql",
+                # M51A names the item table for its composite FK too. It writes no item
+                # row, adds no second writer, and M66F names neither table.
+                "20261020000000_m51a_welded_review_evidence.sql",
+                # M67H alters the item table and re-emits its writer.
+                "20261024000000_m67h_durable_artifact_reference.sql",
+                # M67H1 moves the item key to the instance-qualified identity.
+                "20261024010000_m67h1_instance_scoped_review_keys.sql",
             ],
         }, written_in
 

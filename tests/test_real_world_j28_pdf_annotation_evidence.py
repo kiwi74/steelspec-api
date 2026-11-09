@@ -1181,10 +1181,12 @@ def test_the_storage_layers_consumers_are_exactly_these_three():
         "app/production_annotation_evidence.py",
     ], f"the storage layer is imported by {importers}"
 
-    # The extractor has exactly two importers: the layer that records what it reports, and
-    # the pipeline that asks it for a reading. No route and no other production module
-    # reaches it directly — the only thing that has ever seen an occurrence is one of these.
+    # The extractor has exactly three importers: the layer that records what it reports,
+    # the pipeline that asks it for a reading, and M1's OFFLINE, READ-ONLY callout
+    # resolver, which reuses the operator/geometry primitives without importing the
+    # storage layer, writing a row or changing the extractor's mark grammar.
     assert extractor_importers == [
+        "app/drawing_reading/callout_resolution.py",
         "app/engineering_data/pdf_annotation_evidence.py",
         "app/pipeline.py",
     ], extractor_importers

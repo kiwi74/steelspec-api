@@ -43,12 +43,13 @@ from tests.test_real_world_incremental_analysis import (
     _synthetic_page,
     _workflow_over,
 )
-from tests.test_real_world_material_extraction import REAL_PDF
+from tests.test_real_world_material_extraction import REAL_PDF, needs_real_pdf
 from tests.test_real_world_multi_member_connection import (
     JOURNEY_PROJECT_ID,
     JOURNEY_SOURCE_DRAWING_ID,
     SELBY_PAGE_COUNT,
 )
+from app.accuracy.selby_sheet_005 import SOURCE_DOCUMENT_SHA256
 from tests.test_real_world_production_coverage import (
     VIEW_AA_ANSWERS_BY_TASK_TYPE,
     _resolutions_for,
@@ -114,7 +115,8 @@ def _intake(state):
     marks = sorted({m["mark"] for p in state.pages for m in p.get("raw_members") or []})
     return ic.intake_for_accumulated(
         state, project_id=JOURNEY_PROJECT_ID,
-        source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks)
+        source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256)
 
 
 def _combined(state):
@@ -310,7 +312,6 @@ class TestDeterminismAndPurity:
         _workflow_over(intake)
         evaluate_production_coverage(_workflow_over(intake))
         assert list(tmp_path.iterdir()) == []  # nothing written anywhere near
-        assert REAL_PDF.exists()  # and the source drawing is untouched (bytes below)
 
 
 # =============================================================================
@@ -328,7 +329,9 @@ class TestPreservation:
             assert path.read_bytes() == before[path], path.name
             assert hashlib.sha256(path.read_bytes()).hexdigest() == PINNED_SHA256[path.name]
 
+    @needs_real_pdf
     def test_fabs_pdf_is_never_written(self):
+        assert REAL_PDF.exists()  # the source drawing is present and untouched (bytes below)
         try:
             before = REAL_PDF.read_bytes()
         except PermissionError as error:

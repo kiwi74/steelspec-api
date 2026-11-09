@@ -54,6 +54,7 @@ from app.cad_engine.production_coverage import (
     PROJECT_STATUS_REFUSED,
     evaluate_production_coverage,
 )
+from app.cad_engine.plate_joint_readiness import JointDecisionRead
 from app.cad_engine.project_workflow import resolve_project_connection
 from tests.test_real_world_production_coverage import (
     TASK_PROVIDE_CONNECTION_IDENTITY,
@@ -78,6 +79,7 @@ from tests.test_real_world_multi_member_connection import (
     JOURNEY_PROJECT_ID,
     JOURNEY_SOURCE_DRAWING_ID,
     SELBY_PAGE_COUNT,
+    _page5_joint_decision,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -441,10 +443,11 @@ class TestNegativeProofs7B0:
         # the same scenario now reruns AUTO with genuine FL/EA geometry and
         # a real generated, verified PDF — the families are built, never
         # approximated. The next genuine boundary then holds in its place:
-        # the synthetic material answer carries no human provenance, so the
-        # 7AQ acceptance refuses the verified artifact and coverage refuses
-        # the project with that exact reason — no section-family
-        # disposition remains to be seen.
+        # the recorded set is 32 pages while only two were analysed, and no
+        # fabrication package was built, so coverage reports the project as
+        # INCOMPLETE with those exact reasons — no section-family
+        # disposition remains to be seen. (Material is a non-blocking field
+        # in the review contract: its absence never refuses acceptance.)
         pages = [_synthetic_page(1, raw_connections=[_synthetic_entry(
             "SYNTH-FL", connects_members=("PL008", "CL004"))]),
             _synthetic_page(2)]
@@ -453,7 +456,17 @@ class TestNegativeProofs7B0:
             state, project_id=JOURNEY_PROJECT_ID,
             source_drawing_id=JOURNEY_SOURCE_DRAWING_ID,
             known_member_marks=("CL004", "PL008"))
-        workflow = _workflow_over(intake)
+        # This synthetic connection's carrier is CL004 (PL008 is the plate), so its
+        # recorded joint decision must name CL004 — the shared page-5 fixture's carrier
+        # is not this connection's carrier and is correctly refused.
+        def _synthetic_joint_read(plate_mark):
+            return JointDecisionRead(
+                decisions=({**_page5_joint_decision(plate_mark),
+                            "carrier_mark": "CL004"},),
+                store_read=True,
+            )
+
+        workflow = _workflow_over(intake, plate_joint_reader=_synthetic_joint_read)
         # the genuine review path: human resolutions for the connection's
         # own tasks, then the rerun — where the FL/EA family boundary used
         # to hold and no longer does
@@ -478,9 +491,10 @@ class TestNegativeProofs7B0:
                 == VERIFICATION_STATUS_VERIFIED)
         assert Path(record.dispatch_result.generated_files[0]).is_file()
         coverage = evaluate_production_coverage(workflow)
-        assert coverage.status == PROJECT_STATUS_REFUSED
-        assert "did not accept" in coverage.reason
-        assert "'material'" in coverage.reason
+        assert coverage.status == PROJECT_STATUS_INCOMPLETE
+        assert coverage.summary.project_status == PROJECT_STATUS_INCOMPLETE
+        assert coverage.refusal_reasons == ()
+        assert any("never analysed" in reason for reason in coverage.incomplete_reasons)
         assert all(r.disposition != DISPOSITION_BLOCKED
                    for r in coverage.connections)
 

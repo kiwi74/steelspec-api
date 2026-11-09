@@ -154,6 +154,15 @@ def test_no_injected_approval_parameters():
     assert set(single) == {
         "gate_result", "pipeline_result", "output_dir", "requested_formats",
         "drawing_entry", "multi_member_drawing_entry", "pdf_kwargs",
+        # Optional, explicit single-part sheet selection — not an approval parameter.
+        "single_part_member_mark",
+        "single_part_member_marks",
+        # Pre-existing reviewed member-face hole groups (EA detail routing) — explicit
+        # reviewed inputs, not an approval/decision.
+        "reviewed_member_hole_groups",
+        # Pre-existing part-sheet source identity (drawing/page/hash) — provenance, not
+        # an approval/decision.
+        "single_part_source_identity",
     }
     assert set(project) == {
         "project_gate_result", "pipeline_results", "output_dir", "requested_formats",
@@ -472,11 +481,30 @@ def test_drawing_dispatch_module_imports_are_pure():
 
     assert imported == {
         "app.cad_engine.automation_gate",                # 7Z decision constants only — never its evaluate function
+        "app.cad_engine.connection_identifier",          # M67H — the one safe-segment rule
         "app.cad_engine.automation_pipeline",            # the pipeline RESULT type only — never re-run
-        "app.cad_engine.fabrication_output_gate",        # the 7AE result types only — never re-evaluated
+        "app.cad_engine.fabrication_output_gate",
+        "app.cad_engine.hole_layout",        # the 7AE result types only — never re-evaluated
+        "app.cad_engine.hole_state",                     # the explicit reviewed NO_HOLES literal only
+        # Pre-existing pure engine modules used by the member-hole routing path; the pin
+        # was already stale before M6.
+        "app.cad_engine",
+        "app.cad_engine.interface",
+        "app.cad_engine.member_geometry_consistency",
+        "app.cad_engine.member_hole_group",
+        # M7 — the pure reviewed-outline contract and provenance labels.
+        "app.cad_engine.plate_outline",
+        "app.cad_engine.reviewed_core",
+        # M6 — stdlib arithmetic only (finite/positive dimension checks); no CAD import.
+        "math",
+        # M8D — the artifact digest recorded at dispatch and compared by the verifier.
+        "hashlib",
         "app.cad_engine.multi_member_connection",        # the multi-member assembly type (7AV)
         "app.cad_engine.reviewed_connection_assembly",   # the genuine assembly type
         "app.cad_engine.reviewed_connection_drawing_gate",  # the existing 7S drawing entry — the only generation seam
+        # On-use only, for the explicitly requested single-part sheet; never imported by the
+        # connection-only dispatch path at runtime.
+        "app.drawing_generator.interface",
         "collections.abc",
         "dataclasses",
         "pathlib",

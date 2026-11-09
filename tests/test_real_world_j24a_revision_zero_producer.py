@@ -859,17 +859,32 @@ class TestTheReadingsComeFromTheCapture:
         }
         assert not (called & forbidden), sorted(called & forbidden)
 
-    def test_a_member_row_is_consulted_for_its_mark_only(self):
-        """The member context is the persisted member IDENTITY — never its interpretation.
+    #: The ONLY member columns a revision-0 reconstruction may consult. `mark` is the
+    #: member IDENTITY 7AC offers as its authoritative choices; `review_status` and
+    #: `length_mm` are the CAD adapter's own two ADMISSION grounds, read solely to decide
+    #: whether MVP member review has to ASK about a member. None of the three is ever an
+    #: engineering ANSWER: a member's section, grade and weight stay unread, and the length
+    #: that reaches geometry is the one a human typed, never this column.
+    CONSULTABLE_MEMBER_COLUMNS = frozenset({"mark", "length_mm", "review_status"})
 
-        Every column access is recorded; the reconstruction is entitled to the mark, and
-        only the mark, because 7AC uses the marks as the authoritative member choices.
+    def test_a_member_row_is_consulted_for_its_identity_and_admission_only(self):
+        """The member context is the persisted member IDENTITY and the two gates that
+        decide whether to ask — never its interpretation.
+
+        Every column access is recorded. The reconstruction is entitled to the mark,
+        because 7AC uses the marks as the authoritative member choices, and to the two
+        columns `real_member_adapter` itself refuses a member on, because the member task
+        fires for exactly the members that adapter would refuse (pinned by the MVP proof's
+        `test_g3_it_asks_only_for_members_the_adapter_would_refuse`). Every other column —
+        section, grade, weight — must stay unread, and this assertion names them out.
         """
         read: set[str] = set()
         result = _reconstruct(_selby_store(read=read), SELBY_PROJECT)
 
         assert result is not None
-        assert read <= {"mark"}, sorted(read)
+        assert read <= self.CONSULTABLE_MEMBER_COLUMNS, sorted(read)
+        assert not read & {"section_name", "section_family", "grade", "total_weight_kg"}, \
+            sorted(read)
         assert result.workflow.intake.collection.known_member_marks
 
     def test_the_member_marks_the_workflow_carries_are_the_persisted_ones(self):
@@ -1106,7 +1121,17 @@ class TestJ22ReceivesTheResultThroughItsExistingBoundary:
 
         parameters = inspect.signature(store_module.record_project_review).parameters
         assert list(parameters) == [
-            "binding", "workflow", "evidence_rows", "evidence_run_ids", "client"]
+            "binding", "workflow", "evidence_rows", "evidence_run_ids",
+            # Stage 7V names WHICH recorded chain the revision extends.
+            "review_instance_id",
+            # M51A adds the OPTIONAL welded evidence, written by the same revision RPC in
+            # the same transaction. Absent for every non-welded review.
+            "welded_evidence",
+            # M67H durable addresses, production-stage evidence and per-connection pointer
+            # observations are optional and appended; the producer supplies none of them.
+            "durable_references", "stage_evidence", "pointer_observations",
+            "client",
+        ]
         assert parameters["evidence_run_ids"].default == ()
 
     def test_the_snapshot_records_the_same_coverage_the_capture_states(self):

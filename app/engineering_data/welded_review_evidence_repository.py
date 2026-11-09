@@ -335,7 +335,16 @@ def reconstruct_project_welded_evidence(
         expected_review_package_id=review_package_id,
         expected_review_instance_id=review_instance_id,
         expected_reviewer_id=expected_reviewer_id,
-        project_owner_id=stored.project_owner_id,
+        # M1.1.1 — TWO READER MODES. When a caller explicitly binds a reviewer id, the
+        # historical single-user rule still applies and the record's reviewer must be the
+        # project owner. The production workspace read binds NO caller, because the person
+        # reading the evidence need not be the person who recorded it; in that mode the
+        # recorded reviewer is AUDIT IDENTITY, returned verbatim, not an access predicate.
+        # Every other check (project, revision, package, instance, SHA, size, page,
+        # geometry and drawing) is unconditional and unchanged.
+        project_owner_id=(
+            stored.project_owner_id if expected_reviewer_id is not None else None),
+
         member_rows=member_rows,
         member_placements=member_placements,
         section_matcher=section_matcher,

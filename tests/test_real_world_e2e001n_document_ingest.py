@@ -324,9 +324,16 @@ class TestRouteIdentity:
     def test_a_token_signed_elsewhere_is_refused(self, surface):
         assert surface.foreign.post(surface.url, files={"files": ("a.pdf", PDF_BYTES)}).status_code == 401
 
-    def test_a_reviewer_who_does_not_own_the_project_is_refused(self, surface):
-        assert surface.other.post(surface.url, files={"files": ("a.pdf", PDF_BYTES)}).status_code == 403
-        assert surface.ingested == []
+    def test_a_workspace_member_who_does_not_own_the_project_may_ingest(self, surface):
+        """M1.1.1 — any authenticated workspace member may ingest into any project,
+        and the object is still filed under the PROJECT'S RECORDED OWNER namespace,
+        not the caller's id."""
+        response = surface.other.post(surface.url, files={"files": ("a.pdf", PDF_BYTES)})
+
+        assert response.status_code == 200, response.text
+        assert len(surface.ingested) == 1
+        assert surface.ingested[0]["owner_id"] == OWNER
+        assert surface.ingested[0]["project_id"] == PROJECT
 
     def test_an_unknown_project_is_refused(self, surface):
         response = surface.http.post(

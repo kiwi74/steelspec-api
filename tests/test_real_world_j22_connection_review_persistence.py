@@ -81,7 +81,7 @@ from app.production_review.project_read import ProjectReviewRecord
 from tests import test_real_world_j21_connection_review_data_model_design as j21
 from tests import test_real_world_j4_production_extraction_report_truth as j4
 from tests.test_real_world_j20_connection_review_persistence_gap import (
-    FROZEN_ROUTES,
+    expected_routes,
     _declared_routes,
 )
 
@@ -798,7 +798,13 @@ class TestThePayloadsCrossAsJsonText:
         store.persist_review_snapshot(revision_zero, client=fake)
         _marker, _fn, params = fake.writes()[0]
         for item in json.loads(params["p_items"]):
-            assert set(item) == {name for name, _, _, _ in ITEM_TABLE_COLUMNS}
+            # M67H — the durable artifact reference is an ADDITIVE delivery fact and
+            # is deliberately not part of the J21 design constant (that tuple remains
+            # the 7AK declaration). It is still carried on every item as a present
+            # NULL so a missing key can never be confused with "not recorded".
+            assert set(item) == {
+                name for name, _, _, _ in ITEM_TABLE_COLUMNS
+            } | {"durable_artifact_path", "durable_artifact_sha256"}
         for row in fake.rows(ITEM_TABLE):
             for column in ("connection_id", "output_status", "verification_status",
                            "last_processed_revision"):
@@ -1140,8 +1146,8 @@ class TestTheAuthorizationBoundaryIsUnchanged:
                 identity=_identity(),
                 record=_review_record(),
                 decision=AccessDecision(
-                    allowed=False, code="ACCESS_NOT_OWNER", detail="not the owner",
-                    project_id=PROJECT_ID,
+                    allowed=False, code="ACCESS_PROJECT_UNKNOWN",
+                    detail="no project was loaded", project_id=PROJECT_ID,
                 ),
             )
 
@@ -1160,7 +1166,33 @@ class TestTheAuthorizationBoundaryIsUnchanged:
         }
         assert not parameters & {"user_id", "owner", "role", "token"}
         assert list(inspect.signature(store.record_project_review).parameters) == [
-            "binding", "workflow", "evidence_rows", "evidence_run_ids", "client",
+            "binding", "workflow", "evidence_rows", "evidence_run_ids",
+            # Stage 7V: WHICH evidence picture of the project the revision extends. It is not
+            # an identity the store accepts — it names an instance the project already holds,
+            # and the store refuses one that is not that project's. It adds no owner, role,
+            # user or token: the authorization boundary is still J19's binding and nothing
+            # else, and the argument is optional so every existing caller passes the same
+            # four it passed before.
+            "review_instance_id",
+            # M51A: the OPTIONAL welded review evidence. Absent for every non-welded review;
+            # when present, the revision and this record are written by one RPC in one
+            # transaction. It adds no owner, role, user or token — the reviewer is the
+            # authenticated caller's own id, recorded verbatim. Since M1.1.2 the writer no
+            # longer requires that reviewer to be the project's recorded creator.
+            "welded_evidence",
+            # M67H: the durable artifact address(es) THIS request stored, keyed by the
+            # connection that produced them. It is written inside the revision RPC's
+            # transaction; it adds no owner, role, user or token.
+            "durable_references",
+            # Production-stage evidence: a versioned per-item record written inside the
+            # SAME revision RPC transaction (nested in the item's evidence JSON). It adds
+            # no owner, role, user or token.
+            "stage_evidence",
+            # Per-connection pointer OBSERVATIONS made before this request overwrites the
+            # project's single last-write pointer; attached to an untouched connection's
+            # carried stage in the same revision RPC. It adds no owner, role, user or token.
+            "pointer_observations",
+            "client",
         ]
 
     def test_the_store_never_verifies_a_token_itself(self):
@@ -1263,7 +1295,9 @@ class TestExistingProjectsHaveNoReviewState:
 # =============================================================================
 class TestTheProductionBoundaryIsUnchanged:
     def test_no_route_was_added(self, production):
-        assert _declared_routes(production.main.app) == FROZEN_ROUTES
+        assert _declared_routes(production.main.app) == expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_the_store_has_exactly_one_consumer(self):
         """Every consumer of the store is named here, and which side of it they use.
@@ -1282,7 +1316,50 @@ class TestTheProductionBoundaryIsUnchanged:
             if "connection_review_repository" in path.read_text():
                 importers.append(str(path.relative_to(REPO)))
         assert importers == [
+            # STAGE 7J-C: the connection-location binder reads the project's current revision
+            # to refuse a location answer made against a stale view. Read side only.
+            "app/cad_engine/connection_locations.py",
+            # M51A: the welded-evidence transport. It reaches the store's READER side —
+            # `load_review_snapshot`, `_json_text`, `_client` and the refusal translator —
+            # to bind the evidence to the exact recorded revision. It writes no snapshot,
+            # records no revision and owns no chain; its own row is written by the dedicated
+            # atomic RPC and lives in its own append-only table.
+            "app/engineering_data/welded_review_evidence_repository.py",
             "app/production_connection_review.py",
+            # J63E6: declaring and invalidating the project coordinate frame. Same right as
+            # J63E1/J63E2 and the same reader side only — `latest_recorded_revision` — to refuse
+            # a request made against a stale view. It writes no snapshot, records no revision and
+            # owns no chain; the frame and its invalidation live in their own tables.
+            "app/production_coordinate_frames.py",
+            # J63E1: recording a member section-identity decision. It reaches the store's
+            # READER side only — `latest_recorded_revision` — to answer what revision the
+            # project is at, so a decision made against a stale view is refused. It writes
+            # no snapshot, records no revision, owns no chain and adds no second revision
+            # counter; the decision itself is recorded in its own table.
+            "app/production_member_identities.py",
+            # J63E2: recording a member placement decision. Same right, same reader side only:
+            # it reaches `latest_recorded_revision` to refuse a decision made against a stale
+            # view. It writes no snapshot, records no revision and owns no chain; the placement
+            # is recorded in its own table.
+            "app/production_member_positions.py",
+            # J63G2: plate-hole datum decisions read the project's current revision to refuse
+            # a decision made against a stale view. Read side only; its own table stores the
+            # decision.
+            "app/production_plate_holes.py",
+            # J63J1: plate-joint decisions, the same read-side revision check and the same
+            # separate decision table.
+            "app/production_plate_joints.py",
+            # M1.41: the evidence-cited reviewer task pack. READ side only — it calls
+            # `latest_recorded_revision` and `load_review_citations` to attach a
+            # reviewer's already-recorded citation ADDRESS to a pre-review candidate.
+            # It records no revision, writes no snapshot, owns no chain and converts no
+            # citation into a value.
+            "app/production_review/evidence_task_pack.py",
+            # M1.42: the coordinate-anchored evidence viewer. READ side only — it calls
+            # `load_review_citations` to verify a FIELD_CITATION selector's own address
+            # before rendering the source-page crop. It records no revision, writes no
+            # snapshot and owns no chain.
+            "app/production_review/evidence_viewer.py",
             # J46: the resumer reads the persisted chain to rebuild the current workflow.
             # It reads only — `latest_recorded_revision` and `load_review_snapshot` — and
             # writes nothing to the store. Declared here, as this test requires.
@@ -1296,6 +1373,9 @@ class TestTheProductionBoundaryIsUnchanged:
             # `record_project_review` and `latest_recorded_revision` — the writer side and
             # the reader side — and re-implements neither the snapshot nor the chain.
             "app/production_review_resolution.py",
+            # STAGE 7H: reviewed-length reporting reads the recorded review state. Read side
+            # only; it records no revision and owns no chain.
+            "app/report/reviewed_lengths.py",
         ], importers
 
     def test_the_store_opens_no_connection_at_import(self):

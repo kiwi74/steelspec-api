@@ -44,6 +44,10 @@ from app.cad_engine.project_coordinate_frames import (  # noqa: E402
 )
 from app.production_review_resolution import ReviewedComponentPlacements  # noqa: E402
 from tests import test_real_world_selby_sheet_005_complete as selby  # noqa: E402
+from tests.m8g_synthetic_schedule import (  # noqa: E402
+    schedule_provider,
+    synthetic_schedule,
+)
 from tests.test_real_world_production_package_composition import (  # noqa: E402
     _ArtifactClient,
     _Storage,
@@ -180,6 +184,12 @@ def test_a_prior_connection_placement_reaches_a_later_scoped_package(
     artifacts = _ArtifactClient(storage)
     _install(monkeypatch, store, pointer, artifacts)
     _install.workflow0 = workflow0
+    # M8G — explicit test membership for the synthetic assembly A. The genuine page-5 rows
+    # do not state an assembly; production would refuse this without a human decision.
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSY_A: synthetic_schedule(
+            ASSY_A, ("005", "PL008", "CL004"))}))
     monkeypatch.setattr(
         frames_module, "current_frame_rows_for_project",
         lambda project_id, *, client=None: (_frame_row(),))

@@ -65,8 +65,10 @@ from app.cad_engine.automation_gate import (
 from app.cad_engine.automation_pipeline import (
     PIPELINE_GAP_ERROR_CODE,
     PIPELINE_STAGE_ASSEMBLY,
+    PIPELINE_GAP_ERROR_CODE,
     PIPELINE_STAGE_ATTACHMENTS,
     PIPELINE_STAGE_CONNECTION,
+    PIPELINE_STAGE_CONNECTION_TYPE,
     PIPELINE_STAGE_MEMBER_CONTEXT,
     PIPELINE_STAGE_SCOPE,
     PIPELINE_STAGE_VALIDATION,
@@ -146,9 +148,12 @@ def test_pipeline_calls_the_existing_7R_and_hands_its_outcome_to_7Z(monkeypatch)
         calls["assembly"] = assembly
         return real_validate(assembly)  # the genuine implementation runs
 
-    def spy_gate(package, *, validation_passed=None, require_confirmation=()):
+    def spy_gate(package, *, validation_passed=None, require_confirmation=(),
+                 source_disagreements=()):
         calls["validation_passed"] = validation_passed
-        return real_gate(package, validation_passed=validation_passed, require_confirmation=require_confirmation)
+        return real_gate(package, validation_passed=validation_passed,
+                         require_confirmation=require_confirmation,
+                         source_disagreements=source_disagreements)
 
     monkeypatch.setattr(pipeline_module, "validate_reviewed_connection_assembly", spy_validate)
     monkeypatch.setattr(pipeline_module, "evaluate_automation_gate", spy_gate)
@@ -409,13 +414,22 @@ def test_pipeline_module_imports_only_the_cad_engine_and_the_standard_library():
     assert imported == {
         "collections.abc", "dataclasses",
         "app.cad_engine.assembly",
+        "app.cad_engine.assembly_membership",
+        "app.cad_engine.assembly_schedule",
+        # M59 — the pure placement record and its CAD-side consistency check.
+        "app.cad_engine.attachment_placement",
+        "app.cad_engine.attachment_placement_geometry",
         "app.cad_engine.automation_gate",
         "app.cad_engine.connection_location",
         "app.cad_engine.connection_review_package",
         "app.cad_engine.errors",
+        "app.cad_engine.hole_state",
         "app.cad_engine.interface",
         "app.cad_engine.multi_member_connection",
         "app.cad_engine.placement",
+        # J63J3: the plate-joint readiness gate. It is the cad engine's own module — the
+        # boundary this test exists to hold — so the pipeline still imports nothing outside it.
+        "app.cad_engine.plate_joint_readiness",
         "app.cad_engine.real_connection_adapter",
         "app.cad_engine.real_member_adapter",
         "app.cad_engine.reviewed_connection_assembly",
@@ -433,8 +447,9 @@ def test_real_arkles_candidates_cannot_enter_the_auto_path():
     """
     The real capture's three raw AI candidates run through the genuine pipeline with NO member
     context supplied (no fabricated rows/placements, no human corrections). They fail at the
-    first existing adapter (7D — no trustworthy connection_id) and 7Z is told validation did
-    not pass: every candidate stays REVIEW, never AUTO.
+    first existing review/input gate they meet — now the reviewed connection-type gate, since
+    no candidate has a reviewed type; before it, 7D's missing connection_id — and 7Z is told
+    validation did not pass: every candidate stays REVIEW, never AUTO.
     """
     pages = load_capture(CAPTURE_PATH)
     intake = intake_page_extractions(pages, drawing_set_page_count=41, known_member_marks=real_known_marks())
@@ -446,8 +461,12 @@ def test_real_arkles_candidates_cannot_enter_the_auto_path():
 
         assert result.validation_passed is False
         assert result.validation_failure is not None
-        assert result.validation_failure.stage == PIPELINE_STAGE_CONNECTION
-        assert result.validation_failure.error_code == "GeometryValidationError"
+        assert result.validation_failure.stage in (
+            PIPELINE_STAGE_CONNECTION_TYPE, PIPELINE_STAGE_CONNECTION)
+        if result.validation_failure.stage == PIPELINE_STAGE_CONNECTION_TYPE:
+            assert result.validation_failure.error_code == PIPELINE_GAP_ERROR_CODE
+        else:
+            assert result.validation_failure.error_code == "GeometryValidationError"
         assert result.reviewed_assembly is None and result.validation_result is None
 
         gate = result.automation_gate_result

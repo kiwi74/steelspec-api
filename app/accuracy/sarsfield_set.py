@@ -101,8 +101,8 @@ __all__ = [
     "FIELD_ASSEMBLY_REFERENCE", "FIELD_DETAIL_CONTENT", "FIELD_BOLT_GROUP",
     "FIELD_DETAIL_BOLT_SIZES", "FIELD_DETAIL_PLATE_THICKNESS",
     "FABRICATION_ISSUE_REVISION", "STRUCTURAL_TO_FABRICATION_LINKAGE",
-    "CAPTURE_FILES", "SARSFIELD_EXPECTATIONS", "sarsfield_documents", "sarsfield_resolver",
-    "sarsfield_scorecards", "sarsfield_expectation_sets",
+    "CAPTURE_FILES", "SOURCE_DOCUMENTS", "SARSFIELD_EXPECTATIONS", "sarsfield_documents",
+    "sarsfield_resolver", "sarsfield_scorecards", "sarsfield_expectation_sets",
 ]
 
 REPO = Path(__file__).resolve().parents[2]
@@ -124,6 +124,52 @@ CAPTURE_FILES = {
     "ga": "sarsfield_ga_page_extractions.json",
     "structure": "sarsfield_structural_page_extractions.json",
     "pfc": "sarsfield_pfc_connection_page_extractions.json",
+}
+
+#: THE SOURCE PDF EACH CAPTURE WAS RECORDED FROM — file name, byte identity and page count.
+#:
+#: A capture JSON carries the model's reading only: no file name, no hash, no page count. The
+#: binding therefore lives HERE, as plain data, and `tests/test_real_world_sarsfield_source_
+#: integration.py` re-proves it against the local source directory when that directory is
+#: present. A missing local directory is a SKIP (the evidence is not available), never a pass:
+#: this map is an assertion about WHICH PDF a capture belongs to, and nothing in the capture
+#: file can be used to establish it by itself.
+#:
+#: `page_count` is the PDF's own page count, not the number of pages a capture happened to
+#: include; a capture that covers fewer pages is an extraction slice, and the test says so.
+SOURCE_DOCUMENTS = {
+    "assy": {
+        "file_name": "ASSY.pdf",
+        "sha256": "ae5a9891062d1553b4157cc0c7f183886ff5ff386b838ad54de397a58ee93c14",
+        "page_count": 7,
+        "revision": "2",
+    },
+    "fabs": {
+        "file_name": "FABS.pdf",
+        "sha256": "cd301684f04c6f4b67d90c0571006e9759d4393f6eda65ec131bf3953b5beb7a",
+        "page_count": 51,
+        "revision": "2",
+    },
+    "ga": {
+        "file_name": "GA.pdf",
+        "sha256": "d3d11114b05e9cb741cd2c80022cfa4d22201256022c62448943abf4739ed11f",
+        "page_count": 11,
+        "revision": "2",
+    },
+    "structure": {
+        "file_name": "38958_60 Sarsfield Structural drawings.pdf",
+        "sha256": "2c46c0da17574e788c0160e84085146f7312eaa4deb914fd2108a381a680deb7",
+        "page_count": 13,
+        # This is a BUILDING CONSENT SET whose sheets carry DIFFERENT revisions (S100-S105 F,
+        # S301 F, S302 E, S303 D, S401 E, S402 B). A single revision would be an invention.
+        "revision": None,
+    },
+    "pfc": {
+        "file_name": "PFC Connection Detail 30:5:18.pdf",
+        "sha256": "1a0b49620e20e46641d348333f00e021a6d96027d69ee7209d78160beca58d1a",
+        "page_count": 1,
+        "revision": None,
+    },
 }
 
 _IMG = "tests/data/sarsfield_{doc}_page_extractions_page_images/{image}"

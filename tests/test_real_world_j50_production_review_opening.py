@@ -157,9 +157,14 @@ class _ReviewStore:
         # `head=None` models a project whose chain has recorded NOTHING; `head=0` models one
         # whose revision-0 baseline is recorded; `head=2` one that has advanced twice past
         # it. These are the three states section C is about.
-        self.recorded: list[int] = [] if head is None else list(range(head + 1))
-        self.snapshots: dict[int, object] = (
-            {0: baseline} if baseline is not None else {}
+        # Stage 7V — the recorded chain is per REVIEW INSTANCE, and `None` is the
+        # project-scoped key every caller used before this stage: it is the chain an open
+        # that names no instance reads, which is the chain this double has always modelled.
+        self.recorded: dict[str | None, list[int]] = {
+            None: [] if head is None else list(range(head + 1))
+        }
+        self.snapshots: dict[tuple[str | None, int], object] = (
+            {(None, 0): baseline} if baseline is not None else {}
         )
         self.evidence_rows = EVIDENCE_ROWS if evidence_rows is None else evidence_rows
         self.fail = fail
@@ -171,12 +176,27 @@ class _ReviewStore:
         self.calls: list[str] = []
         self.writes = 0
         self.written_run_ids: list[tuple[str, ...]] = []
+        self.written_instances: list[str | None] = []
         self.written_snapshots: list[object] = []
         self.evidence_repository = None
 
-    def latest_recorded_revision(self, project_id, *, client=None):
+    @property
+    def project_chain(self) -> list[int]:
+        """The PROJECT-scoped chain — the one an open that names no instance reads.
+
+        `recorded` is keyed by review instance (`None` is the project-scoped key), so every
+        assertion about "the chain" states which chain it is about. These tests are about the
+        unnamed, single-picture case, which is this one.
+        """
+        return self.recorded.get(None, [])
+
+    def latest_recorded_revision(self, project_id, *, review_instance_id=None, client=None):
         self.calls.append("latest_recorded_revision")
-        return max(self.recorded) if self.recorded else None
+        # Stage 7V — the chain named, or the project's when none is. `None` is the
+        # project-scoped key and NOT the statement that a revision's instance is null, which
+        # is the whole reason the two are told apart by an absent argument.
+        revisions = self.recorded.get(review_instance_id) or []
+        return max(revisions) if revisions else None
 
     def project_evidence_rows(self, project_id, *, repository=None):
         self.calls.append("project_evidence_rows")
@@ -184,12 +204,16 @@ class _ReviewStore:
         return self.evidence_rows
 
     def record_project_review(self, binding, workflow, *, evidence_rows,
-                              evidence_run_ids=(), client=None):
+                              evidence_run_ids=(), review_instance_id=None,
+                              durable_references=None, client=None):
         self.calls.append("record_project_review")
+        # Stage 7V — the instance this revision is recorded AGAINST, so a test can assert
+        # that a two-document project writes each revision into its own chain.
+        self.written_instances.append(review_instance_id)
         self.log.record("record")
         if self.gap == "race":
             self.gap = None
-            self.recorded.append(0)
+            self.recorded.setdefault(review_instance_id, []).append(0)
             raise SnapshotRefused(
                 SNAPSHOT_REFUSED_REVISION_GAP, "the review chain advanced",
             )
@@ -208,29 +232,90 @@ class _ReviewStore:
             evidence_run_ids=evidence_run_ids,
             previous_revision=previous_revision,
         )
-        expected = max(self.recorded) + 1 if self.recorded else 0
+        chain = self.recorded.setdefault(review_instance_id, [])
+        expected = max(chain) + 1 if chain else 0
         if snapshot.review_revision != expected:
             raise SnapshotRefused(
                 SNAPSHOT_REFUSED_REVISION_GAP,
                 f"the chain is at {expected - 1} and this snapshot is "
                 f"revision {snapshot.review_revision}",
             )
-        self.recorded.append(snapshot.review_revision)
-        self.snapshots[snapshot.review_revision] = snapshot
+        chain.append(snapshot.review_revision)
+        self.snapshots[(review_instance_id, snapshot.review_revision)] = snapshot
         self.written_snapshots.append(snapshot)
         self.written_run_ids.append(tuple(evidence_run_ids))
         self.writes += 1
         return snapshot
 
-    def load_review_snapshot(self, project_id, review_revision, *, client=None):
+    def load_review_snapshot(self, project_id, review_revision, *,
+                             review_instance_id=None, client=None):
         self.calls.append(f"load_review_snapshot:{review_revision}")
         if not self.read_back:
             return None
-        stored = self.snapshots.get(review_revision)
+        stored = self.snapshots.get((review_instance_id, review_revision))
         if stored is None:
             return None
         # Assembled the way J22's own reader assembles it, from the rows it wrote.
         return snapshot_from_rows(*stored.to_rows())
+
+
+class _Registry:
+    """The review-instance REGISTRY, doubled — the store only, never the rule.
+
+    `resolve_for_document` calls the real `resolve_review_instance` over the records this
+    double holds, so every test below exercises the genuine resolution rule and only the
+    registry's INPUT/OUTPUT is doubled. A rule restated here would be a second rule.
+
+    `instances` is what the project already holds. `created` records every create a run asked
+    for, so a test can assert that opening a second document created exactly one instance and
+    touched nothing else.
+    """
+
+    def __init__(self, log, *, instances=(), fail=None) -> None:
+        self.log = log
+        self.instances = list(instances)
+        self.fail = fail
+        self.calls: list[str] = []
+        self.created: list[tuple[str, str]] = []
+        self.evidence_run_ids: list[tuple] = []
+
+    def resolve_for_document(self, project_id, *, document_id=None, recorded_revisions=(),
+                             may_create=False, client=None):
+        from app.cad_engine.review_instance_identity import resolve_review_instance
+
+        self.calls.append("resolve_for_document")
+        if self.fail is not None:
+            raise self.fail
+        return resolve_review_instance(
+            self.instances,
+            project_id=project_id,
+            document_id=document_id,
+            recorded_revisions=recorded_revisions,
+            may_create=may_create,
+        )
+
+    def ensure_instance_for_document(self, project_id, document_id, *,
+                                     evidence_run_ids=(), client=None):
+        # The GENUINE repository's idempotency is the database's unique key, which a double
+        # has no way to have; what is modelled here is only what that key guarantees — one
+        # row per (project, document) — and a re-open returns the row that exists.
+        from app.cad_engine.review_instance_identity import ReviewInstance
+
+        self.calls.append("ensure_instance_for_document")
+        self.log.record("create-instance")
+        for instance in self.instances:
+            if instance.project_id == project_id and instance.selected_document_id == document_id:
+                return instance
+        instance = ReviewInstance(
+            instance_id=f"instance-{len(self.instances) + 1}-{document_id[:8]}",
+            project_id=project_id,
+            evidence_run_ids=tuple(evidence_run_ids),
+            selected_document_id=document_id,
+        )
+        self.instances.append(instance)
+        self.created.append((project_id, document_id))
+        self.evidence_run_ids.append(tuple(evidence_run_ids))
+        return instance
 
 
 def _uuid_store(project_id=PROJECT):
@@ -289,7 +374,8 @@ class _Wired:
     """
 
     def __init__(self, monkeypatch, *, head=None, baseline=None, evidence_rows=None,
-                 fail=None, read_back=True, gap=None, project_id=PROJECT, user_id=OWNER):
+                 fail=None, read_back=True, gap=None, project_id=PROJECT, user_id=OWNER,
+                 instances=(), instance_fail=None):
         self.monkeypatch = monkeypatch
         self.log = _Log()
         self.project_id = project_id
@@ -298,18 +384,25 @@ class _Wired:
             self.log, head=head, baseline=baseline, evidence_rows=evidence_rows,
             fail=fail, read_back=read_back, gap=gap,
         )
+        # Stage 7V — the registry the composition now resolves its picture from. It is a
+        # collaborator beside the review store, so a module that reached for a SECOND
+        # registry, or for the chain, would still raise here rather than pass.
+        self.registry = _Registry(self.log, instances=instances, fail=instance_fail)
         self.binding = _binding(self.project_store, project_id=project_id, user_id=user_id)
         monkeypatch.setattr(opening, "_review_store", lambda: self.reviews)
+        monkeypatch.setattr(opening, "_instance_store", lambda: self.registry)
 
-    def run(self, *, history=(), section_matcher=None, repository=None):
+    def run(self, *, history=(), section_matcher=None, repository=None, document_id=None):
         return opening.open_project_review(
             binding=self.binding,
             review_client="review-client",
+            instance_client="instance-client",
             section_matcher=(
                 j24a._StubMatcher() if section_matcher is None else section_matcher
             ),
             repository=self.project_store if repository is None else repository,
             history=history,
+            document_id=document_id,
         )
 
 
@@ -417,6 +510,12 @@ class TestWhatAClientMayNotSay:
             opening.OPENING_REFUSED_PROJECT_UNKNOWN,
             opening.OPENING_REFUSED_BASELINE_NOT_RECORDED,
             opening.OPENING_REFUSED_BASELINE_UNREADABLE,
+            # Stage 8I's, named here by the same rule: the recorded coexistence decisions
+            # could not be read a decision out of, so whether this document may have a review
+            # of its own BESIDE the legacy chain is not stated and none was created. It is a
+            # fault about the store rather than a state of the project, which is why it did
+            # not join the identity rule's vocabulary instead.
+            opening.OPENING_REFUSED_COEXISTENCE_UNREADABLE,
         }
 
     def test_a_parsed_request_reaches_no_store(self, monkeypatch):
@@ -441,7 +540,7 @@ class TestAnEmptyProjectIsOpened:
         assert outcome.review_state == REVIEW_STATE_RECORDED
         assert outcome.project_id == PROJECT
         assert wired.reviews.writes == 1
-        assert wired.reviews.recorded == [0], "the chain starts at revision 0"
+        assert wired.reviews.project_chain == [0], "the chain starts at revision 0"
 
     def test_the_recorded_baseline_is_j22s_own_builder_output(self, monkeypatch, baseline):
         """The write is J22's own construction: the snapshot the store holds is the one
@@ -449,7 +548,10 @@ class TestAnEmptyProjectIsOpened:
         wired = _Wired(monkeypatch, head=None)
         wired.run()
         assert wired.reviews.written_snapshots[0].to_rows() == baseline.to_rows()
-        assert wired.reviews.snapshots[0].review_revision == 0
+        # Stage 7V: `snapshots` is keyed by (review instance, revision), so an assertion states
+        # which chain's revision-0 baseline it is about. `None` is the project-scoped key —
+        # the chain an open that names no instance records into.
+        assert wired.reviews.snapshots[(None, 0)].review_revision == 0
 
     def test_the_evidence_run_ids_are_the_reconstructions(self, monkeypatch, arkles):
         assert arkles.capture_run_ids, "the Arkles capture has a run id"
@@ -477,16 +579,17 @@ class TestAnEmptyProjectIsOpened:
         real = opening.resume_project_workflow
 
         def recording(project_id, *, section_matcher, expected_revision=None,
-                      repository=None, history=None, document_id=None):
+                      repository=None, history=None, document_id=None,
+                      review_instance_id=None):
             seen.update(
                 project_id=project_id, expected_revision=expected_revision,
                 history=history, repository=repository, section_matcher=section_matcher,
-                document_id=document_id,
+                document_id=document_id, review_instance_id=review_instance_id,
             )
             return real(
                 project_id, section_matcher=section_matcher,
                 expected_revision=expected_revision, repository=repository, history=history,
-                document_id=document_id,
+                document_id=document_id, review_instance_id=review_instance_id,
             )
 
         monkeypatch.setattr(opening, "resume_project_workflow", recording)
@@ -498,6 +601,10 @@ class TestAnEmptyProjectIsOpened:
         assert seen["repository"] is wired.project_store
         assert isinstance(seen["section_matcher"], j24a._StubMatcher)
         assert seen["document_id"] is None
+        # Stage 7W — a project with no instance and no document named is the project-scoped
+        # call, so J46 is given NO instance either: it reads the project's chain, exactly as
+        # it did before instances existed.
+        assert seen["review_instance_id"] is None
 
     def test_the_order_of_the_whole_operation(self, monkeypatch):
         """The state is read, the reconstruction follows, the write follows that, and the
@@ -518,9 +625,11 @@ class TestAnEmptyProjectIsOpened:
         read_back = {}
         wired = _Wired(monkeypatch, head=None)
 
-        def recording_load(project_id, review_revision, *, client=None):
+        def recording_load(project_id, review_revision, *, review_instance_id=None,
+                           client=None):
             value = _ReviewStore.load_review_snapshot(
-                wired.reviews, project_id, review_revision, client=client,
+                wired.reviews, project_id, review_revision,
+                review_instance_id=review_instance_id, client=client,
             )
             read_back["snapshot"] = value
             return value
@@ -535,7 +644,7 @@ class TestAnEmptyProjectIsOpened:
     ):
         wired = _Wired(monkeypatch, head=None)
         wired.run()
-        snapshot = wired.reviews.snapshots[0]
+        snapshot = wired.reviews.snapshots[(None, 0)]
         assert snapshot.project_id == PROJECT
         assert snapshot.evidence_run_ids == tuple(arkles.capture_run_ids)
         assert len(snapshot.items) == len(arkles.workflow.connections)
@@ -564,7 +673,7 @@ class TestAnOpenReviewStaysOpen:
         assert outcome.review_revision == 0
         assert outcome.review_state == REVIEW_STATE_RECORDED
         assert wired.reviews.writes == 0
-        assert wired.reviews.recorded == [0]
+        assert wired.reviews.project_chain == [0]
 
     def test_a_later_revision_is_reported_as_the_revision_that_is_recorded(
         self, monkeypatch, baseline
@@ -575,7 +684,7 @@ class TestAnOpenReviewStaysOpen:
         assert outcome.review_revision == 2
         assert outcome.recorded_now is False
         assert wired.reviews.writes == 0
-        assert wired.reviews.recorded == [0, 1, 2]
+        assert wired.reviews.project_chain == [0, 1, 2]
 
     def test_an_open_review_is_neither_reconstructed_nor_written(
         self, monkeypatch, baseline
@@ -597,7 +706,7 @@ class TestAnOpenReviewStaysOpen:
         first = wired.run()
         second = wired.run()
         assert first.recorded_now is True and second.recorded_now is False
-        assert wired.reviews.recorded == [0], "one baseline, however many opens"
+        assert wired.reviews.project_chain == [0], "one baseline, however many opens"
         assert wired.reviews.writes == 1
         assert second.review_revision == 0
 
@@ -614,7 +723,7 @@ class TestAnOpenReviewStaysOpen:
         outcomes = [wired.run(), wired.run()]
         assert [o.recorded_now for o in outcomes] == [True, False]
         assert [o.review_revision for o in outcomes] == [0, 0]
-        assert wired.reviews.recorded == [0]
+        assert wired.reviews.project_chain == [0]
         assert wired.reviews.writes == 1
 
 
@@ -631,7 +740,7 @@ class TestTwoOpensAtOnce:
         assert outcome.recorded_now is False
         assert outcome.review_revision == 0
         assert wired.reviews.writes == 0
-        assert wired.reviews.recorded == [0], "the winner's baseline is the one that exists"
+        assert wired.reviews.project_chain == [0], "the winner's baseline is the one that exists"
         assert wired.reviews.calls.count("latest_recorded_revision") == 2, (
             "the head was re-read after the refusal"
         )
@@ -686,7 +795,7 @@ class TestRefusals:
         with pytest.raises(RuntimeError):
             wired.run()
         assert wired.reviews.writes == 0
-        assert wired.reviews.recorded == []
+        assert wired.reviews.project_chain == []
 
     def test_an_unreadable_baseline_is_refused_and_the_row_survives(self, monkeypatch):
         """The one failure that names a write that DID land: the row is not deleted, and
@@ -698,7 +807,7 @@ class TestRefusals:
         assert refused.value.baseline_recorded is True
         assert "WRITTEN" in refused.value.statement
         assert wired.reviews.writes == 1, "the write happened"
-        assert wired.reviews.recorded == [0], "and the recorded revision was not rolled back"
+        assert wired.reviews.project_chain == [0], "and the recorded revision was not rolled back"
 
     def test_a_resumption_refusal_propagates_unchanged(self, monkeypatch):
         """J46's refusals are not restated, renamed or re-mapped here."""
@@ -722,11 +831,11 @@ class TestRefusals:
         )
         with pytest.raises(opening.OpeningRefused):
             wired.run()
-        assert wired.reviews.recorded == [] and wired.reviews.writes == 0
+        assert wired.reviews.project_chain == [] and wired.reviews.writes == 0
         wired.reviews.fail = None                       # the deployment recovers
         outcome = wired.run()
         assert outcome.recorded_now is True and outcome.review_revision == 0
-        assert wired.reviews.recorded == [0]
+        assert wired.reviews.project_chain == [0]
 
     def test_the_operation_reads_no_working_directory(self, monkeypatch, arkles):
         """`ARTIFACT_WORKING_DIR` is not read, not required and not touched: opening a
@@ -917,7 +1026,18 @@ class TestTheSource:
         default = inspect.signature(opening.open_project_review).parameters["history"].default
         assert default is None
         body = _function_source(MODULE_PATH, "open_project_review")
-        assert "history=history" in body, "the chain is not passed through to J46"
+        # Stage 7W — the history is still passed through rather than supplied, and the ONE
+        # case where it is not is the case where the chain is provably empty: an open that
+        # CREATES an instance is opening one that does not exist, so its persisted chain is
+        # `()` by construction. Reading the project's head for it instead would replay another
+        # document's revisions into this instance and derive this instance's revision 0 from
+        # them. The assertion is exact in both directions, so a third case has to be declared.
+        assert (
+            "history=() if resolution.outcome == INSTANCE_OUTCOME_CREATE else history" in body
+        ), "the chain is not passed through to J46"
+        assert body.count("history=") == 1, (
+            "a second history argument is a second source for which revisions are replayed"
+        )
         route = _function_source(MAIN_PATH, "production_review_open")
         assert "open_project_review(binding=binding, document_id=document_id)" in route
         assert "history" not in route
@@ -927,9 +1047,17 @@ class TestTheSource:
 
     def test_the_module_takes_capture_run_ids_from_the_resume(self):
         body = _function_source(MODULE_PATH, "open_project_review")
-        assert "evidence_run_ids=resumed.capture_run_ids" in body
+        # Stage 7V — the runs are read ONCE into a local name, because an open that creates a
+        # review instance stamps the instance AND the revision it is recorded for, and two
+        # mentions of the accessor would be two derivations of the same fact rather than one.
+        # The property the fence states is unchanged and is stated more exactly: there is one
+        # source, it is the resume's own answer, and both consumers read that one binding.
+        assert "run_ids = resumed.capture_run_ids" in body
         assert body.count("capture_run_ids") == 1, (
             "a second mention is a second source of evidence-run identity"
+        )
+        assert "evidence_run_ids=run_ids" in body, (
+            "the revision is recorded with the one set of runs the resume reported"
         )
 
     def test_the_module_asks_j22_for_the_evidence_rows(self):
@@ -1078,7 +1206,7 @@ class TestTheMutations:
         with pytest.raises(opening.OpeningRefused) as refused:
             wired.run()
         assert refused.value.code == opening.OPENING_REFUSED_BASELINE_NOT_RECORDED
-        assert wired.reviews.recorded == [], (
+        assert wired.reviews.project_chain == [], (
             "a revision-1 workflow was recorded against an empty chain"
         )
 
@@ -1207,8 +1335,20 @@ class TestTheHttpSurface:
     def test_no_credential_is_401(self, http):
         assert http.bare.post(http.url).status_code == 401
 
-    def test_another_reviewers_credential_is_403(self, http):
-        assert http.other.post(http.url).status_code == 403
+    def test_another_workspace_members_credential_may_open(self, http, monkeypatch, production):
+        """M1.1.1 — the caller need not own the project; opening is project-scoped.
+
+        The binding is doubled here for the same reason the composition is: this
+        section is about the route's admission, and the record read has its own
+        coverage elsewhere (J19).
+        """
+        _route_answers(production.main, monkeypatch)
+        monkeypatch.setattr(
+            http.main, "_bound_review",
+            lambda project_id, project, reviewer: types.SimpleNamespace(
+                project_id=project_id),
+        )
+        assert http.other.post(http.url).status_code == 200
 
     def test_an_unknown_project_is_404(self, http):
         url = http.url.replace(PROJECT, "12121212-3434-4545-8686-787878787878")
@@ -1282,18 +1422,21 @@ class TestTheHttpSurface:
         assert refused.status_code == 409
         assert refused.json()["detail"]["refusal"] == RESUMPTION_HISTORY_GAP
 
-    def test_the_route_opens_nothing_when_no_request_reaches_it(self, http):
-        """401/403 are answered before any composition exists to call at all: the store is
-        never reached, and no table but `projects` — the one the authorization reads — is
-        ever read by this route itself."""
+    def test_authentication_runs_before_any_project_read(self, http, monkeypatch, production):
+        """A request with no credential is answered before the project lookup. An
+        authenticated workspace member — owner or not — reads exactly the `projects`
+        row the authorization needs, and nothing else in this route itself."""
         assert http.bare.post(http.url).status_code == 401
         assert http.client.tables_read == [], (
             "a request with no credential reached the database"
         )
-        assert http.other.post(http.url).status_code == 403
-        assert http.client.tables_read == ["projects"], (
-            "deciding a 403 takes the project row, and reads nothing else"
+        _route_answers(production.main, monkeypatch)
+        monkeypatch.setattr(
+            http.main, "_bound_review",
+            lambda project_id, project, reviewer: types.SimpleNamespace(
+                project_id=project_id),
         )
+        assert http.other.post(http.url).status_code == 200
         assert set(http.client.tables_read) <= {"projects"}
         # and nothing but `projects` is readable through the client this route is given
         with pytest.raises(AssertionError, match="read"):

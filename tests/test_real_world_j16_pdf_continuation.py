@@ -1109,7 +1109,12 @@ class TestRefusalsAndIdempotency:
         assert _state(doc) == before
 
     def test_a_file_with_a_different_page_count_is_refused(self, document, tmp_path, production, monkeypatch):
-        """A different document with the same name is caught by its page count."""
+        """A different document is caught by its BYTES, not only by its page count.
+
+        Stage 51K3 hashes the file actually in hand and compares it to the document row's
+        recorded content hash. A substituted file is therefore named as a byte mismatch even
+        when its page count happens to agree.
+        """
         doc = document()
         doc.first_window()
         other = _write_pdf(tmp_path / "j16-shrunk.pdf", 20)
@@ -1120,7 +1125,7 @@ class TestRefusalsAndIdempotency:
                 other, doc.project_id, "j16-user", doc.storage_path,
             )
 
-        assert _refused(refused)[0] == "CONTINUATION_DOCUMENT_TOTAL_MISMATCH"
+        assert _refused(refused)[0] == "EXTRACTION_SOURCE_BYTE_MISMATCH"
         assert _state(doc) == before
 
     def test_a_continuation_of_a_project_with_no_coverage_record_is_refused(self, document):
@@ -1430,6 +1435,54 @@ class TestScopeAndPurity:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            "20261007000000_k1a_review_instances.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            # Stage 7V's, added by the same rule: it creates the review-instance
+            # registry's per-document key — ONE partial unique index, with no table,
+            # column, key, trigger, function or privilege touched and no row written.
+            "20261016000000_7v_review_instance_document_key.sql",
+            # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+            # two documents of one project no longer contend for one claim. It alters the claim
+            # table's key and replaces both claim functions; it carries no owner, no role and no
+            # membership of its own, and it rewrites no applied file.
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            # Stage 8B's, and it is not this milestone's either: a decision about whether a
+            # document's review may exist beside a legacy chain names no page, no window and no
+            # coverage record, and it moves nothing the counters above are derived from.
+            "20261018000000_8b_review_instance_coexistence.sql",
+            # Stage 8C.2 added one, and it is not this milestone's either: it changes only what
+            # that one function RETURNS, adding a field already stored, so no page, window,
+            # counter or coverage record moves.
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+            # P4, M1.0.1 and M1.1.1 are authored, not applied, and move nothing
+            # these milestones read: supersession integrity, service-role-only
+            # clarification tables, and workspace SELECT policies.
+            "20261104000000_p4_document_supersession_integrity.sql",
+            "20261105000000_m1_clarification_foundation.sql",
+            "20261105010000_m1_1_1_workspace_project_read_access.sql",
+            "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+            "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         }
         migrations = sorted(path.name for path in (REPO / "supabase" / "migrations").glob("*.sql"))
         assert migrations == sorted(j13.MIGRATIONS)
@@ -1486,5 +1539,9 @@ class TestScopeAndPurity:
         assert "def _run_pipeline(" in source
         assert "def continue_pdf_extraction(" in source
         container = (REPO / "app" / "main.py").read_text(encoding="utf-8")
-        assert "parse_pdf_and_save(tmp_path, project_id, user_id, storage_path)" in container
+        # Stage 51K3 adds the addressed document id beside the unchanged positional path,
+        # so a run can verify the bytes it read against that document's recorded identity.
+        assert "parse_pdf_and_save(" in container
+        assert "tmp_path, project_id, user_id, storage_path" in container
+        assert "document_id=document_id" in container
         assert "continue_pdf_extraction(" in container

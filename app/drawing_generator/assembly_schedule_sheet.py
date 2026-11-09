@@ -20,10 +20,15 @@ from __future__ import annotations
 import textwrap
 from collections.abc import Mapping, Sequence
 from io import BytesIO
+from typing import Any
 
 from reportlab.pdfgen import canvas
 
 from app.drawing_generator import pdf_builder as _pdf
+from app.cad_engine.schedule_content_evidence import (
+    SCHEDULE_CONTENT_CONTINUED,
+    schedule_content_lines,
+)
 
 __all__ = ["build_assembly_schedule_pdf"]
 
@@ -92,16 +97,45 @@ def build_assembly_schedule_pdf(
     missing_catalogue: Sequence[tuple[str, str]] = (),
     blocked_items: Sequence[str] = (),
     limitations: Sequence[str] = (),
+    source_scope: Mapping[str, Any] | None = None,
+    project_wide_schedule_state: str | None = None,
+    content_evidence: Mapping[str, Any] | None = None,
 ) -> bytes:
-    """The schedule sheet as PDF bytes. Pure: no I/O beyond returning the bytes."""
+    """The schedule sheet as PDF bytes. Pure: no I/O beyond returning the bytes.
+
+    `source_scope` is set only for a SOURCE-SCOPED sheet. It carries the server-resolved
+    document identity and page, and requires the project-wide schedule state so the sheet
+    can never print an unqualified COMPLETE. With no scope, every line is as before.
+    """
     if not isinstance(assembly_reference, str) or not assembly_reference.strip():
         raise ValueError("assembly_reference must be a non-empty string.")
     if schedule is None or not hasattr(schedule, "rows") or not hasattr(schedule, "state"):
         raise TypeError("schedule must be an AssemblySchedule.")
+    if source_scope is not None and not (
+            isinstance(project_wide_schedule_state, str)
+            and project_wide_schedule_state.strip()):
+        raise ValueError(
+            "a source-scoped schedule sheet requires the project-wide schedule state; "
+            "a scope-local COMPLETE must never be printed without it.")
+    if source_scope is not None and content_evidence is None:
+        raise ValueError(
+            "a source-scoped schedule sheet requires its canonical content-evidence "
+            "block; a scoped artifact is never rendered without one.")
+    if source_scope is None and content_evidence is not None:
+        raise ValueError(
+            "the canonical content-evidence block is scoped-only; an unscoped sheet "
+            "must stay byte-identical.")
 
     rows = tuple(schedule.rows)
     weights = dict(source_weights_kg or {})
     row_source_labels = dict(row_sources or {})
+    scope = dict(source_scope) if source_scope is not None else None
+    scope_page = None
+    if scope is not None:
+        scope_page = scope.get("page_number")
+        scope_page_text = f"page {scope_page}"
+        if isinstance(scope.get("page_count"), int):
+            scope_page_text += f" of {scope['page_count']}"
     buffer = BytesIO()
     # invariant=1 gives the sheet a fixed metadata date, so repeated pilot builds are
     # byte-identical and the manifest hashes are deterministic.
@@ -123,12 +157,39 @@ def build_assembly_schedule_pdf(
     y -= 6.0
     c.setFont(*_pdf.FONT_TB_VALUE)
     project_text = project_id_label or project_id
+    state_text = (
+        f"   SCOPE SCHEDULE: {schedule.state} (SCOPE-LOCAL ONLY)"
+        f"   PROJECT-WIDE EVIDENCE: {project_wide_schedule_state}"
+        if scope is not None else
+        f"   SCHEDULE STATE {schedule.state}"
+    )
     c.drawString(
         _pdf._pt(x), _pdf._pt(y),
         f"ASSEMBLY {assembly_reference}"
         + (f"   PROJECT {project_text}" if project_text else "")
-        + f"   SCHEDULE STATE {schedule.state}   PACKAGE STATUS {status}",
+        + state_text
+        + f"   PACKAGE STATUS {status}",
     )
+
+    if scope is not None:
+        scope_lines = [
+            f"DOCUMENT: {scope.get('document_id') or _NOT_STATED}",
+            f"CONTENT SHA-256: {scope.get('content_sha256') or _NOT_STATED}",
+            f"SOURCE PAGE: {scope_page_text}; DRAWING "
+            f"{scope.get('drawing_number') or _NOT_STATED}; REVISION "
+            f"{scope.get('revision') or _NOT_STATED}",
+            f"SCOPE SCHEDULE: {schedule.state} — COMPLETE ONLY WITHIN THIS DECLARED "
+            "SOURCE SCOPE; this is NOT a project-wide completeness claim.",
+            f"PROJECT-WIDE EVIDENCE: {project_wide_schedule_state} — NOT ACCEPTED "
+            "PROJECT-WIDE.",
+            "PROJECT-WIDE ACCEPTANCE: NOT GRANTED.",
+        ]
+        scope_lines.extend(str(line) for line in scope.get("lines") or ())
+        y = _draw_block(
+            c, 18.0, y - 4.0,
+            "SOURCE SCOPE — DECLARED (SERVER-BOUND, NOT PROJECT-WIDE)",
+            scope_lines, next_page=None,
+        )
 
     # ---- pagination -------------------------------------------------------------------
     headers = (
@@ -169,8 +230,24 @@ def build_assembly_schedule_pdf(
             _pdf._pt(x), _pdf._pt(265.0),
             f"ASSEMBLY {assembly_reference}"
             + (f"   PROJECT {project_text}" if project_text else "")
-            + f"   SCHEDULE STATE {schedule.state}   PACKAGE STATUS {status}",
+            + state_text
+            + f"   PACKAGE STATUS {status}",
         )
+        if scope is not None:
+            c.setFont(*_pdf.FONT_INFO_LABEL)
+            c.drawString(
+                _pdf._pt(x), _pdf._pt(259.0),
+                f"SOURCE SCOPE: DRAWING {scope.get('drawing_number') or _NOT_STATED} "
+                f"REVISION {scope.get('revision') or _NOT_STATED} {scope_page_text} — "
+                f"DOCUMENT {scope.get('document_id') or _NOT_STATED} — "
+                "(SCOPE-LOCAL ONLY)",
+            )
+            c.drawString(
+                _pdf._pt(x), _pdf._pt(255.0),
+                f"PROJECT-WIDE EVIDENCE: {project_wide_schedule_state} — "
+                "PROJECT-WIDE ACCEPTANCE: NOT GRANTED",
+            )
+            return _CONTENT_TOP_MM - 9.0
         return _CONTENT_TOP_MM
 
     # ---- schedule table ---------------------------------------------------------------
@@ -212,6 +289,22 @@ def build_assembly_schedule_pdf(
             conflict_lines.append(
                 f"{row.mark}: captured spelling(s) {list(row.drawing_tokens)}; "
                 f"identity decision {row.identity_provenance}."
+            )
+        # The page that names this mark under ANOTHER assembly is cited here, where a reader
+        # can check it. It is not one of the row's statements about this assembly, and it is
+        # never printed as if it were.
+        for citation in row.contradicting_statements:
+            conflict_lines.append(
+                f"{row.mark}: CONTRADICTING ASSEMBLY STATEMENT — {citation}; this page does "
+                f"NOT place {row.mark} in {assembly_reference}."
+            )
+        # An unresolved value disagreement is NOT settled by the table above: the table
+        # prints the first captured value so the row is deterministic, and the sheet says
+        # here that no statement was chosen.
+        for conflict in row.unresolved_conflicts:
+            conflict_lines.append(
+                f"{row.mark}: UNRESOLVED CONFLICT — {conflict}; the table prints the first "
+                "captured value and this sheet does not settle it."
             )
     y = _draw_block(
         c, 18.0, y - 2.0, "CAPTURED VALUES AND APPROVED DECISIONS",
@@ -255,6 +348,30 @@ def build_assembly_schedule_pdf(
                     list(blocked_items) or ["NONE RECORDED"], next_page=_next_page)
     _draw_block(c, 18.0, y - 1.0, "RELEASE LIMITATIONS",
                 list(limitations) or ["NONE RECORDED"], next_page=_next_page)
+
+    # ---- canonical content-evidence appendix (SCOPED SHEETS ONLY) --------------------
+    # Verbatim, unwrapped lines on a fresh page. The machine block is the verifier's
+    # contract; a line that does not fit refuses the build rather than being wrapped,
+    # clipped or truncated.
+    if content_evidence is not None:
+        block_font = ("Helvetica", 4.5)
+        block_line_h = 3.2
+        max_width = _pdf._pt(402.0 - 18.0)
+        block_y = _next_page()
+        for line in schedule_content_lines(content_evidence):
+            if c.stringWidth(line, *block_font) > max_width:
+                raise ValueError(
+                    "a canonical schedule-content line does not fit the sheet; the build "
+                    "is refused rather than wrapping or truncating it.")
+            if block_y < _BOTTOM_MARGIN_MM + block_line_h:
+                block_y = _next_page()
+                c.setFont(*block_font)
+                c.drawString(_pdf._pt(18.0), _pdf._pt(block_y),
+                             SCHEDULE_CONTENT_CONTINUED)
+                block_y -= block_line_h + 0.6
+            c.setFont(*block_font)
+            c.drawString(_pdf._pt(18.0), _pdf._pt(block_y), line)
+            block_y -= block_line_h
 
     c.showPage()
     c.save()

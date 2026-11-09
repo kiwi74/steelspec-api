@@ -87,6 +87,11 @@ __all__ = [
     "PLACEMENT_PROBLEM_UNRESOLVED",
     "PLACEMENT_PROBLEM_MISSING",
     "PLACEMENT_PROBLEM_UNEXPECTED",
+    "PLACEMENT_PROBLEM_ASSEMBLY_NOT_STATED",
+    "PLACEMENT_PROBLEM_MEMBERSHIP_UNRESOLVED",
+    "PLACEMENT_PROBLEM_EXPECTATION_UNKNOWN",
+    "PLACEMENT_PROBLEM_TASK_ASSEMBLY_MISMATCH",
+    "bind_component_placements_to_assembly",
     "PLACEMENT_PROBLEM_CONTACT_UNKNOWN",
     "PLACEMENT_PROBLEM_CONTACT_VOCABULARY",
     "ANSWER_COMPONENT_PLACEMENTS_VALUE",
@@ -144,6 +149,12 @@ PLACEMENT_PROBLEM_MISSING = "PLACEMENT_MISSING"
 #: M8D — an occurrence ABOVE the source-stated quantity. Previously it was applied and
 #: drawn as if it were a real component; it is a fabricated occurrence and refuses.
 PLACEMENT_PROBLEM_UNEXPECTED = "PLACEMENT_UNEXPECTED_OCCURRENCE"
+#: M8G — the placement answer's assembly is not a member set this project's recorded evidence
+#: states. A client-provided assembly id is never membership.
+PLACEMENT_PROBLEM_ASSEMBLY_NOT_STATED = "PLACEMENT_ASSEMBLY_NOT_STATED"
+PLACEMENT_PROBLEM_MEMBERSHIP_UNRESOLVED = "PLACEMENT_MEMBERSHIP_UNRESOLVED"
+PLACEMENT_PROBLEM_EXPECTATION_UNKNOWN = "PLACEMENT_EXPECTATION_UNKNOWN"
+PLACEMENT_PROBLEM_TASK_ASSEMBLY_MISMATCH = "PLACEMENT_TASK_ASSEMBLY_MISMATCH"
 
 #: M8F — the review-task states a package must distinguish. They are DERIVED from the
 #: existing recorded task list; no new persistence and no prose parsing is introduced.
@@ -822,6 +833,85 @@ def _governing(records: Sequence[AssemblyComponentPlacement]):
             continue
         governing[key] = top[0]
     return governing, ambiguous, duplicate
+
+
+def bind_component_placements_to_assembly(
+    records: Sequence[AssemblyComponentPlacement],
+    *,
+    schedule,
+    known_components: Mapping[str, str],
+    check_occurrences: bool = True,
+) -> tuple[tuple[str, ...], dict[str, int]]:
+    """Bind placement records to the project's AUTHORITATIVE assembly schedule.
+
+    `schedule` is the existing `AssemblySchedule` composed from the project's recorded pages
+    and approved membership decisions. A client-provided assembly id is never membership: every
+    placed component must be a row this assembly states (or a row an approved decision places
+    here), the row must carry an uncontested positive quantity, and every occurrence must fall
+    within that quantity. The returned expected-occurrence map is the schedule's own quantity
+    for each connection component; it is never defaulted to one.
+
+    Returns `(problems, expected_occurrences)`. Problems are accumulated, never raised.
+    """
+    problems: list[str] = []
+    expected: dict[str, int] = {}
+    rows = tuple(getattr(schedule, "rows", ()) or ())
+    reference = getattr(schedule, "assembly_reference", None)
+    if not rows:
+        return (
+            f"{PLACEMENT_PROBLEM_ASSEMBLY_NOT_STATED}:{reference or 'UNKNOWN'}",
+        ), {}
+    by_token: dict[str, object] = {}
+    for row in rows:
+        for token in (getattr(row, "mark", None),
+                      *(getattr(row, "drawing_tokens", ()) or ())):
+            if isinstance(token, str) and token:
+                by_token.setdefault(token, row)
+
+    def row_problem(component_id: str, mark: str) -> str | None:
+        row = by_token.get(mark)
+        if row is None:
+            return (
+                f"{PLACEMENT_PROBLEM_MEMBERSHIP_UNRESOLVED}:{reference}/{mark}"
+                ":MARK_NOT_STATED")
+        if not getattr(row, "placed", False):
+            reason = getattr(row, "membership_reason", "UNRESOLVED")
+            return (
+                f"{PLACEMENT_PROBLEM_MEMBERSHIP_UNRESOLVED}:{reference}/{mark}:{reason}")
+        quantity = getattr(row, "quantity", None)
+        if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity < 1:
+            return f"{PLACEMENT_PROBLEM_EXPECTATION_UNKNOWN}:{component_id}"
+        conflicts = tuple(getattr(row, "unresolved_conflicts", ()) or ())
+        if any("quantity" in str(conflict).lower() for conflict in conflicts):
+            return f"{PLACEMENT_PROBLEM_EXPECTATION_UNKNOWN}:{component_id}"
+        return None
+
+    for component_id in known_components:
+        kind, separator, mark = component_id.partition(":")
+        if not separator or not mark:
+            problems.append(
+                f"{PLACEMENT_PROBLEM_MEMBERSHIP_UNRESOLVED}:{reference}/{component_id}"
+                ":MALFORMED_COMPONENT_ID")
+            continue
+        reason = row_problem(component_id, mark)
+        if reason is not None:
+            problems.append(reason)
+            continue
+        expected[component_id] = int(getattr(by_token[mark], "quantity"))
+
+    for record in records:
+        reason = row_problem(record.component_id, record.component_mark)
+        if reason is not None:
+            problems.append(reason)
+            continue
+        if not check_occurrences:
+            continue
+        quantity = int(getattr(by_token[record.component_mark], "quantity"))
+        if record.occurrence > quantity:
+            problems.append(
+                f"{PLACEMENT_PROBLEM_UNEXPECTED}:{record.assembly_id}/"
+                f"{record.component_id}/{record.occurrence} (source states {quantity})")
+    return tuple(dict.fromkeys(problems)), expected
 
 
 def component_placement_problems(

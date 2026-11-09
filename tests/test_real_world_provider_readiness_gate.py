@@ -696,7 +696,7 @@ class TestWireProjection:
             assert projection.fields is request.fields
             assert all(isinstance(field, AssistantRequestField)
                        for field in projection.fields)
-        assert len(genuine_requests) == 880
+        assert len(genuine_requests) == 930
 
 
 # =============================================================================
@@ -941,23 +941,23 @@ class TestDeterminism:
 
 
 # =============================================================================
-# 11. Real Selby proof: 52 candidates, 518 tasks, 880 projections.
+# 11. Real Selby proof: 52 candidates, 568 tasks, 930 projections.
 # =============================================================================
 
 class TestRealSelbyProof:
-    def test_52_candidates_518_tasks_in_submission_order(self, real_assistance):
+    def test_52_candidates_568_tasks_in_submission_order(self, real_assistance):
         assert real_assistance.candidate_count == 52
-        assert real_assistance.task_count == 518
+        assert real_assistance.task_count == 568
         assert [candidate.package_id for candidate in real_assistance.candidates] \
             == list(EXPECTED_IDS)
 
     def test_all_863_genuine_requests_project(self, genuine_requests):
         projections = [build_wire_projection(request)
                        for request in genuine_requests]
-        assert len(projections) == 880
+        assert len(projections) == 930
         counts = Counter(projection.role for projection in projections)
         assert counts == {
-            ROLE_EXPLAIN_TASK: 518,
+            ROLE_EXPLAIN_TASK: 568,
             ROLE_DESCRIBE_OBSERVATION: 73,
             ROLE_DRAFT_ACKNOWLEDGMENT: 208,
             ROLE_EVIDENCE_NAVIGATION: 81,
@@ -1130,16 +1130,17 @@ class TestRegression:
         categories = Counter(
             record.category
             for candidate in baseline.candidates for record in candidate.tasks)
-        assert sum(categories.values()) == 518
+        assert sum(categories.values()) == 568
         assert categories[CATEGORY_ASSISTABLE] == 73
-        assert categories[CATEGORY_HUMAN_ENGINEERING_DECISION] == 156
+        # 156 before MVP member review, whose 50 tasks are all human decisions.
+        assert categories[CATEGORY_HUMAN_ENGINEERING_DECISION] == 206
         assert categories[CATEGORY_ADMINISTRATIVE] == 208
         assert categories[CATEGORY_EVIDENCE_LOOKUP] == 81
 
     def test_7b7_boundary_sweep_unchanged(self, genuine_requests):
         counts = Counter(request.role for request in genuine_requests)
         assert counts == {
-            ROLE_EXPLAIN_TASK: 518,
+            ROLE_EXPLAIN_TASK: 568,
             ROLE_DESCRIBE_OBSERVATION: 73,
             ROLE_DRAFT_ACKNOWLEDGMENT: 208,
             ROLE_EVIDENCE_NAVIGATION: 81,
@@ -1147,7 +1148,7 @@ class TestRegression:
 
     def test_7b8_session_unchanged(self, real_assistance):
         session = run_session(real_assistance, StandInAssistant(PROFILE_NORMAL))
-        assert session.turn_count == 880
+        assert session.turn_count == 930
         assert all(record.result_kind == RESULT_DISPLAY_MESSAGE
                    for record in session.records)
 

@@ -19,8 +19,8 @@ semantics, because those are what make the writes safe:
                                                               answers is never possible)
     the revision is re-read BEFORE it is written              (a stale view never records a
                                                               second opinion)
-    the pointer is written LAST                               (it is a claim about a
-                                                              deliverable, so the deliverable
+    the pointer is written AFTER the upload and revision      (it is a claim about a
+    and BEFORE package composition                            deliverable, so the deliverable
                                                               must already exist)
     the claim is released on EVERY path                       (a review that failed still
                                                               frees the project)
@@ -68,6 +68,7 @@ from __future__ import annotations
 import ast
 import copy
 import dataclasses
+import hashlib
 import json
 import pathlib
 import types
@@ -169,14 +170,18 @@ class _ClaimStore:
         self.refusal = refusal
         self.release_refusal = release_refusal
         self.token = token
-        self.acquires: list[tuple[str, str]] = []
+        self.acquires: list[tuple[str, str, str | None]] = []
         self.releases: list[tuple[str, str]] = []
 
-    def acquire(self, project_id, holder, *, lease_seconds=None, client=None):
+    def acquire(self, project_id, holder, *, lease_seconds=None,
+                review_instance_id=None, client=None):
         if self.refusal is not None:
             raise self.refusal
         self.log.record("claim")
-        self.acquires.append((project_id, holder))
+        # Stage 7W — the instance the claim was taken FOR, recorded so that "the claim and the
+        # chain it protects are the same picture" is assertable rather than described. An
+        # unnamed caller records None, which is the project-scoped claim.
+        self.acquires.append((project_id, holder, review_instance_id))
         return types.SimpleNamespace(
             project_id=project_id,
             claim_token=self.token,
@@ -185,11 +190,42 @@ class _ClaimStore:
             took_over=False,
         )
 
-    def release(self, project_id, claim_token, *, client=None):
-        self.releases.append((project_id, claim_token))
+    def release(self, project_id, claim_token, *, review_instance_id=None, client=None):
+        # Stage 7W — the instance the release addressed, recorded for the same reason the
+        # acquisition is: a release that named a different key would not free this claim.
+        self.releases.append((project_id, claim_token, review_instance_id))
         if self.release_refusal is not None:
             raise self.release_refusal
         self.log.record("release")
+
+
+class _InstanceRegistry:
+    """The review-instance REGISTRY, doubled — the STORE only, never the rule.
+
+    `resolve_for_document` calls the real `resolve_review_instance` over the records set here,
+    so the genuine rule decides and only the registry's input is doubled. The default is a
+    project with NO instance registered, which is the state every test in this file was
+    written in before Stage 7W: a caller that names no document gets the project-scoped call,
+    names no instance, and reads and writes the project-scoped chain exactly as it did.
+    """
+
+    def __init__(self, log, *, instances=()) -> None:
+        self.log = log
+        self.instances = list(instances)
+        self.calls: list[tuple[str, object]] = []
+
+    def resolve_for_document(self, project_id, *, document_id=None, recorded_revisions=(),
+                             may_create=False, client=None):
+        from app.cad_engine.review_instance_identity import resolve_review_instance
+
+        self.calls.append(("resolve_for_document", document_id))
+        return resolve_review_instance(
+            self.instances,
+            project_id=project_id,
+            document_id=document_id,
+            recorded_revisions=recorded_revisions,
+            may_create=may_create,
+        )
 
 
 class _ResolutionStore:
@@ -231,8 +267,11 @@ class _ResolutionStore:
         self.revision_override = revision_override
         self.calls: list[str] = []
         self.recorded: list[tuple[str, int, tuple[str, ...]]] = []
+        # M51A — the welded evidence record the route passed, when it passed one. The J47
+        # tests are non-welded and leave this None; the M50 route test observes it.
+        self.welded_evidence = None
 
-    def latest_recorded_revision(self, project_id, *, client=None):
+    def latest_recorded_revision(self, project_id, *, review_instance_id=None, client=None):
         self.calls.append("latest_recorded_revision")
         if self.revision_override is not None:
             return self.revision_override
@@ -245,8 +284,13 @@ class _ResolutionStore:
         return self.evidence_rows
 
     def record_project_review(self, binding, workflow, *, evidence_rows,
-                              evidence_run_ids=(), client=None):
+                              evidence_run_ids=(), review_instance_id=None,
+                              welded_evidence=None, durable_references=None,
+                              stage_evidence=None, pointer_observations=None,
+                              client=None):
         self.calls.append("record_project_review")
+        self.welded_evidence = welded_evidence
+        self.durable_references = durable_references
         if self.fail is not None:
             raise self.fail
         snapshot = build_review_snapshot(
@@ -255,6 +299,11 @@ class _ResolutionStore:
             evidence_rows=evidence_rows,
             evidence_run_ids=evidence_run_ids,
             previous_revision=self.head,
+            # M67H — carried into the row the double returns, as the real writer does.
+            durable_references=durable_references,
+            review_instance_id=review_instance_id,
+            stage_evidence=stage_evidence,
+            pointer_observations=pointer_observations,
         )
         self.log.record("record")
         self.recorded.append(
@@ -326,17 +375,18 @@ class _ArtifactClient:
 
 
 class _Verification:
-    """The two fields the route reads from 7AG's manifest, and no more.
+    """The three fields the route reads from 7AG's manifest, and no more.
 
     A stand-in rather than a doctored `ArtifactVerificationResult`, and deliberately so:
-    the route reads `verification_status` and `artifact_path` and nothing else, so a double
-    that supplies exactly those proves the route cannot be depending on the other fourteen
+    the route reads `verification_status`, `artifact_path` and (M67H) `sha256`, so a
+    double that supplies exactly those proves the route cannot be depending on the other
     fields. A real 7AG manifest satisfies this shape — that is what the type is for.
     """
 
-    def __init__(self, *, verification_status, artifact_path) -> None:
+    def __init__(self, *, verification_status, artifact_path, sha256=None) -> None:
         self.verification_status = verification_status
         self.artifact_path = artifact_path
+        self.sha256 = sha256
 
 
 # ===========================================================================
@@ -420,7 +470,8 @@ def _resolver(state, log=None):
     calls = []
 
     def resolve(workflow, *, package_id, resolutions, output_dir, expected_revision=None,
-                drawing_entry=None):
+                drawing_entry=None, source_disagreements_by_package_id=None,
+                assembly_schedule=None, single_part_member_marks=None, reviewer=None):
         if log is not None:
             log.record("resolve")
         calls.append({
@@ -428,6 +479,18 @@ def _resolver(state, log=None):
             "resolutions": tuple(resolutions),
             "output_dir": output_dir,
             "expected_revision": expected_revision,
+            # STAGE 7L-R — the schedule composed from the reviewer's own assembly selection,
+            # or None when they named none. Recorded so "what the route passed the resolver"
+            # includes it, exactly as the other arguments are.
+            "assembly_schedule": assembly_schedule,
+            # M67E — the reviewer's explicit part-sheet request, or None when they named
+            # none. The route forwards it unchanged; the fake records it so the forwarding
+            # is observable.
+            "single_part_member_marks": single_part_member_marks,
+            "source_disagreements_by_package_id": source_disagreements_by_package_id,
+            # M50 — the authenticated reviewer identity. The route always passes it; the
+            # fake records it so the welded path's authority input is observable.
+            "reviewer": reviewer,
         })
         return state
 
@@ -526,6 +589,10 @@ class _Wired:
         self.claims = _ClaimStore(
             self.log, refusal=claim_refusal, release_refusal=release_refusal,
         )
+        # Stage 7W — the registry the composition resolves its picture from. It sits beside
+        # the review store, so a module that reached for a SECOND registry, or for the chain
+        # itself, would still raise here rather than pass.
+        self.registry = _InstanceRegistry(self.log)
         self.pointer = _PointerClient(self.log, error=pointer_error)
         self.artifacts = _ArtifactClient(self.log, error=storage_error)
         self.binding = _binding(self.store, project_id=project_id, user_id=user_id)
@@ -533,6 +600,7 @@ class _Wired:
         self.workflow = _reconstruction(self.store, project_id).workflow
         self.resolver = None
         monkeypatch.setattr(resolution, "_review_store", lambda: self.review_store)
+        monkeypatch.setattr(resolution, "_instance_store", lambda: self.registry)
         # J44's two calls, as the route's own module names them. `project_workflow` holds
         # no copy of them: the claim is the route's, not the resolver's.
         monkeypatch.setattr(resolution, "acquire_project_review_claim", self.claims.acquire)
@@ -594,6 +662,13 @@ class _Wired:
             verification=_Verification(
                 verification_status=status,
                 artifact_path=pathlib.Path(path) if path else None,
+                # M67H — a VERIFIED manifest names the digest of the verified bytes.
+                # The route compares the bytes it reads to this value before upload.
+                # A path that no longer exists is the READ_FAILED case, so it has no
+                # digest to state here.
+                sha256=(
+                    hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+                    if path and pathlib.Path(path).exists() else None),
             ),
         )
 
@@ -621,7 +696,8 @@ def wired(monkeypatch, working_dir, arkles_workflow):
 # A. THE REQUEST — what a client may say, and what it may not.
 # ===========================================================================
 class TestWhatAClientMayNotSay:
-    """The body is `expected_revision` and `resolutions`. Everything else is refused."""
+    """The body is `expected_revision`, `resolutions` and (7L-R) the reviewer's own
+    `assembly_reference`. Everything else is refused."""
 
     @pytest.mark.parametrize("field", resolution.SERVER_OWNED_FIELDS)
     def test_a_server_owned_field_in_the_body_is_refused_by_name(self, field):
@@ -727,7 +803,38 @@ class TestWhatAClientMayNotSay:
     def test_the_parsed_request_carries_no_client_supplied_identity_or_status(self):
         request = resolution.parse_resolution_request(_body())
         fields = {f.name for f in dataclasses.fields(resolution.ResolutionRequest)}
-        assert fields == {"expected_revision", "resolutions"}
+        # STAGE 7L-R adds `assembly_reference` — the assembly the REVIEWER selected for this
+        # connection's sheet. It is neither an identity nor a status: it is an engineering
+        # reference the human states, exactly like the answer to a task, and the forbidden list
+        # below still holds over the request. It is the only way an assembly schedule is ever
+        # requested, and it is never inferred from the connection, the marks or the captures.
+        assert fields == {
+            "expected_revision", "resolutions", "assembly_reference",
+            # M67E — the optional part-sheet request. It names member marks, never an
+            # identity, a decision or a status.
+            "single_part_member_marks",
+            # M67F — the optional reviewer-supplied engineering limitations. Reporting
+            # data only: it never sets a status, an acceptance or a delivery result.
+            "engineering_limitations",
+            # JOB SCOPE — the optional declared connection scope. It names connection
+            # package ids, never an identity, a decision or a status; the server validates
+            # them against the current workflow before anything is resolved.
+            "scope_package_ids",
+            # SOURCE EVIDENCE — optional reviewed values passed through to the existing
+            # resolver channels. Absent means NOT_SUPPLIED; none is inferred.
+            "source_issue", "source_material_list", "general_notes",
+            "general_notes_source", "drawing_date", "project_name",
+            # An optional reviewer-read GENERAL weld requirement: type/size/treatment and
+            # its source only, never a location, joint, side, length or run.
+            "reviewed_weld_requirement",
+            # M5A — an optional reviewer-read BOLT CALL-OUT: the literal, its values, the
+            # verbatim grade token and its declared source address. Source evidence only;
+            # never hardware, never a hole, never an identity or a status.
+            "reviewed_bolt_specifications",
+            # M8B — an optional reviewer-recorded COMPONENT PLACEMENT answer for one named
+            # assembly. Source evidence only; it never carries an identity or a status.
+            "reviewed_component_placements",
+        }
         answer_fields = {f.name for f in dataclasses.fields(type(request.resolutions[0]))}
         for forbidden in ("connection_id", "project_id", "decision", "output_status",
                           "verification_status", "artifact_path"):
@@ -830,7 +937,9 @@ class TestTheWorkingDirectoryPreflight:
 # ===========================================================================
 class TestTheOrder:
     def test_an_auto_outcome_does_everything_in_the_one_safe_order(self, wired):
-        """claim -> resolve -> upload -> record -> pointer -> release."""
+        """claim -> resolve -> upload -> record -> pointer -> package composition ->
+        release. This Arkles fixture is multi-connection, so package composition returns
+        NOT_ATTEMPTED before any package upload and the log records no package event."""
         wired.set_outcome(wired.auto_state())
         outcome = wired.run()
 
@@ -849,6 +958,65 @@ class TestTheOrder:
         assert resolver.calls[0]["expected_revision"] == 0
         assert resolver.calls[0]["package_id"] == PACKAGE
         assert [r.task_id for r in resolver.calls[0]["resolutions"]] == [TASK]
+
+    def test_the_part_sheet_request_is_forwarded_unchanged(self, wired):
+        """M67E — the reviewer's marks reach the existing dispatch seam unchanged."""
+        resolver = wired.set_outcome(wired.auto_state())
+        wired.run(body=_body(single_part_member_marks=["PL008", "027X"]))
+        assert resolver.calls[0]["single_part_member_marks"] == ("PL008", "027X")
+
+    def test_a_duplicate_part_sheet_request_is_refused(self, wired):
+        """M6 — a repeated mark is ambiguous, never silently collapsed."""
+        wired.set_outcome(wired.auto_state())
+        with pytest.raises(resolution.ResolutionInputRefused) as refused:
+            wired.run(body=_body(
+                single_part_member_marks=["PL008", "027X", "PL008"]))
+        assert refused.value.code == (
+            resolution.INPUT_REFUSED_SINGLE_PART_MEMBER_MARKS)
+
+    def test_the_response_carries_an_explicit_package_reason_when_not_composed(self, wired):
+        """The package field is additive and states WHY no package was built.
+
+        The Arkles fixture is a three-connection workflow, which this single-connection
+        slice deliberately does not package. The reason is explicit, and the readiness
+        flags are always false.
+        """
+        wired.set_outcome(wired.auto_state())
+        outcome = wired.run()
+        response = outcome.to_response()
+        assert response["package"]["status"] == "NOT_ATTEMPTED"
+        assert response["package"]["reason_code"] == (
+            "PACKAGE_NOT_ATTEMPTED_MULTI_CONNECTION")
+        assert response["package"]["delivery_status"] == "NOT_ATTEMPTED"
+        assert response["package"]["engineering_approved"] is False
+        assert response["package"]["fabrication_ready"] is False
+        assert response["package_failures"] == []
+
+    def test_a_malformed_part_sheet_request_is_refused(self):
+        with pytest.raises(resolution.ResolutionInputRefused) as caught:
+            resolution.parse_resolution_request(
+                _body(single_part_member_marks="PL008"))
+        assert caught.value.code == resolution.INPUT_REFUSED_SINGLE_PART_MEMBER_MARKS
+
+    def test_the_engineering_limitations_reach_package_composition(self, wired, monkeypatch):
+        captured = {}
+        real = resolution.compose_production_package
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(resolution, "compose_production_package", capture)
+        wired.set_outcome(wired.auto_state())
+        wired.run(body=_body(engineering_limitations=["one", "two", "one"]))
+        assert captured["engineering_limitations"] == ("one", "two")
+
+    def test_malformed_engineering_limitations_are_refused(self):
+        for value in ("one", {"one": True}, None, [1], [""], ["   "]):
+            with pytest.raises(resolution.ResolutionInputRefused) as caught:
+                resolution.parse_resolution_request(
+                    _body(engineering_limitations=value))
+            assert caught.value.code == resolution.INPUT_REFUSED_ENGINEERING_LIMITATIONS
 
     def test_a_review_outcome_never_uploads_and_never_points(self, wired, monkeypatch):
         state = _resolved_state(
@@ -934,7 +1102,7 @@ class TestTheClaim:
         wired.set_outcome(state)
         wired.claims.token = "token-issued-by-this-request"
         wired.run()
-        assert wired.claims.releases == [(PROJECT, "token-issued-by-this-request")]
+        assert wired.claims.releases == [(PROJECT, "token-issued-by-this-request", None)]
         assert wired.claims.acquires[0][1] == OWNER
 
     def test_the_claim_is_released_when_the_resolution_itself_fails(self, wired, monkeypatch):
@@ -944,7 +1112,7 @@ class TestTheClaim:
         monkeypatch.setattr(resolution, "resolve_project_connection", explode)
         with pytest.raises(RuntimeError):
             wired.run()
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_the_claim_is_released_when_the_record_fails(self, monkeypatch, working_dir,
                                                          arkles_workflow):
@@ -958,7 +1126,7 @@ class TestTheClaim:
         )
         with pytest.raises(resolution.ResolutionRouteRefused):
             wired.run()
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     @pytest.mark.parametrize(
         "code", ["CLAIM_REFUSED_NOT_ACTIVE", "CLAIM_REFUSED_NOT_HOLDER"]
@@ -976,7 +1144,7 @@ class TestTheClaim:
         wired.claims.release_refusal = ClaimRefused(code, "the lease moved on")
         outcome = wired.run()
         assert outcome.claim_release == code
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_the_outcome_never_names_the_claim_token(self, wired, monkeypatch):
         state = _resolved_state(
@@ -1010,7 +1178,7 @@ class TestTaskOwnership:
             }]))
         assert caught.value.code == RESOLUTION_TASK_FOREIGN_CONNECTION
         assert resolver.calls == [], "a resolution ran with a foreign task"
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_a_task_of_no_connection_of_this_project_is_refused(self, wired):
         with pytest.raises(ResolutionTaskRefused) as caught:
@@ -1061,7 +1229,7 @@ class TestTheOutcomes:
         assert outcome.pointer_recorded is False
         assert wired.review_store.recorded, "the review itself was not recorded"
 
-    def test_a_generation_failure_is_a_completed_review_that_delivers_nothing(
+    def test_a_generation_failure_is_a_completed_review_that_produces_nothing(
         self, wired, monkeypatch
     ):
         """7AF never produced a drawing. That is a FINISHED review, not an exception: it
@@ -1107,7 +1275,7 @@ class TestTheOutcomes:
         assert [(project, revision) for project, revision, _ in wired.review_store.recorded] == [
             (PROJECT, 1)
         ]
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_an_unreadable_verified_artifact_does_not_upload(self, wired, monkeypatch):
         """A VERIFIED manifest whose file cannot be read is a real state — the working
@@ -1155,7 +1323,7 @@ class TestTheOutcomes:
         assert outcome.failures == (resolution.POINTER_WRITE_FAILED,)
         assert outcome.durable_artifact_path == durable_object_path(OWNER, PROJECT, PACKAGE)
         assert len(wired.review_store.recorded) == 1, "a second revision was written"
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_a_pointer_refusal_is_reported_as_a_failed_pointer_not_a_success(
         self, monkeypatch, working_dir, arkles_workflow
@@ -1262,7 +1430,7 @@ class TestTheRevisionBarrier:
             wired.run()
         assert caught.value.code == resolution.RESOLUTION_REFUSED_CONCURRENT_REVISION
         assert wired.review_store.recorded == []
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_a_project_with_no_recorded_revision_is_at_revision_zero(self, wired):
         """`latest_recorded_revision` answers None when nothing is recorded, and the route
@@ -1303,7 +1471,7 @@ class TestTheRevisionBarrier:
             wired.run(body=_body(expected_revision=3))
         assert caught.value.code == RESUMPTION_EXPECTED_REVISION_AHEAD
         assert resolver.calls == []
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     def test_a_revision_gap_at_the_write_is_a_conflict_not_a_fault(
         self, monkeypatch, working_dir, arkles_workflow
@@ -1764,8 +1932,26 @@ class TestTheHttpSurface:
     def test_no_credential_is_401(self, http):
         assert http.bare.post(http.url, json=_body()).status_code == 401
 
-    def test_another_reviewers_credential_is_403(self, http):
-        assert http.other.post(http.url, json=_body()).status_code == 403
+    def test_another_workspace_members_credential_reaches_the_composition(
+        self, http, monkeypatch,
+    ):
+        """M1.1.1 — the caller need not own the project. The composition is reached,
+        and the binding it receives carries the TOKEN'S subject as the reviewer —
+        never the project owner and never a body field."""
+        seen: dict = {}
+
+        def capture(**kwargs):
+            seen["binding"] = kwargs["binding"]
+            raise ClaimRefused("CLAIM_REFUSED_ACTIVE", "another reviewer holds this project")
+
+        monkeypatch.setattr(http.main, "resolve_production_connection", capture)
+
+        response = http.other.post(http.url, json=_body())
+
+        assert response.status_code == 409, response.text
+        assert seen["binding"].identity.user_id == OTHER_OWNER
+        assert seen["binding"].storage_owner_id == OWNER
+        assert seen["binding"].project_id == PROJECT
 
     def test_an_unknown_project_is_404(self, http):
         url = http.url.replace(PROJECT, "12121212-3434-4545-8686-787878787878")
@@ -1873,14 +2059,16 @@ class TestTheHttpSurface:
     def test_the_route_passes_only_the_authorized_scope_to_the_composition(
         self, http, monkeypatch
     ):
-        """The binding is the authorization proof; the package, the request and — since
-        E2E-002G — the document scope are the only other things the composition is given.
-        No project id, no reviewer, no path.
+        """The binding is the authorization proof; the package, the request, the
+        document scope and — since STAGE 51K6 — that document's own identity are the
+        only other things the composition is given. No project id, no reviewer, no
+        path.
 
         The scope is not a fourth identity: it is the caller's own statement of WHICH
         document the review is about, already checked against this project's documents
-        before the call. The list stays exact, so a further argument still has to be
-        declared here."""
+        before the call. The identity is the server's read of that SAME document, so
+        the composition can bound its pages and bind its hash. The list stays exact, so
+        a further argument still has to be declared here."""
         seen = {}
 
         def capture(**kwargs):
@@ -1891,7 +2079,8 @@ class TestTheHttpSurface:
 
         monkeypatch.setattr(http.main, "resolve_production_connection", capture)
         http.http.post(http.url, json=_body())
-        assert sorted(seen) == ["binding", "document_id", "package_id", "request"]
+        assert sorted(seen) == [
+            "binding", "document_id", "document_identity", "package_id", "request"]
         assert seen["package_id"] == PACKAGE
         assert seen["binding"].project_id == PROJECT
 
@@ -2109,6 +2298,67 @@ class TestTheSource:
             # no project, no path, no identity and no role value outside the stored
             # vocabulary, it opens no review, and it selects nothing for any extraction.
             "/production/review/{project_id}/document-role",
+            # J63E1: the fifth — declared here rather than absorbed. It records ONE human
+            # decision about ONE member's section identity: one row of one new table, scoped
+            # by the project in the path. It resolves no suffix fallback, creates no
+            # catalogue row, generates no artifact and takes no gate decision — recording a
+            # decision changes no gate outcome.
+            "/production/review/{project_id}/section-identities",
+            # J63E2: the sixth — declared here rather than absorbed. It records ONE reviewer
+            # placement decision for ONE member: one row of one new table, scoped by the
+            # project in the path. It infers no coordinate, builds no geometry, imports no CAD
+            # and takes no gate decision — recording a placement changes no gate outcome.
+            "/production/review/{project_id}/positions",
+            # J63E6: the seventh and eighth — declared here rather than absorbed. One records the
+            # project's single coordinate frame; the other retires it. Neither builds geometry,
+            # imports CAD, generates an artifact or takes a gate decision, and the invalidation
+            # excludes placements rather than rewriting them.
+            "/production/review/{project_id}/coordinate-frame-invalidations",
+            "/production/review/{project_id}/coordinate-frames",
+            # J63J1: the ninth — declared here rather than absorbed. It records ONE reviewer's
+            # OWN WORDS for how one plate is joined to one carrier: one row of one new table,
+            # scoped by the project in the path. It places nothing, draws nothing, models no
+            # weld, imports no CAD and takes no gate decision — recording a joint changes no
+            # gate outcome.
+            "/production/review/{project_id}/plate-joints",
+            # J63G2 (Stage 2B): the tenth — declared here rather than absorbed. It records ONE
+            # reviewer's decision for ONE plate: which end the hole chain is measured from and
+            # how the source's competing dimensions are read — one row of one new table, scoped
+            # by the project in the path. It places no hole, builds no geometry, imports no CAD,
+            # draws nothing and takes no gate decision; a stored decision clears NO gate, and the
+            # offset/closure checks against source evidence belong to the later readiness stage.
+            "/production/review/{project_id}/plate-hole-data",
+            # J63G2 (Stage 3F): the eleventh — declared here rather than absorbed. It records ONE
+            # transcription of what a drawing page states about ONE plate's hole chain: one row of
+            # one new table, scoped by the project in the path. It decides no datum, builds no
+            # geometry, imports no CAD, places no hole and takes no gate decision.
+            "/production/review/{project_id}/plate-hole-source-evidence",
+            # 7L-T and 7L-U: the twelfth and thirteenth — declared here rather than absorbed,
+            # which is what this set has required of every one of them. Each records ONE
+            # reviewer's decision: which of several captured SPELLINGS is one fabrication
+            # mark, and which assembly a mark's captures disagree about. One row of one new
+            # table each, scoped by the project in the path. Neither resolves a section, a
+            # position, a hole datum or a plate joint, neither merges a capture, neither
+            # draws anything, and recording a decision clears no gate — the schedule
+            # composer re-decides exactly as before.
+            #
+            # They are declared here by Stage 7W rather than by the stage that added them:
+            # until 7W both routes raised `ImportError` from a one-line seam (see
+            # `app/production_mark_identities.py`), so neither could be reached and this
+            # set's omission of them was invisible.
+            "/production/review/{project_id}/mark-identities",
+            "/production/review/{project_id}/assembly-memberships",
+            # STAGE 8B: the fourteenth — declared here rather than absorbed. It records ONE
+            # reviewer decision about whether ONE document's review may exist BESIDE its
+            # project's legacy review chain: one row of one new table, scoped by the project
+            # in the path. It opens no review, records no revision, produces no artifact and
+            # takes no gate decision — recording coexistence changes no gate outcome.
+            "/production/review/{project_id}/coexistence-decisions",
+            # M57/M58: the source-issue decision route. Declared here rather than absorbed:
+            # one append-only reviewer decision scoped by the project in the path. It
+            # resolves no engineering fact, produces no artifact and takes no gate decision.
+            # (M67F restored this stale expected set after the route's uncommitted addition.)
+            "/production/review/{project_id}/source-issues",
             ROUTE_PATH,
         }
 
@@ -2228,7 +2478,10 @@ class TestTheMutations:
         """The mutation above only means something if the route reads the field from the
         resumed object rather than manufacturing it. Stated over the source."""
         body = _function_source(resolution.__file__, "_resolve")
-        assert "evidence_run_ids=resumed.capture_run_ids" in body
+        # M51A — the call is composed into `record_kwargs` so the welded-evidence member can
+        # be added without changing the non-welded call. The value still comes from the
+        # resumed object exactly once.
+        assert '"evidence_run_ids": resumed.capture_run_ids' in body
         assert body.count("capture_run_ids") == 1, (
             "a second mention is a second source of evidence-run identity"
         )
@@ -2263,7 +2516,7 @@ class TestTheMutations:
         wired.claims.acquires.clear()
         with pytest.raises(Exception):
             wired.run()
-        assert wired.claims.acquires == [(PROJECT, OWNER)], (
+        assert wired.claims.acquires == [(PROJECT, OWNER, None)], (
             "the claim is taken once the preflight is removed — so the assertion above is "
             "measuring the preflight's POSITION and not something else"
         )
@@ -2419,7 +2672,7 @@ class TestTheMutations:
         assert caught.value.durable_artifact_path == durable_object_path(
             OWNER, PROJECT, PACKAGE
         ), "the orphaned artifact was not named"
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")]
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)]
 
     # --- (requirement 27, no upload before verification) ------------------------------
     def test_the_second_line_of_defence_against_an_unverified_upload(
@@ -2455,14 +2708,16 @@ class TestTheMutations:
         # The mutation: a `_deliver_artifact` with the status check removed.
         def status_blind(*, verification, **kwargs):
             if verification is None or verification.artifact_path is None:
-                return None, [resolution.ARTIFACT_NOT_VERIFIED]
-            return resolution.upload_verified_artifact(
+                return None, None, [resolution.ARTIFACT_NOT_VERIFIED]
+            content = pathlib.Path(verification.artifact_path).read_bytes()
+            durable = resolution.upload_verified_artifact(
                 user_id=kwargs["user_id"], project_id=kwargs["project_id"],
-                connection_id=kwargs["package_id"],
-                content=pathlib.Path(verification.artifact_path).read_bytes(),
+                connection_id=kwargs["connection_segment"],
+                content=content,
                 verification_status=verification.verification_status,
                 client=kwargs["artifact_client"],
-            ), []
+            )
+            return durable, hashlib.sha256(content).hexdigest(), []
 
         monkeypatch.setattr(resolution, "_deliver_artifact", status_blind)
         blind = _Wired(monkeypatch, working_dir=working_dir)
@@ -2508,7 +2763,7 @@ class TestTheMutations:
         wired.claims.token = "issued-to-this-request"
         wired.run()
 
-        assert wired.claims.releases == [(PROJECT, "issued-to-this-request")]
+        assert wired.claims.releases == [(PROJECT, "issued-to-this-request", None)]
         assert wired.claims.releases != [(PROJECT, OWNER)], (
             "the release is by token; a release by holder would name the owner here"
         )
@@ -2530,7 +2785,7 @@ class TestTheMutations:
 
         with pytest.raises(RuntimeError):
             wired.run()
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")], (
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)], (
             "the release did not happen on the failing path"
         )
 
@@ -2540,8 +2795,13 @@ class TestTheMutations:
         real_release = resolution._release_claim
         monkeypatch.setattr(
             resolution, "_release_claim",
-            lambda project_id, claim_token, client: (released.append(claim_token) or
-                                                     resolution.CLAIM_RELEASED),
+            # Stage 7W — the seam now also carries WHICH review instance the claim was
+            # taken for, so the double takes it. Its absence here would make this mutation
+            # pass for the wrong reason: the release would raise a TypeError inside the
+            # `finally`, be swallowed because the request had already failed, and `released`
+            # would be empty whether or not the seam was reached.
+            lambda project_id, claim_token, client, **seam:
+            (released.append(claim_token) or resolution.CLAIM_RELEASED),
         )
         with pytest.raises(RuntimeError):
             wired.run()
@@ -2549,13 +2809,13 @@ class TestTheMutations:
         monkeypatch.setattr(resolution, "_release_claim", real_release)
         released.clear()
 
-        def never(project_id, claim_token, *, client=None):
+        def never(project_id, claim_token, *, review_instance_id=None, client=None):
             return None
 
         monkeypatch.setattr(resolution, "release_project_review_claim", never)
         with pytest.raises(RuntimeError):
             wired.run()
-        assert wired.claims.releases == [(PROJECT, "claim-token-1")], (
+        assert wired.claims.releases == [(PROJECT, "claim-token-1", None)], (
             "the double recorded no second release — the call did not reach it"
         )
 
@@ -2578,7 +2838,7 @@ class TestTheMutations:
 # R. WHAT THIS FILE DOES NOT DO.
 # ===========================================================================
 class TestWhatThisFileDoesNotDo:
-    def test_no_test_in_this_file_touches_the_live_project(self):
+    def test_no_test_in_this_file_touches_the_production_project(self):
         """Every composition here is driven by doubles. The genuine end-to-end proof over
         a real project is the controlled live review, which J47 stops at the gate of."""
         source = pathlib.Path(__file__).read_text(encoding="utf-8")

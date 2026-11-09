@@ -42,6 +42,7 @@ BRIEF ITEM MAP:
     23 removed projection refused / 24 determinism + no mutation
 """
 
+import ast
 import copy
 import dataclasses
 import json
@@ -56,6 +57,9 @@ from app.cad_engine.automation_gate import AUTOMATION_DECISION_AUTO
 from app.cad_engine.drawing_dispatch import OUTPUT_STATUS_GENERATED
 from app.cad_engine.drawing_output_verification import VERIFICATION_STATUS_VERIFIED
 from app.cad_engine.exception_resolution import (
+    ANSWER_MEMBER_REVIEW_VALUES,
+    ANSWER_MEMBER_SELECTION,
+    MEMBER_REVIEW_STATUS_CONFIRMED,
     HumanResolution,
     TASK_COMPLETE_REVIEW,
     TASK_CONFIRM_AI_VALUES,
@@ -66,6 +70,8 @@ from app.cad_engine.exception_resolution import (
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_SELECT_MEMBER,
     TASK_SELECT_POSITION,
 )
 from app.cad_engine.fabrication_package import (
@@ -91,6 +97,7 @@ from app.cad_engine.production_coverage import (
 )
 from app.cad_engine.project_extraction_intake import intake_page_extractions
 from app.cad_engine.reviewed_connection_assembly import ReviewedTwoMemberConnectionAssembly
+from app.accuracy.selby_sheet_005 import SOURCE_DOCUMENT_SHA256
 from tests.test_fabricator_acceptance import _copied_package
 from tests.test_real_world_material_extraction import (
     SELBY_JOURNEY_PROJECT_ID,
@@ -99,6 +106,7 @@ from tests.test_real_world_material_extraction import (
     SELBY_MEMBER_ROWS,
     SelbySectionMatcher,
     _answers as _au_answers,
+    _page1_joint_decisions,
     _selby_journey,
     _selby_reviewer_resolutions,
 )
@@ -112,6 +120,7 @@ from tests.test_real_world_multi_member_connection import (
     SELBY_PAGE_COUNT,
     Page5SectionMatcher,
     _fabricator_answers,
+    _page5_joint_decisions,
     _page5_journey,
     needs_selby_capture,
 )
@@ -141,6 +150,7 @@ def _composed_start(tmp):
     full_intake = intake_page_extractions(
         data, project_id=JOURNEY_PROJECT_ID, source_drawing_id=JOURNEY_SOURCE_DRAWING_ID,
         known_member_marks=marks, drawing_set_page_count=SELBY_PAGE_COUNT,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     rows = dict(JOURNEY_MEMBER_ROWS)
     rows["PL008"] = {"mark": "PL008", "section_name": "180x20FL",
@@ -171,29 +181,108 @@ def _composed_start(tmp):
     workflow = workflow_module.start_project_workflow(
         full_intake.collection, intake=full_intake, member_rows=rows,
         member_placements=placements, section_matcher=MatcherWithFL(),
+        # J63J3 — a resolved joint decision is a prerequisite of the assembly, and the
+        # page-5 connections' carrier is member 005.
+        plate_joint_reader=_page5_joint_decisions,
     )
     return SimpleNamespace(data=data, full_intake=full_intake, rows=rows,
                            placements=placements, workflow=workflow)
 
 
+#: The length these shared journeys type for each member the task offers. ARBITRARY and
+#: explicitly test-supplied — the same "human reviewer" fiction the EVIDENCE note on every
+#: answer in these files already carries. It is never derived from a drawing scale, a
+#: section depth, a page size, a quantity or a grid spacing, and no journey's assertion
+#: depends on its value: the 7A seam overlays it onto a COPY of the member row, and every
+#: candidate these journeys resolve is refused by 7A for a reason this length cannot change.
+UI_MEMBER_LENGTH_MM = 1000.0
+
+
+def member_review_answer(task):
+    """The MVP member-review answer for ONE task, built from the marks the task itself
+    OFFERED (`allowed_choices`) — never a mark the connection does not join, which the
+    supplement's own membership check would refuse by name.
+
+    Built PER TASK rather than read from a per-task-type map because the payload is
+    MEMBER-KEYED (mark -> {status, length_mm}): one map entry cannot be right for two
+    connections that join different members, and a journey that resolves several
+    candidates shares one map."""
+    return {
+        mark: {"status": MEMBER_REVIEW_STATUS_CONFIRMED, "length_mm": UI_MEMBER_LENGTH_MM}
+        for mark in task.allowed_choices
+    }
+
+
+def member_selection_answer(task):
+    """The explicit member selection for ONE task, built from that task's own candidates.
+
+    The AI's candidate marks are shown on the task; the reviewer selects those that are among
+    the validated choices the task offers. A candidate outside the choices is not selectable.
+    This is an EXPLICIT selection of the proposed set (not a confirmation), and it is built per
+    task because two connections join different members.
+
+    The review contract's `ReviewTaskInfo` states the AI value as display text and exposes the
+    validated choices as `allowed_options`; the display list is parsed only to recover the
+    task's own candidates, never to invent one. If it cannot be read, the validated choices are
+    selected explicitly rather than guessed.
+    """
+    is_ui_task = not hasattr(task, "current_ai_value")
+    choices = getattr(task, "allowed_choices", None)
+    if choices is None:
+        choices = getattr(task, "allowed_options", ()) or ()
+    proposed = getattr(task, "current_ai_value", None)
+    if proposed is None:
+        raw = getattr(task, "current_value", None)
+        if isinstance(raw, str):
+            try:
+                parsed = ast.literal_eval(raw)
+            except (ValueError, SyntaxError):
+                parsed = None
+            proposed = parsed if isinstance(parsed, (tuple, list)) else None
+    selected = tuple(mark for mark in (proposed or ()) if mark in choices)
+    if len(selected) >= 2:
+        return selected
+    # An interview task (ExceptionResolutionTask) with fewer than two selectable candidates
+    # stays unanswered: the reviewer cannot manufacture a valid set. A UI form under test
+    # needs a complete submission, so it explicitly selects the validated options it was
+    # offered; the same server-side validation still applies to that submission.
+    return tuple(choices) if is_ui_task else ()
+
+
 def _resolutions_for(group, answers_by_task_type, evidence):
-    """Human resolutions for every task of one connection, exactly the 7AJ shape."""
-    return [
-        HumanResolution(task.task_id, task.task_type, task.answer_type,
-                        copy.deepcopy(answers_by_task_type[task.task_type]),
-                        evidence=evidence)
-        for task in group.tasks
-    ]
+    """Human resolutions for every task of one connection, exactly the 7AJ shape. Every
+    task is answered: the member-review and member-selection payloads are built from the
+    task itself, because both are member-keyed and differ per connection."""
+    resolutions = []
+    for task in group.tasks:
+        if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+            answer = member_review_answer(task)
+        elif task.answer_type == ANSWER_MEMBER_SELECTION:
+            answer = member_selection_answer(task)
+            if len(answer) < 2:
+                # An explicit selection needs at least two members; leave the task open
+                # rather than manufacture a set the connection cannot use.
+                continue
+        else:
+            answer = copy.deepcopy(answers_by_task_type[task.task_type])
+        resolutions.append(HumanResolution(
+            task.task_id, task.task_type, task.answer_type, answer, evidence=evidence))
+    return resolutions
 
 
 VIEW_AA_ANSWERS_BY_TASK_TYPE = {
     TASK_COMPLETE_REVIEW: None,
+    # M46 — the member set is answered per task by `member_selection_answer`; this key keeps
+    # the task-set assertion exact and is not used as a shared answer.
+    TASK_SELECT_MEMBER: None,
+    # M47 — the reviewed joint type; VIEW A-A's source is welded and bolted.
+    TASK_SELECT_CONNECTION_TYPE: "BOLTED_AND_WELDED",
     TASK_SELECT_POSITION: "END",
     TASK_SELECT_ATTACHMENT: [
         {"member_mark": mark, "surface_reference": "END"}
         for mark in ("005", "PL008", "CL004")
     ],
-    TASK_CONFIRM_AI_VALUES: ("connected_member_marks", "material"),
+    TASK_CONFIRM_AI_VALUES: ("material",),
     TASK_PROVIDE_PLATE: {"type": "end_plate", "thickness_mm": 20.0,
                          "width_mm": 180.0, "depth_mm": 340.0},
     TASK_PROVIDE_HOLE_DIAMETER: {"quantity": 4, "diameter_mm": 22.0,
@@ -297,12 +386,14 @@ def _complete_single_page_journey(tmp):
         [page1], project_id=SELBY_JOURNEY_PROJECT_ID,
         source_drawing_id=SELBY_JOURNEY_SOURCE_DRAWING_ID,
         known_member_marks=marks, drawing_set_page_count=1,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     workflow = workflow_module.start_project_workflow(
         intake.collection, intake=intake,
         member_rows=SELBY_MEMBER_ROWS,
         member_placements=SELBY_MEMBER_PLACEMENTS,
         section_matcher=SelbySectionMatcher(),
+        plate_joint_reader=_page1_joint_decisions,
     )
     group = next(g for g in workflow.exception_package.connection_tasks)
     workflow = workflow_module.resolve_project_connection(

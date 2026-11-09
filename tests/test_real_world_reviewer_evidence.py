@@ -71,9 +71,12 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_LOCATION,
     TASK_PROVIDE_PLATE,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_SELECT_MEMBER,
     TASK_SELECT_POSITION,
 )
 from app.cad_engine.exception_workload import build_exception_workload_map
@@ -135,12 +138,17 @@ NO_SOURCE_EVIDENCE_TASK_TYPES = frozenset({
     TASK_PROVIDE_CONNECTION_IDENTITY,
 })
 
-# Per-task-type classification counts over the real 52 candidates (518 tasks):
-# AI_OBSERVATION_PRESENT 73, SOURCE_REFERENCE_ONLY 237, NOT_APPLICABLE 208,
+# Per-task-type classification counts over the real 52 candidates (667 tasks):
+# AI_OBSERVATION_PRESENT 222, SOURCE_REFERENCE_ONLY 237, NOT_APPLICABLE 208,
 # SUFFICIENT 0, MISSING_SOURCE_EVIDENCE 0.
 REAL_TASK_CATEGORY_COUNTS = {
     TASK_COMPLETE_REVIEW: (0, 0, 0, 52),
-    TASK_CONFIRM_AI_VALUES: (52, 0, 0, 0),
+    # M46 — the member set is its own explicit-selection task with an AI observation; the
+    # confirmation task no longer carries it (47 candidates still confirm another AI field).
+    TASK_SELECT_MEMBER: (52, 0, 0, 0),
+    # M47 — the type task carries the captured generic descriptor as its AI observation.
+    TASK_SELECT_CONNECTION_TYPE: (52, 0, 0, 0),
+    TASK_CONFIRM_AI_VALUES: (47, 0, 0, 0),
     TASK_PROVIDE_PLATE: (2, 48, 0, 0),
     TASK_PROVIDE_HOLE_DIAMETER: (19, 33, 0, 0),
     TASK_PROVIDE_LOCATION: (0, 52, 0, 0),
@@ -149,11 +157,17 @@ REAL_TASK_CATEGORY_COUNTS = {
     TASK_REVIEW_SPECIFICATION: (0, 0, 0, 52),
     TASK_REVIEW_VALIDATION: (0, 0, 0, 52),
     TASK_PROVIDE_CONNECTION_IDENTITY: (0, 0, 0, 52),
+    # MVP member review — the task's own `current_ai_value` is the connection's member
+    # marks, so every task carries an AI observation. The 4th column counts
+    # NOT_APPLICABLE TASKS, not candidates: RP-0008/RP-0009 are not "NOT_APPLICABLE",
+    # they carry no member task at all (their members already have a trustworthy length),
+    # so no task of this type is NOT_APPLICABLE and the row is (50, 0, 0, 0).
+    TASK_REVIEW_MEMBER_VALUES: (50, 0, 0, 0),
 }
 # The tuple order per row: (AI_OBSERVATION_PRESENT, SOURCE_REFERENCE_ONLY,
 # MISSING_SOURCE_EVIDENCE, NOT_APPLICABLE).
 
-REAL_TOTAL_TASKS = 518
+REAL_TOTAL_TASKS = 667            # 615 + 52 explicit connection-type tasks
 REAL_BLOCKER_LINKS = 466          # every blocker of every candidate links a task
 REAL_DETAIL_COUNT = 28            # candidates with a recorded detail reference
 REAL_GRID_COUNT = 9               # candidates with a recorded grid reference
@@ -202,9 +216,11 @@ def _capture_pages():
 
 
 def _capture_images():
+    # Scope to the Selby capture set: the contract under test is Selby's, and other
+    # projects' page images (Sarsfield) must not make this coverage check pass or fail.
     return {
         p.stem.replace("page-", "")
-        for directory in Path("tests/data").glob("*_page_images")
+        for directory in Path("tests/data").glob("selby_square*_page_images")
         for p in directory.glob("*.png")
     }
 
@@ -220,11 +236,16 @@ class TestEvidenceContractMatrix:
 
     def test_every_candidate_has_source_drawing_number_and_page(self):
         contract = _contract()
+        pages = _capture_pages()
         assert len(contract.items) == 52
         for item in contract.items:
             assert item.evidence.source_drawing_id == "SELBY-C1136"
             assert item.evidence.source_page is not None
-            assert item.evidence.drawing_number == "001"  # the intake's own set-level number
+            # MILESTONE 15 — the candidate carries the drawing number of the page it
+            # was recorded on, not one set-level number. A sheet that states a number
+            # is described by that number; nothing is borrowed from page 1.
+            assert item.evidence.drawing_number == \
+                pages[item.evidence.source_page]["drawing_number"]
 
     def test_detail_and_grid_reference_coverage(self):
         items = _contract().items
@@ -272,7 +293,7 @@ class TestEvidenceContractMatrix:
         assert total == REAL_BLOCKER_LINKS
         assert linked == REAL_BLOCKER_LINKS
 
-    def test_exactly_518_tasks_in_total(self):
+    def test_exactly_667_tasks_in_total(self):
         assert sum(len(i.tasks) for i in _contract().items) == REAL_TOTAL_TASKS
 
     def test_every_candidate_requires_action_with_resolve_available(self):
@@ -334,7 +355,7 @@ class TestSourcePageLocatability:
 
     def test_evidence_text_composes_the_source_reference(self):
         assert _view(_fresh(), "RP-0009").evidence.evidence_text == \
-            "source drawing SELBY-C1136; drawing number 001; page 5; detail VIEW B-B"
+            "source drawing SELBY-C1136; drawing number 005; page 5; detail VIEW B-B"
         # No detail recorded -> no detail invented.
         text = _view(_fresh(), "RP-0001").evidence.evidence_text
         assert "detail" not in text
@@ -342,10 +363,9 @@ class TestSourcePageLocatability:
 
     def test_capture_sheet_title_and_revision_facts_are_recorded(self):
         """The captures carry per-page sheet numbers, drawing titles and
-        revisions. The contract carries the intake's own set-level drawing
-        number ('001', the intake's documented choice) plus the exact page —
-        enough to find the sheet; this test pins the current truthful
-        behaviour rather than re-plumbing the intake."""
+        revisions. The contract carries the page's OWN drawing number plus the
+        exact page — enough to find the sheet; this test pins the current
+        truthful behaviour rather than re-plumbing the intake."""
         pages = _capture_pages()
         assert pages[2]["drawing_number"] == "002"
         assert pages[22]["drawing_number"] == "C1136 022X"
@@ -358,7 +378,8 @@ class TestSourcePageLocatability:
         assert pages[26]["drawing_number"] == "026"
         assert pages[26]["drawing_title"] == "Urban Fabrication"
         for item in _contract().items:
-            assert item.evidence.drawing_number == "001"
+            assert item.evidence.drawing_number == \
+                pages[item.evidence.source_page]["drawing_number"]
 
 
 # =============================================================================
@@ -366,7 +387,7 @@ class TestSourcePageLocatability:
 # =============================================================================
 
 class TestTaskLevelClassification:
-    """The 518 real tasks, classified by information availability only. No
+    """The 667 real tasks, classified by information availability only. No
     candidate is SUFFICIENT without source navigation — every one of the 52
     needs the drawing for position, attachment surface and location — and no
     task is MISSING_SOURCE_EVIDENCE (every task's source is locatable)."""
@@ -377,7 +398,7 @@ class TestTaskLevelClassification:
             for task in item.tasks:
                 counts[_classify(item, task)] = counts.get(_classify(item, task), 0) + 1
         assert counts == {
-            AI_OBSERVATION_PRESENT: 73,
+            AI_OBSERVATION_PRESENT: 222,
             SOURCE_REFERENCE_ONLY: 237,
             NOT_APPLICABLE: 208,
         }
@@ -512,8 +533,10 @@ class TestMaterialExposure:
 
     def test_confirm_task_current_value_stays_verbatim(self):
         body = _detail_page(_fresh(), "RP-0009")
-        assert ("Current AI value: (('connected_member_marks', "
-                "['005', 'PL018', 'PL032', 'PL025']), ('material', '300'))") in body
+        # M46 — the member candidates are their own explicit-selection task; the confirmation
+        # task carries only the AI value it still confirms.
+        assert "Current AI value: ['005', 'PL018', 'PL032', 'PL025']" in body
+        assert "Current AI value: (('material', '300'),)" in body
 
     def test_extracted_values_view_stays_frozen_and_additive(self):
         fields = dataclasses.fields(ExtractedValuesView)
@@ -631,7 +654,7 @@ class TestNegativeProofs7B4:
     def test_n3_source_drawing_cannot_change_through_resolution(self, tmp_path):
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)
         assert _item(advanced, "RP-0009").evidence.source_drawing_id == "SELBY-C1136"
-        assert _item(advanced, "RP-0009").evidence.drawing_number == "001"
+        assert _item(advanced, "RP-0009").evidence.drawing_number == "005"
 
     def test_n4_ai_observation_stays_ai_extracted_until_confirmed(self, tmp_path):
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)
@@ -766,7 +789,7 @@ class TestReal52CandidateRegression:
     def test_7b3_behaviour_unchanged_missing_material_ui(self):
         body = _detail_page(_fresh(), "RP-0033")
         assert "('material', '300')" not in body
-        assert "'connected_member_marks', 'plate'" in body
+        assert "'plate'" in body
 
     def test_no_fabrication_outputs_anywhere(self, tmp_path):
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)

@@ -662,7 +662,9 @@ class TestAreaGNothingWasWritten:
         """A preflight adds no surface: the frozen route set is the same one J20 pins, and the
         migrations directory carries nothing for this milestone. The second half is exact —
         the database model J82 would need is the one J22 and J66 already record."""
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
         migrations = sorted(p.name for p in (REPO / "supabase" / "migrations").glob("*.sql"))
         assert [name for name in migrations if "j82" in name.lower()] == [], migrations
 

@@ -66,6 +66,8 @@ __all__ = [
     "GOVERNING_AMBIGUOUS",
     "GOVERNING_REASONS",
     "PLATE_CATALOGUE_FAMILIES",
+    "PLATE_ORIENTATION_FACE",
+    "PLATE_ORIENTATIONS",
     "revision_of",
     "GoverningRow",
     "governing_row",
@@ -242,6 +244,14 @@ class DecisionEvidenceAddress:
 # unknown, `OTHER`, `None`, `"flat"`, `" FLAT "`, `"PL008"` or `"250X90PFC"` is NOT a plate.
 # --------------------------------------------------------------------------------------
 PLATE_CATALOGUE_FAMILIES: tuple[str, ...] = ("PL", "FL", "FLAT")
+
+#: The ONE reviewed plate orientation this product records: a plate mounted
+#: perpendicular to the connection axis, its broad face against the member end. The
+#: existing longitudinal flat-bar build is the ABSENT value, never a second vocabulary
+#: word — absence already means it, and a spelling for "absent" would invite a caller to
+#: state it as a decision.
+PLATE_ORIENTATION_FACE = "FACE"
+PLATE_ORIENTATIONS: tuple[str, ...] = (PLATE_ORIENTATION_FACE,)
 
 
 def is_plate_family(catalogue_family: object, /) -> bool:

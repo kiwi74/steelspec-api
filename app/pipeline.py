@@ -23,7 +23,12 @@ from app.drawing_reading.pdf_annotation_extractor import (
 )
 from app.engineering_data import repository as repo
 from app.engineering_data.page_extraction_capture import capture_rows
-from app.production_extraction_source import SourceDocument, resolve_extraction_source
+from app.production_extraction_source import (
+    SourceByteVerificationRefused,
+    SourceDocument,
+    resolve_extraction_source,
+    verify_source_bytes_for_document,
+)
 from app.engineering_data.pdf_annotation_evidence import (
     AnnotationEvidenceRefused,
     occurrence_rows,
@@ -206,12 +211,21 @@ def _extracted_plate_thickness(plate: dict) -> float | None:
     return value if value > 0 else None
 
 
-def parse_pdf_and_save(filepath: str, project_id: str, user_id: str, storage_path: str) -> dict:
+def parse_pdf_and_save(
+    filepath: str, project_id: str, user_id: str, storage_path: str,
+    *, document_id: str | None = None,
+) -> dict:
     """
     Parses a PDF drawing set and writes validated results into
     Supabase against the given project_id. Same name and signature as
     the function this replaces, so the API layer's call site is
     unaffected by this restructure.
+
+    When a caller ADDRESSED one of the project's source documents, `document_id` names it
+    and the bytes read are verified against that document's server-recorded content hash
+    and page count BEFORE the run creates any lineage or capture. A mismatch, an unproven
+    identity or an unreadable body refuses; it never becomes a second document that looks
+    like the addressed one.
     """
     import os
     file_name = os.path.basename(storage_path)
@@ -232,11 +246,25 @@ def parse_pdf_and_save(filepath: str, project_id: str, user_id: str, storage_pat
     # a document is never created from an unproven one, so the run continues with no
     # document — which is exactly the state every extraction was in before this milestone —
     # and fails downstream at the same point it always did.
-    document_id = None
+    resolved_document_id = None
     try:
         payload = source_bytes(filepath)
     except AnnotationExtractionRefused:
         payload = None
+
+    # Stage 51K3 — an ADDRESSED document is verified against the bytes actually read.
+    # Selecting a document is not proving it; path and page count alone cannot. The helper
+    # refuses a missing row, a NULL/malformed hash, a different address, size, bytes or
+    # page count, and returns only identity facts read from the document row itself.
+    if document_id is not None:
+        verify_source_bytes_for_document(
+            project_id,
+            document_id=document_id,
+            payload=payload,
+            storage_path=storage_path,
+            repository=repo,
+        )
+
     if payload is not None:
         document = repo.create_project_document(
             project_id,
@@ -247,13 +275,23 @@ def parse_pdf_and_save(filepath: str, project_id: str, user_id: str, storage_pat
             page_count=None,  # the document's own count is established by the reading, below
             content_sha256=source_document_sha256(payload),
         )
-        document_id = document["id"]
+        resolved_document_id = document["id"]
+        if document_id is not None and resolved_document_id != document_id:
+            # The content rule must resolve BACK to the addressed row. If it does not, the
+            # bytes are a different document and the run would silently file its captures
+            # under another identity.
+            raise SourceByteVerificationRefused(
+                "EXTRACTION_SOURCE_DOCUMENT_UNKNOWN",
+                f"the verified bytes resolved to document {resolved_document_id!r}, not to "
+                f"the addressed document {document_id!r}; no capture is filed under the "
+                "wrong document.",
+            )
 
     drawing_set = repo.create_drawing_set(project_id, file_name)
     drawing_set_id = drawing_set["id"]
 
     drawing = repo.create_drawing(drawing_set_id, file_name, storage_path,
-                                  document_id=document_id)
+                                  document_id=resolved_document_id)
     drawing_id = drawing["id"]
 
     analysis_run = repo.create_analysis_run(drawing_set_id, PDF_VISION_MODEL)
@@ -309,8 +347,8 @@ def parse_pdf_and_save(filepath: str, project_id: str, user_id: str, storage_pat
     # from the run's own reported total, rather than by threading a second identity through
     # the pipeline: one fact, one value, recorded once on each row that carries it. A run
     # that established no count passes `None`, which is the absence it is.
-    if document_id is not None:
-        repo.update_document_page_count(document_id, result["total_pages"])
+    if resolved_document_id is not None:
+        repo.update_document_page_count(resolved_document_id, result["total_pages"])
     repo.update_drawing_set(
         drawing_set_id, status="analyzed",
         pages_analysed=result["analysed_pages"],
@@ -1200,6 +1238,68 @@ def plan_first_window(project_id: str, source: SourceDocument) -> SourceDocument
     return source
 
 
+def _document_page_bound_failure(
+    project_id: str,
+    document_id: str | None,
+    pages,
+    *,
+    total_pages: int | None = None,
+    subject: str = "this window",
+) -> tuple[str, str] | None:
+    """Why a retry/continuation page is not a page of the ADDRESSED document.
+
+    STAGE 51K6, gap A applied to the continuation/retry paths. When the caller named
+    a document, its own `project_documents` row is the authority for how long the
+    document is. A page outside that count — or a page count the row cannot state —
+    is refused BEFORE a download, a render or an AI call. An UNSCOPED request (no
+    document named) takes the pre-existing path unchanged: no row is read and no
+    count is invented.
+
+    A store that cannot answer takes the existing path too; it is the same store
+    `resolve_extraction_source` already read to address the document, so in
+    practice the row is there, and a missing row is refused rather than ignored.
+    """
+    if document_id is None:
+        return None
+    reader = getattr(repo, "project_documents_for_project", None)
+    if not callable(reader):
+        return None
+    from app.production_reviewed_source_identity import (
+        REVIEWED_SOURCE_DOCUMENT_UNKNOWN,
+        document_identity_from_documents,
+        reviewed_page_failure,
+    )
+
+    identity = document_identity_from_documents(
+        reader(project_id), project_id=project_id, document_id=document_id)
+    if identity is None:
+        return (
+            REVIEWED_SOURCE_DOCUMENT_UNKNOWN,
+            f"document {document_id!r} has no project_documents row of project "
+            f"{project_id!r}, so page {list(pages)} cannot be bounded against it",
+        )
+    # A document row that states no count cannot bound a page. The pre-existing
+    # coverage/drawing checks still apply, and the extraction execution seam
+    # (`verify_source_bytes_for_document`) refuses the document's own unproven count
+    # when the bytes are read — so nothing here invents a count or silently accepts
+    # one. A row WITH a count is bound exactly.
+    if identity.page_count is None:
+        return None
+    if total_pages is not None and total_pages != identity.page_count:
+        return (
+            "CONTINUATION_DOCUMENT_TOTAL_MISMATCH",
+            f"document {document_id!r} records {identity.page_count} page(s), but this "
+            f"project's coverage record was read as {total_pages}; the source may have "
+            "changed",
+        )
+    for page in pages:
+        failure = reviewed_page_failure(page, identity=identity, subject=subject)
+        if failure is not None:
+            code, _, detail = failure.partition(": ")
+            return (code, detail or failure)
+    return None
+
+
 def plan_continuation(
     project_id: str,
     storage_path: str,
@@ -1278,6 +1378,18 @@ def plan_continuation(
     if not decision.accepted:
         raise ContinuationRefused(decision.refusal_code, decision.detail)
 
+    # STAGE 51K6 — the ADDRESSED document's own page count bounds the window, before
+    # any read. An unscoped request keeps the pre-existing checks unchanged.
+    page_bound_failure = _document_page_bound_failure(
+        project_id, document_id,
+        (decision.window.first_page, decision.window.last_page),
+        total_pages=previous.total_pages,
+        subject=f"continuation window {decision.window.first_page}-"
+                f"{decision.window.last_page}",
+    )
+    if page_bound_failure is not None:
+        raise ContinuationRefused(*page_bound_failure)
+
     # Two records of the same fact must agree before either is added to: the
     # drawing set's counters and the coverage record are written from the same
     # measurement at every commit, so a disagreement means a commit was
@@ -1345,13 +1457,46 @@ def continue_pdf_extraction(
     drawing_set_id = plan.drawing_set["id"]
     drawing_id = plan.drawing["id"]
 
-    document_pages = page_count_of(filepath)
-    if document_pages is None or document_pages != previous.total_pages:
-        raise ContinuationRefused(
-            CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
-            f"the file at {storage_path!r} states {document_pages!r} page(s), but this drawing set "
-            f"has been read as {previous.total_pages} page(s); the source may have changed",
-        )
+    # Stage 51K3 — a continuation is held to the same identity checks as the initial
+    # extraction. When the lineage names a document, the bytes in hand are hashed and
+    # compared to that document's recorded hash and page count; a page count matching the
+    # coverage record is not evidence that the file is the same document. A retry takes the
+    # same path below.
+    lineage_document_id = document_id or plan.drawing.get("document_id")
+    if lineage_document_id:
+        try:
+            verified = verify_source_bytes_for_document(
+                project_id,
+                document_id=lineage_document_id,
+                payload=source_bytes(filepath),
+                storage_path=storage_path,
+                repository=repo,
+            )
+        except SourceByteVerificationRefused as refused:
+            raise ContinuationRefused(
+                refused.code, refused.statement) from None
+        except AnnotationExtractionRefused:
+            raise ContinuationRefused(
+                "EXTRACTION_SOURCE_BYTES_UNREADABLE",
+                "the source bytes could not be read, so no identity is claimed for this "
+                "continuation.",
+            ) from None
+        document_pages = verified.page_count
+        if document_pages != previous.total_pages:
+            raise ContinuationRefused(
+                CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
+                f"document {lineage_document_id!r} records {document_pages} page(s), but "
+                f"this drawing set has been read as {previous.total_pages} page(s); the "
+                "source and the record disagree.",
+            )
+    else:
+        document_pages = page_count_of(filepath)
+        if document_pages is None or document_pages != previous.total_pages:
+            raise ContinuationRefused(
+                CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
+                f"the file at {storage_path!r} states {document_pages!r} page(s), but this drawing set "
+                f"has been read as {previous.total_pages} page(s); the source may have changed",
+            )
 
     matcher = SectionMatcher()
     # The reference-data identity of the catalogue THIS matcher loaded, read once
@@ -1688,6 +1833,16 @@ def plan_retry(
         raise RetryRefused(decision.refusal_code, decision.detail)
     page_number = decision.page_number
 
+    # STAGE 51K6 — the ADDRESSED document's own page count bounds the retried page,
+    # before any download. An unscoped retry keeps the pre-existing checks unchanged.
+    page_bound_failure = _document_page_bound_failure(
+        project_id, document_id, (page_number,),
+        total_pages=coverage.total_pages,
+        subject=f"the retry of page {page_number}",
+    )
+    if page_bound_failure is not None:
+        raise RetryRefused(*page_bound_failure)
+
     # Two records of the same fact must agree before either is rewritten: a
     # retry re-states the drawing set's counters from the coverage record, so a
     # set whose counters are already stale would be repaired silently by it.
@@ -1767,13 +1922,44 @@ def retry_pdf_page(
     drawing_set_id = plan.drawing_set["id"]
     drawing_id = plan.drawing["id"]
 
-    document_pages = page_count_of(filepath)
-    if document_pages is None or document_pages != plan.coverage.total_pages:
-        raise RetryRefused(
-            CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
-            f"the file at {storage_path!r} states {document_pages!r} page(s), but this drawing set "
-            f"has been read as {plan.coverage.total_pages} page(s); the source may have changed",
-        )
+    # Stage 51K3 — a retry cannot bypass the identity checks the initial extraction
+    # applies. The bytes in hand must hash to the lineage document's recorded content hash
+    # and must state the document row's own page count; agreeing with the coverage record
+    # is not the same fact.
+    lineage_document_id = document_id or plan.drawing.get("document_id")
+    if lineage_document_id:
+        try:
+            verified = verify_source_bytes_for_document(
+                project_id,
+                document_id=lineage_document_id,
+                payload=source_bytes(filepath),
+                storage_path=storage_path,
+                repository=repo,
+            )
+        except SourceByteVerificationRefused as refused:
+            raise RetryRefused(refused.code, refused.statement) from None
+        except AnnotationExtractionRefused:
+            raise RetryRefused(
+                "EXTRACTION_SOURCE_BYTES_UNREADABLE",
+                "the source bytes could not be read, so no identity is claimed for this "
+                "retry.",
+            ) from None
+        document_pages = verified.page_count
+        if document_pages != plan.coverage.total_pages:
+            raise RetryRefused(
+                CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
+                f"document {lineage_document_id!r} records {document_pages} page(s), but "
+                f"this drawing set has been read as {plan.coverage.total_pages} page(s); "
+                "the source and the record disagree.",
+            )
+    else:
+        document_pages = page_count_of(filepath)
+        if document_pages is None or document_pages != plan.coverage.total_pages:
+            raise RetryRefused(
+                CONTINUATION_DOCUMENT_TOTAL_MISMATCH,
+                f"the file at {storage_path!r} states {document_pages!r} page(s), but this drawing set "
+                f"has been read as {plan.coverage.total_pages} page(s); the source may have changed",
+            )
 
     matcher = SectionMatcher()
     reference_identity = reference_data_projection(getattr(matcher, "reference_identity", None))

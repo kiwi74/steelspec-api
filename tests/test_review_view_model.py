@@ -83,6 +83,11 @@ from tests.test_review_contract_consumption import _all_scenarios
 SIX_ENGINEERING_FIELDS = (
     "connected_member_marks", "position", "plate", "holes", "location", "attachments",
 )
+# The two member-level fields an MVP member-review answer supplies. They are engineering
+# content (a human supplied them), so 7W labels them HUMAN_SUPPLEMENTED like any other
+# supplied field — which is why the resolved RP-0001's provenance carries eight fields,
+# not six. Neither is a member of ENGINEERING_FIELDS.
+MEMBER_REVIEW_PROVENANCE_FIELDS = ("member_lengths", "member_statuses")
 
 FORBIDDEN_ACTION_NAMES = (
     "APPROVE", "FORCE_AUTO", "FORCE_CONFIRM", "GENERATE", "VERIFY", "MARK_VERIFIED",
@@ -260,7 +265,7 @@ class TestReviewViewModel:
                 assert rendered.attention.label == "Needs attention"
                 assert {b.code for b in rendered.blockers} == ARKLES_BLOCKER_CODES
                 assert all(b.severity_label == "Blocking" for b in rendered.blockers)
-                assert len(rendered.tasks) == 8
+                assert len(rendered.tasks) == 9
                 assert [a.action for a in rendered.actions] == [ACTION_REVIEW, ACTION_RESOLVE]
                 assert [a.label for a in rendered.actions] == ["Review", "Resolve"]
                 # Identity: no connection identity yet, and none invented.
@@ -320,8 +325,11 @@ class TestReviewViewModel:
         assert rp1.output.output_label == "Generated"
         assert rp1.output.verification_status == VERIFICATION_STATUS_VERIFIED
         assert rp1.output.verification_label == "Verified"
-        # Provenance survives rendering with its human-readable labels.
-        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS)
+        # Provenance survives rendering with its human-readable labels — the six
+        # engineering fields plus the two fields the member-review answer supplied.
+        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS) + list(
+            MEMBER_REVIEW_PROVENANCE_FIELDS
+        )
         assert all(p.provenance == PROVENANCE_HUMAN_SUPPLEMENTED for p in rp1.provenance)
         assert all(p.provenance_label == "Human supplied" for p in rp1.provenance)
         assert "connection_id" not in {p.field for p in rp1.provenance}

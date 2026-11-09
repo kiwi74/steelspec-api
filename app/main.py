@@ -51,10 +51,14 @@ held here. The token is verified against the project's own PUBLIC JWKS — see
 key; the JWT signing secret is never read.
 
 A request that presents no verifiable token is refused before it reads anything
-(401), and an authenticated caller may only reach a project whose own `user_id` is
-their own subject (403) — the same `auth.uid() = user_id` rule the database
-already enforces in 37 row-level security policies, restated in code because this
-server talks to PostgreSQL with the service-role key, which bypasses RLS.
+(401). Under the approved M1.1 workspace model (M1.1.1), ANY authenticated
+SteelSpec workspace user may reach EVERY existing project: project assignments,
+invitations and individual ownership are not access barriers inside the
+workspace. The project row is still loaded by id and an unknown project is a 404,
+because the server talks to PostgreSQL with the service-role key (which bypasses
+RLS) and the existence check therefore has to hold here. The caller's own subject
+is still what every write records as the reviewer; it is never taken from a
+request, and it is never used to decide whether the project may be read.
 """
 
 from app.cad_engine.review_instance_coexistence import (
@@ -85,7 +89,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app.config import ALLOWED_ORIGINS, REVIEW_UI_ENABLED, SUPABASE_URL
 from app.storage_download import download_from_uploads
@@ -152,17 +156,84 @@ from app.production_connection_review import (
     ReviewInstanceRefused,
     build_workflow_review,
     render_workflow_review,
+    review_document_identity,
     review_documents,
     review_instance_for_read,
 )
 from app.production_review_wire import workflow_wire
-from app.production_document_ingest import ingest_documents
-from app.production_assembly_schedule import AssemblyEvidenceUnavailable
+from app.production_review.source_inventory import (
+    SOURCE_INVENTORY_CAPTURE_UNREADABLE,
+    SOURCE_INVENTORY_STORE_UNAVAILABLE,
+    SourceInventoryRefused,
+    build_source_inventory,
+)
+from app.production_clarifications import build_clarifications_dashboard
+from app.production_review.evidence_task_pack import build_evidence_task_pack
+from app.production_review.evidence_viewer import (
+    CROP_QUERY_FIELDS,
+    EVIDENCE_FIELD_CITATION,
+    EVIDENCE_SOURCE_TEXT,
+    EvidenceViewerRefused,
+    resolve_evidence_view,
+)
+from app.production_review.evidence_strip import resolve_evidence_strip
+from app.production_document_ingest import (
+    INGEST_REFUSED_PROJECT_OWNER_UNKNOWN,
+    ingest_documents,
+)
+from app.production_assembly_schedule import (
+    AssemblyEvidenceUnavailable,
+    ScheduleScopeRefused,
+    SOURCE_SCOPE_CONTENT_UNPROVEN,
+    SOURCE_SCOPE_DOCUMENT_NOT_RECORDED,
+    SOURCE_SCOPE_DOCUMENT_REQUIRED,
+    SOURCE_SCOPE_DRAWING_NUMBER_AMBIGUOUS,
+    SOURCE_SCOPE_DRAWING_NUMBER_UNSTATED,
+    SOURCE_SCOPE_LINEAGE_AMBIGUOUS,
+    SOURCE_SCOPE_LINEAGE_FOREIGN,
+    SOURCE_SCOPE_LINEAGE_INCONSISTENT,
+    SOURCE_SCOPE_PAGE_COUNT_UNPROVEN,
+    SOURCE_SCOPE_PAGE_INVALID,
+    SOURCE_SCOPE_PAGE_NOT_READABLE,
+    SOURCE_SCOPE_PAGE_NOT_RECORDED,
+    SOURCE_SCOPE_PAGE_OUT_OF_RANGE,
+    SOURCE_SCOPE_PAGES_REQUIRED,
+    SOURCE_SCOPE_REVISION_AMBIGUOUS,
+    SOURCE_SCOPE_REVISION_CONFLICT,
+    SOURCE_SCOPE_REVISION_UNSTATED,
+    SOURCE_SCOPE_STALE,
+    page_identities_for_document,
+)
 from app.production_shop_drawing_package import (
+    COMPONENT_DRAWING_MARK_NOT_STATED,
+    COMPONENT_DRAWING_PAGE_REFUSED,
+    COMPONENT_DRAWING_QUANTITY_CONFLICT,
+    COMPONENT_DRAWING_ROW_MISMATCH,
+    COMPONENT_DRAWING_SCOPE_FIELD_REFUSED,
+    COMPONENT_DRAWING_SCOPE_REQUIRED,
+    COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH,
+    COMPONENT_DRAWING_VERIFICATION_FAILED,
+    ComponentDrawingBundleRefused,
     PILOT_DATE,
     SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+    SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED,
+    SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED,
+    SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MALFORMED,
+    SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MISMATCH,
+    SHOP_DRAWING_PACKAGE_SOURCE_IDENTITY_VERIFICATION_FAILED,
     ShopDrawingPackageRefused,
+    build_component_drawing_bundle,
     build_shop_drawing_package,
+)
+from app.production_source_byte_identity import (
+    SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+    SOURCE_DOCUMENT_IDENTITY_UNBOUND,
+    SOURCE_DOCUMENT_IDENTITY_UNPROVEN,
+    SOURCE_DOCUMENT_LINEAGE_INCONSISTENT,
+    SOURCE_DOCUMENT_PAGE_COUNT_UNPROVEN,
+    SOURCE_DOCUMENT_PAGE_OUT_OF_RANGE,
+    SOURCE_DOCUMENT_PAGES_UNPROVEN,
+    SOURCE_DOCUMENT_STORAGE_PATH_ABSENT,
 )
 # M53 — the read-only welded-evidence composition. It lives beside main rather than inside
 # it so this module keeps taking no CAD-engine vocabulary (the J25/E2E boundary); the route
@@ -193,6 +264,22 @@ from app.cad_engine.project_workflow import (
     WorkflowStageFailureError,
 )
 from app.production_fabrication_artifact import ArtifactRefused
+from app.production_fabrication_artifact_access import (
+    FABRICATION_ARTIFACT_AMBIGUOUS,
+    FABRICATION_ARTIFACT_CONNECTION_MISMATCH,
+    FABRICATION_ARTIFACT_IDENTITY_REFUSED,
+    FABRICATION_ARTIFACT_INPUT_REFUSED,
+    FABRICATION_ARTIFACT_INSTANCE_INCONSISTENT,
+    FABRICATION_ARTIFACT_NOT_FOUND,
+    FABRICATION_ARTIFACT_NOT_GENERATED,
+    FABRICATION_ARTIFACT_NOT_VERIFIED,
+    FABRICATION_ARTIFACT_OBJECT_MISSING,
+    FABRICATION_ARTIFACT_PATH_REFUSED,
+    FABRICATION_ARTIFACT_SIGN_FAILED,
+    FABRICATION_ARTIFACT_STORAGE_UNAVAILABLE,
+    FabricationArtifactRefused,
+    resolve_and_sign,
+)
 from app.production_review.project_review_claim import ClaimRefused
 from app.production_review.project_workflow_resumption import (
     ResolutionTaskRefused,
@@ -204,6 +291,7 @@ from app.production_review_resolution import (
     RESOLUTION_REFUSED_BOLT_CALLOUT,
     RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
     RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME,
+    RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP,
     RESOLUTION_REFUSED_CONCURRENT_REVISION,
     RESOLUTION_REFUSED_INSTANCE_AMBIGUOUS,
     RESOLUTION_REFUSED_LOCATION_FRAME,
@@ -272,6 +360,38 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
+
+# ======================================================================================
+# Unhandled application failures — the CORS error path (M1 CORS remediation).
+#
+# Starlette installs an `Exception` handler on ServerErrorMiddleware, which is OUTSIDE
+# CORSMiddleware. The 500 it produces therefore never passes through the CORS middleware,
+# so the browser reports a missing Access-Control-Allow-Origin instead of the 500. This
+# handler is that 500's only CORS layer: it adds the header itself, for an EXACT
+# ALLOWED_ORIGINS match only. It does not normalise origins, interpret a wildcard, or
+# replace the existing CORSMiddleware for ordinary responses.
+#
+# The exception's own text, type and traceback stay on the operator stream. The client
+# receives one fixed SteelSpec sentence: no exception detail, credential, token or path.
+# ======================================================================================
+@app.exception_handler(Exception)
+async def unhandled_request_failure(request: Request, exc: Exception) -> JSONResponse:
+    """Convert an unhandled exception to a generic JSON 500 with CORS when allowed."""
+    logger.exception("SteelSpec API unhandled request failure")
+
+    headers: dict[str, str] = {}
+    origin = request.headers.get("origin")
+    if origin and origin in ALLOWED_ORIGINS:
+        headers["Access-Control-Allow-Origin"] = origin
+        headers["Vary"] = "Origin"
+
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "The SteelSpec service could not complete this request."},
+        headers=headers,
+    )
+
+
 # 7AO: mount the proven 7AN review UI under the real application as an
 # internal review surface. The UI stays a pure consumer (7AJ -> 7AK -> 7AM
 # -> pages) and its session layer is a deliberately temporary in-process
@@ -337,11 +457,14 @@ def require_reviewer(authorization: str | None = Header(default=None)):
 
 
 def _authorized_project(project_id: str, reviewer) -> dict:
-    """The project row this reviewer may see, or a refusal.
+    """The project row this authenticated workspace user may see, or a refusal.
 
     The rule is `app/production_review/authorization.py`'s, and this function adds
     nothing to it: it loads the row, asks the rule, and refuses with the rule's own
-    code. An unknown project is 404; a project this reviewer does not own is 403.
+    code. M1.1.1 removes the owner-only comparison — any authenticated workspace
+    member may reach any existing project — so the only project refusal here is an
+    unknown project (404). The row is still loaded first, which keeps the existence
+    check and gives the decision the actual project id it binds.
     """
     result = supabase.table("projects").select("*").eq("id", project_id).single().execute()
     project = result.data
@@ -411,7 +534,8 @@ def _safe_source_format_label(source_format) -> str:
     return "unrecognised"
 
 
-def run_extraction(project_id: str, storage_path: str, source_format: str, user_id: str):
+def run_extraction(project_id: str, storage_path: str, source_format: str, user_id: str,
+                   document_id: str | None = None):
     """
     Background task: download the file from Supabase Storage, run the
     appropriate parser, write results back to the DB, then generate
@@ -446,7 +570,8 @@ def run_extraction(project_id: str, storage_path: str, source_format: str, user_
             parse_dxf_and_save(tmp_path, project_id)
             build_and_store_report(project_id, user_id)
         elif source_format == "PDF":
-            parse_pdf_and_save(tmp_path, project_id, user_id, storage_path)
+            parse_pdf_and_save(
+                tmp_path, project_id, user_id, storage_path, document_id=document_id)
             build_and_store_report(project_id, user_id)
         elif source_format == "IFC":
             # IFC parsing (via IfcOpenShell) — not yet implemented in
@@ -658,6 +783,7 @@ def extract(project_id: str, background_tasks: BackgroundTasks,
         source.storage_path,
         project.get("source_format"),
         project["user_id"],
+        document_id=source.document_id,
     )
     return {"status": "extraction_started", "project_id": project_id}
 
@@ -833,10 +959,13 @@ def generate_report(project_id: str, reviewer=Depends(require_reviewer)):
 # no extraction: `POST /extract/{project_id}` remains the only thing that reads a document,
 # and it is addressed per document by the caller.
 #
-# WHAT THE CLIENT MAY NOT SAY. The project comes from the URL and the owner from the access
-# token, so a form carrying any field other than the files is refused BY NAME rather than
-# silently ignored — the same posture the resolution route takes, for the same reason: an
-# ignored field is a caller who believes they set something.
+# WHAT THE CLIENT MAY NOT SAY. The project comes from the URL, the caller from the access
+# token and the storage namespace from the project's RECORDED owner, so a form carrying any
+# field other than the files is refused BY NAME rather than silently ignored — the same
+# posture the resolution route takes, for the same reason: an ignored field is a caller who
+# believes they set something. Under M1.1.1 the caller need not be the project's owner; the
+# path uses the owner namespace anyway, so a workspace member's upload is readable through
+# the project's existing evidence surface.
 # ======================================================================================
 @app.post("/projects/{project_id}/documents")
 async def ingest_project_documents(
@@ -865,9 +994,9 @@ async def ingest_project_documents(
             status_code=422,
             detail=_route_refusal_detail(
                 "INGEST_REFUSED_UNEXPECTED_FIELD",
-                f"the request names {unexpected}. The project comes from the URL, the owner "
-                "from the access token, and the storage path is composed server-side — none "
-                "of them is ever taken from a caller.",
+                f"the request names {unexpected}. The project comes from the URL, the caller "
+                "from the access token, and the storage path is composed server-side from "
+                "the project's recorded owner — none of them is ever taken from a caller.",
             ),
         )
     if not files:
@@ -880,11 +1009,24 @@ async def ingest_project_documents(
 
     payloads = [(upload.filename, await upload.read()) for upload in files]
 
+    # M1.1.1 — the namespace is the project's RECORDED owner, never the caller. Any
+    # authenticated workspace member may ingest into any project, but the object still
+    # belongs to the project's existing namespace so its evidence surface and storage
+    # readers keep finding it. The caller's identity is not substituted, and no request
+    # body can move the prefix.
+    storage_owner_id = project.get("user_id")
+    if not isinstance(storage_owner_id, str) or not storage_owner_id.strip():
+        raise HTTPException(
+            status_code=409,
+            detail=_route_refusal_detail(
+                INGEST_REFUSED_PROJECT_OWNER_UNKNOWN,
+                "this project records no owner, so it has no storage namespace this route "
+                "may file a document under; the caller's own id is never substituted.",
+            ),
+        )
+
     outcomes = ingest_documents(
-        # The owner is the authorized caller, which `_authorized_project` has just proven is
-        # this project's own owner — so the storage prefix these objects are filed under is
-        # the one the deployed browser policies require, and no request body can move it.
-        owner_id=reviewer.user_id,
+        owner_id=storage_owner_id,
         project_id=project["id"],
         files=payloads,
     )
@@ -924,6 +1066,10 @@ def _bound_review(project_id: str, project_row: dict, reviewer):
         identity=reviewer,
         record=record,
         decision=authorize_project(reviewer, project_row),
+        # M1.1.1 — the project's RECORDED owner is the storage namespace. The
+        # caller may be a different workspace member, and using the caller's id
+        # here would file artifacts where this project's readers do not look.
+        storage_owner_id=project_row.get("user_id"),
     )
 
 
@@ -1025,6 +1171,28 @@ def _review_document_scope(project_id: str, document_id: str | None) -> str | No
     return document_id
 
 
+def _review_document_identity_for(project_id: str, document_id: str | None):
+    """The authoritative identity of the review's document, or None when unscoped.
+
+    STAGE 51K6. This is the SAME document `_review_document_scope` just admitted;
+    the read states the facts the resolution binds against (the row's page count,
+    recorded hash, revision label and linked drawings). A named document whose row
+    cannot be read is refused here rather than resolved without it.
+    """
+    if document_id is None:
+        return None
+    identity = review_document_identity(project_id, document_id)
+    if identity is None:
+        raise HTTPException(
+            status_code=404,
+            detail=_route_refusal_detail(
+                "REVIEW_DOCUMENT_UNKNOWN",
+                f"document {document_id!r} is not a source document of project {project_id!r}",
+            ),
+        )
+    return identity
+
+
 def _review_instance_scope(project_id: str, document_id: str | None) -> str | None:
     """The review instance the READ is about, once the document is known to be this project's.
 
@@ -1113,10 +1281,19 @@ def production_review_read(
     # The same instance scope the page route resolves, from the same helper, so the page and
     # its JSON twin cannot read two different chains.
     review_instance_id = _review_instance_scope(project_id, document_id)
+    # The recorded per-page drawing identity for the ONE document this read is scoped to.
+    # It is read only after authorization and the project's own document check, and it is
+    # the same capture mapping the source-scope resolver uses. No unscoped request gets it:
+    # there is no single document whose pages could honestly be stated.
+    page_captures = (
+        page_identities_for_document(project_id, document_id)
+        if document_id is not None else None
+    )
+    review = build_workflow_review(
+        project_id, document_id=document_id, review_instance_id=review_instance_id
+    )
     return workflow_wire(
-        build_workflow_review(
-            project_id, document_id=document_id, review_instance_id=review_instance_id
-        ),
+        review,
         # The project's own documents, so the client can be TOLD which one a review is about
         # rather than the reconstruction having to choose between them.
         documents=review_documents(project_id),
@@ -1125,6 +1302,599 @@ def production_review_read(
         # this response already passed; a project with none, or with more than one, states
         # that rather than being given a frame.
         coordinate_frame=current_frame_wire(project_id),
+        page_captures=page_captures,
+        # N1 — the member context the section-identity action addresses, composed from the
+        # reconstruction this read already performed. Additive: a caller that does not read
+        # it is unaffected. `getattr` because existing tests compose a duck-typed double.
+        members=getattr(review, "members", ()),
+    )
+
+
+# ======================================================================================
+# M1.40 — THE PROJECT'S SOURCE INVENTORY.
+#
+# A real drawing package is SEVERAL source documents, while every existing review
+# surface is deliberately per-document: the reconstruction refuses a project whose
+# readings belong to more than one document, because choosing one is a human
+# lifecycle decision. This route answers the package-level question that refusal
+# leaves open, WITHOUT choosing anything: for every source document, what it is,
+# which of its readings is the lineage, what was read, what failed to parse, and
+# every AI connection candidate with the review report's own missing fields and
+# issues. Candidates are never merged across documents and no recorded human
+# decision is applied.
+#
+# READ-ONLY. No claim, revision, artifact, working directory, storage read or write.
+# ======================================================================================
+def _status_for_source_inventory_refusal(code: str) -> int:
+    """The status a named source-inventory refusal is answered with."""
+    if code == SOURCE_INVENTORY_STORE_UNAVAILABLE:
+        return 503
+    if code == SOURCE_INVENTORY_CAPTURE_UNREADABLE:
+        return 409
+    return 422
+
+
+@app.get("/production/review/{project_id}/source-inventory")
+def production_source_inventory(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's whole source inventory, as structured JSON.
+
+    Authentication and project authorisation happen first, from this request's own
+    credential. The route takes NO selector: the inventory is about the whole project,
+    and a caller cannot name a document, a drawing, a path or a bucket. It writes
+    nothing and promotes nothing; `fabrication_ready` and `engineering_approval` are
+    hard False in the response.
+    """
+    _authorized_project(project_id, reviewer)
+    if request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "SOURCE_INVENTORY_INPUT_REFUSED",
+                "the source inventory takes no query field: it states the whole "
+                "authorized project, and a caller cannot select a document, drawing, "
+                "path or bucket.",
+            ),
+        )
+    try:
+        inventory = build_source_inventory(project_id)
+    except SourceInventoryRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_source_inventory_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=inventory.to_response(),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ======================================================================================
+# H11A — THE READ-ONLY PROJECT CLARIFICATIONS DASHBOARD.
+#
+# One project-level read, authorized exactly as the review routes are: authenticated
+# from this request's own credential, then admitted by the workspace-access rule
+# (M1.1.1: any authenticated workspace member may read any existing project).
+# It composes the EXISTING source inventory and states what that inventory already
+# reports as missing, blocking, awaiting confirmation or possibly duplicated. It
+# creates no clarification record, records no response, applies no decision, writes
+# nothing and exposes no storage path. Every item is marked derived/read-only and
+# every authority is marked NOT_RECORDED because the existing data records none.
+# ======================================================================================
+@app.get("/production/clarifications/{project_id}")
+def production_clarifications_dashboard(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's read-only clarification dashboard.
+
+    Authentication and workspace access are settled before anything is read. The
+    route takes no selector: the dashboard is about the whole authorized project,
+    and a caller cannot name a document, path, bucket or role. The composition is
+    the existing source inventory, plus a presentation of its own reported gaps.
+    """
+    project = _authorized_project(project_id, reviewer)
+    if request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "CLARIFICATIONS_INPUT_REFUSED",
+                "the clarifications dashboard takes no query field: it states the "
+                "whole authorized project, and a caller cannot select a document, "
+                "drawing, path, bucket or respondent.",
+            ),
+        )
+    try:
+        dashboard = build_clarifications_dashboard(
+            project_id, project_row=project)
+    except SourceInventoryRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_source_inventory_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=dashboard,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ======================================================================================
+# M1.41 — THE EVIDENCE-CITED REVIEWER TASK PACK.
+#
+# The SAME inventory shape with one `evidence` block added per candidate: the exact
+# J28 annotation occurrences on that candidate's page (coordinates, run, extractor
+# version, source SHA), any recorded J66 citations that name the SAME document and
+# package id, and the genuine 7AC task set with each task's own field/answer mapping.
+# It writes nothing, applies no decision, groups tasks only over identical source
+# addresses, and keeps `engineering_approval`/`fabrication_ready` hard False.
+# ======================================================================================
+@app.get("/production/review/{project_id}/source-inventory/evidence")
+def production_evidence_task_pack(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's evidence-cited reviewer task pack.
+
+    Authorisation first, from this request's own credential. The route takes NO
+    selector. The evidence layer is read-only: no claim, revision, artifact, storage
+    read/write or engineering decision.
+    """
+    _authorized_project(project_id, reviewer)
+    if request.query_params:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_TASK_PACK_INPUT_REFUSED",
+                "the evidence task pack takes no query field: it states the whole "
+                "authorized project, and a caller cannot select a document, drawing, "
+                "candidate, path or bucket.",
+            ),
+        )
+    try:
+        pack = build_evidence_task_pack(project_id)
+    except SourceInventoryRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_source_inventory_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=pack.to_response(),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ======================================================================================
+# M1.42 — THE COORDINATE-ANCHORED EVIDENCE VIEWER.
+#
+# One recorded J28 occurrence (or the J66 citation naming it) → one bounded crop of
+# the REAL source page, rendered by the EXISTING `render_region_to_png`. The request
+# names only the occurrence's own primary key; it cannot name a document, path, bucket
+# or output file. The document is resolved from the drawing's own `document_id`, the
+# bytes are read through the existing bounded uploads downloader and hash-checked, and
+# nothing is written. A crop is never an engineering interpretation or approval.
+# ======================================================================================
+_CROP_REQUIRED_FIELDS = ("drawing_id", "page_number", "analysis_run_id",
+                         "annotation_x", "annotation_y")
+
+
+def _parse_crop_query(request: Request) -> dict:
+    """The crop selector, or the refusal that answers it. No caller-named path."""
+    pairs = request.query_params.multi_items()
+    unknown = sorted({key for key, _ in pairs} - CROP_QUERY_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                f"the evidence viewer names only {sorted(CROP_QUERY_FIELDS)}; it never "
+                f"names a document, path, bucket or output (unexpected: {unknown}).",
+            ),
+        )
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    "EVIDENCE_VIEWER_INPUT_REFUSED",
+                    f"query field {key!r} is named more than once; one evidence item "
+                    "has one address.",
+                ),
+            )
+        seen.add(key)
+    if request.headers.get("content-length") not in (None, "0"):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "the evidence viewer accepts query selectors only; a request body is "
+                "not an evidence address.",
+            ),
+        )
+    params = request.query_params
+    missing = [name for name in _CROP_REQUIRED_FIELDS if not params.get(name)]
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                f"the evidence address is missing {missing}.",
+            ),
+        )
+    try:
+        page_number = int(params["page_number"])
+        annotation_x = float(params["annotation_x"])
+        annotation_y = float(params["annotation_y"])
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "page_number must be an integer and the coordinates finite numbers.",
+            ),
+        ) from error
+    if page_number < 1:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "page_number must be a positive integer.",
+            ),
+        )
+    kind = params.get("evidence_kind") or EVIDENCE_SOURCE_TEXT
+    selector = {
+        "evidence_kind": kind,
+        "drawing_id": params["drawing_id"],
+        "page_number": page_number,
+        "analysis_run_id": params["analysis_run_id"],
+        "annotation_x": annotation_x,
+        "annotation_y": annotation_y,
+    }
+    citation_fields = ("review_revision", "review_package_id", "field_name",
+                       "ordinal")
+    if kind == EVIDENCE_SOURCE_TEXT and any(params.get(name) for name in citation_fields):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "a SOURCE_TEXT view takes no citation selector; the caller does not "
+                "silently set a value the viewer would ignore.",
+            ),
+        )
+    if kind == EVIDENCE_FIELD_CITATION:
+        missing_citation = [name for name in citation_fields if not params.get(name)]
+        if missing_citation:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    "EVIDENCE_VIEWER_INPUT_REFUSED",
+                    f"a FIELD_CITATION view is missing {missing_citation}.",
+                ),
+            )
+        try:
+            selector["review_revision"] = int(params["review_revision"])
+            selector["ordinal"] = int(params["ordinal"])
+        except (TypeError, ValueError) as error:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    "EVIDENCE_VIEWER_INPUT_REFUSED",
+                    "review_revision and ordinal must be integers.",
+                ),
+            ) from error
+        if selector["review_revision"] < 0 or selector["ordinal"] < 1:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    "EVIDENCE_VIEWER_INPUT_REFUSED",
+                    "review_revision must be >= 0 and ordinal >= 1.",
+                ),
+            )
+        selector["review_package_id"] = params["review_package_id"]
+        selector["field_name"] = params["field_name"]
+    return selector
+
+
+def _status_for_evidence_viewer_refusal(code: str) -> int:
+    if code in ("EVIDENCE_VIEWER_INPUT_REFUSED",
+                "EVIDENCE_VIEWER_COORDINATE_OUT_OF_PAGE",
+                "EVIDENCE_VIEWER_STRIP_LIMIT"):
+        return 422
+    if code == "EVIDENCE_VIEWER_EVIDENCE_NOT_FOUND":
+        return 404
+    if code in (
+        "EVIDENCE_VIEWER_EVIDENCE_AMBIGUOUS",
+        "EVIDENCE_VIEWER_DOCUMENT_UNRESOLVED",
+        "EVIDENCE_VIEWER_DOCUMENT_MISMATCH",
+        "EVIDENCE_VIEWER_LINEAGE_AMBIGUOUS",
+        "EVIDENCE_VIEWER_LINEAGE_NOT_SELECTED",
+        "EVIDENCE_VIEWER_SOURCE_BYTES_MISMATCH",
+        "EVIDENCE_VIEWER_PAGE_MISMATCH",
+        "EVIDENCE_VIEWER_COORDINATE_FRAME_UNSUPPORTED",
+        "EVIDENCE_VIEWER_PAGE_ROTATED_UNSUPPORTED",
+    ):
+        return 409
+    if code in ("EVIDENCE_VIEWER_SOURCE_UNAVAILABLE",
+                "EVIDENCE_VIEWER_STORE_UNAVAILABLE"):
+        return 503
+    return 500
+
+
+@app.get("/production/review/{project_id}/source-inventory/evidence/crop")
+def production_evidence_crop(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One recorded evidence address rendered as a bounded source-page crop.
+
+    Authentication and project authorisation happen first, from this request's own
+    credential. The selector is the occurrence's own primary key; the document is
+    derived from the drawing, never named by the caller. The response carries a
+    base64 PNG plus the exact address, page facts, crop rectangle and association
+    state. It writes nothing and is not engineering approval.
+    """
+    project = _authorized_project(project_id, reviewer)
+    selector = _parse_crop_query(request)
+    try:
+        view = resolve_evidence_view(
+            project_id, owner_id=project["user_id"], **selector,
+        )
+    except EvidenceViewerRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_evidence_viewer_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=view.to_response(),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ======================================================================================
+# M1.43 — THE ONE-PAGE EVIDENCE STRIP.
+#
+# The page's AUTHORITATIVE J28 occurrences, each independently rendered from ONE
+# source download, ONE page-facts read and ONE local temporary PDF. Selection is the
+# explicit drawing + page in the query; the caller never names a document, path,
+# bucket, coordinate or output. A refused item carries no crop. Read-only.
+# ======================================================================================
+_STRIP_QUERY_FIELDS = frozenset({"drawing_id", "page_number"})
+
+
+def _parse_strip_query(request: Request) -> tuple[str, int]:
+    pairs = request.query_params.multi_items()
+    unknown = sorted({key for key, _ in pairs} - _STRIP_QUERY_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                f"the evidence strip names only drawing_id and page_number; it never "
+                f"names a document, coordinate, path, bucket or output "
+                f"(unexpected: {unknown}).",
+            ),
+        )
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    "EVIDENCE_VIEWER_INPUT_REFUSED",
+                    f"query field {key!r} is named more than once; one strip is one "
+                    "drawing and one page.",
+                ),
+            )
+        seen.add(key)
+    if request.headers.get("content-length") not in (None, "0"):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "the evidence strip accepts query selectors only; a request body is "
+                "not a page selection.",
+            ),
+        )
+    params = request.query_params
+    missing = [name for name in ("drawing_id", "page_number") if not params.get(name)]
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                f"the strip selection is missing {missing}.",
+            ),
+        )
+    try:
+        page_number = int(params["page_number"])
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "page_number must be an integer.",
+            ),
+        ) from error
+    if page_number < 1:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                "EVIDENCE_VIEWER_INPUT_REFUSED",
+                "page_number must be a positive integer.",
+            ),
+        )
+    return params["drawing_id"], page_number
+
+
+@app.get("/production/review/{project_id}/source-inventory/evidence/strip")
+def production_evidence_strip(
+    project_id: str,
+    request: Request,
+    reviewer=Depends(require_reviewer),
+):
+    """One authorized project's selected page, as an evidence strip.
+
+    Authentication and project authorisation happen first. The selector is exactly
+    one drawing and one page; the document, source bytes and lineage are derived by
+    the same rules as M1.42. Nothing is written and nothing is engineering approval.
+    """
+    project = _authorized_project(project_id, reviewer)
+    drawing_id, page_number = _parse_strip_query(request)
+    try:
+        strip = resolve_evidence_strip(
+            project_id, owner_id=project["user_id"], drawing_id=drawing_id,
+            page_number=page_number,
+        )
+    except EvidenceViewerRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_evidence_viewer_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=strip.to_response(),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+# ======================================================================================
+# M1.38 — AUTHENTICATED, PROJECT-SCOPED FABRICATION ARTIFACT ACCESS.
+#
+# One read-only route: authenticate, authorise the project, resolve the recorded
+# review item at the named revision/package, derive the object path from the
+# RECORDED identifiers (never from the caller), and mint a short-lived signed URL
+# with the server's storage client. It writes nothing: no upload, delete, bucket,
+# policy, database row, migration, pointer or approval.
+#
+# The live `connection_review_items` table does not carry M67H's durable columns,
+# so the reference basis is the recorded review item itself plus the deterministic
+# path the uploader already uses. The project-level `fab_drawings_pdf_path` pointer
+# is a last-write convenience and is deliberately not used.
+# ======================================================================================
+_FABRICATION_ARTIFACT_QUERY_FIELDS = frozenset({
+    "review_revision", "review_package_id", "connection_id",
+})
+
+
+def _refuse_unknown_fabrication_artifact_query(request: Request) -> None:
+    """Query-only, exact-name contract. No caller names a path, bucket or key."""
+    unknown = sorted(
+        {key for key, _ in request.query_params.multi_items()}
+        - _FABRICATION_ARTIFACT_QUERY_FIELDS
+    )
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                FABRICATION_ARTIFACT_INPUT_REFUSED,
+                f"the request names query field(s) {unknown}; artifact access names "
+                "only review_revision, review_package_id and connection_id. It never "
+                "names a storage path, bucket or key.",
+            ),
+        )
+    for key in _FABRICATION_ARTIFACT_QUERY_FIELDS:
+        if len(request.query_params.getlist(key)) > 1:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    FABRICATION_ARTIFACT_INPUT_REFUSED,
+                    f"query field {key!r} is named more than once; one artifact is "
+                    "resolved from one revision and one package.",
+                ),
+            )
+    if request.headers.get("content-length") not in (None, "0"):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                FABRICATION_ARTIFACT_INPUT_REFUSED,
+                "the artifact-access route accepts query selectors only; a request "
+                "body is not an artifact reference.",
+            ),
+        )
+
+
+def _status_for_fabrication_artifact_refusal(code: str) -> int:
+    """The status a named artifact-access refusal is answered with."""
+    if code in (FABRICATION_ARTIFACT_NOT_FOUND, FABRICATION_ARTIFACT_OBJECT_MISSING):
+        return 404
+    if code in (
+        FABRICATION_ARTIFACT_AMBIGUOUS,
+        FABRICATION_ARTIFACT_CONNECTION_MISMATCH,
+        FABRICATION_ARTIFACT_NOT_GENERATED,
+        FABRICATION_ARTIFACT_NOT_VERIFIED,
+        FABRICATION_ARTIFACT_INSTANCE_INCONSISTENT,
+        FABRICATION_ARTIFACT_IDENTITY_REFUSED,
+    ):
+        return 409
+    if code == FABRICATION_ARTIFACT_PATH_REFUSED:
+        return 500
+    if code in (
+        FABRICATION_ARTIFACT_STORAGE_UNAVAILABLE,
+        FABRICATION_ARTIFACT_SIGN_FAILED,
+    ):
+        return 503
+    return 422
+
+
+@app.get("/production/review/{project_id}/fabrication-artifact")
+def production_fabrication_artifact_access(
+    project_id: str,
+    request: Request,
+    review_revision: int = Query(..., ge=0),
+    review_package_id: str = Query(..., min_length=1),
+    connection_id: str | None = Query(default=None),
+    reviewer=Depends(require_reviewer),
+):
+    """One authorised project's generated fabrication PDF as a short-lived URL.
+
+    Authentication and project authorisation happen first, from this request's own
+    credential. The selector names a recorded review revision and package; the
+    server resolves the project's own row and derives the durable object path from
+    the identifiers that row records. A caller cannot name a path, bucket or key.
+
+    The response carries no storage path and no credential. It is a generated
+    artifact, not engineering approval and not fabrication release.
+    """
+    project = _authorized_project(project_id, reviewer)
+    _refuse_unknown_fabrication_artifact_query(request)
+    try:
+        payload = resolve_and_sign(
+            project_row=project,
+            review_revision=review_revision,
+            review_package_id=review_package_id,
+            connection_id=connection_id,
+        )
+    except FabricationArtifactRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_fabrication_artifact_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -1132,9 +1902,11 @@ def production_review_read(
 # M53 — AUTHENTICATED, READ-ONLY WELDED REVIEW EVIDENCE.
 #
 # The durable record M51A/M52D write is read back through the SAME application identity and
-# project-authorization rule every other production review route uses. This route writes
-# nothing: no claim, no revision, no review decision, no fabrication pointer, no acceptance.
-# It does not acquire the project review claim because a read has nothing to protect.
+# workspace-access rule every other production review route uses. M1.1.1: any authenticated
+# workspace member may read evidence recorded by another member; the record's own reviewer
+# id is returned verbatim and remains the audit identity. This route writes nothing: no
+# claim, no revision, no review decision, no fabrication pointer, no acceptance. It does not
+# acquire the project review claim because a read has nothing to protect.
 # ======================================================================================
 @app.get("/production/review/{project_id}/connections/{package_id}/welded-evidence")
 def production_welded_evidence_read(
@@ -1145,20 +1917,26 @@ def production_welded_evidence_read(
 ):
     """One authorized project's durable welded review evidence, reconstructed read-only.
 
-    The project is authorized from THIS request's own credential before anything is read,
-    exactly as the review routes are. The evidence is then fetched by the exact project,
-    revision and package; the repository rechecks the bytes, the persisted answer, the
-    reviewer binding and the M48 geometry/drawing verification. Nothing here writes, claims,
-    uploads or sets an acceptance.
+    The caller is authenticated and the project is authorized from THIS request's own
+    credential before anything is read, exactly as the review routes are. The evidence is
+    then fetched by the exact project, revision and package; the repository rechecks the
+    bytes, the persisted answer, the recorded reviewer identity and the M48
+    geometry/drawing verification. Under M1.1.1 the caller need not be the recorded
+    reviewer — any authenticated workspace member may read the evidence — and nothing here
+    re-labels the auditor on the record. Nothing here writes, claims, uploads or sets an
+    acceptance.
     """
     _authorized_project(project_id, reviewer)
     outcome = read_welded_review_evidence(
         project_id,
         review_revision,
         package_id,
-        # The recorded reviewer is the one this request was authenticated as. A record naming
-        # another reviewer is a conflict, never something this route re-labels.
-        reviewer.user_id,
+        # M1.1.1 — the caller is an authenticated workspace member, not necessarily the
+        # reviewer who recorded this evidence. Passing the caller's id here would refuse
+        # every cross-member read, so no caller binding is asserted on read. The record's
+        # OWN reviewer id is still read from the row, returned verbatim and never
+        # re-labelled; it is audit identity, not an access predicate.
+        None,
     )
     if outcome.response is not None:
         return outcome.response
@@ -1190,7 +1968,9 @@ def production_welded_evidence_artifact(
         project_id,
         review_revision,
         package_id,
-        reviewer.user_id,
+        # M1.1.1 — same rule as the metadata read: workspace members may read evidence
+        # recorded by another member; the recorded reviewer stays in the record verbatim.
+        None,
     )
     if outcome.content is not None and outcome.filename is not None:
         return Response(
@@ -1295,10 +2075,297 @@ def _shop_drawing_package_date(project: dict) -> datetime.date:
     return PILOT_DATE
 
 
+#: A selector that names no record of THIS project. Foreign and unknown ids get the same
+#: 404 shape, so the route is not an existence oracle across projects.
+_SHOP_DRAWING_LOOKUP_REFUSALS = frozenset({
+    SOURCE_SCOPE_DOCUMENT_NOT_RECORDED,
+    SOURCE_SCOPE_PAGE_NOT_RECORDED,
+})
+
+#: Identity/evidence conditions the project's own records cannot prove. These are project
+#: state, not caller-claim errors, so they are 409 rather than 422.
+_SHOP_DRAWING_EVIDENCE_REFUSALS = frozenset({
+    SOURCE_SCOPE_CONTENT_UNPROVEN,
+    SOURCE_SCOPE_LINEAGE_AMBIGUOUS,
+    SOURCE_SCOPE_LINEAGE_FOREIGN,
+    SOURCE_SCOPE_PAGE_NOT_READABLE,
+    SOURCE_SCOPE_DRAWING_NUMBER_UNSTATED,
+    SOURCE_SCOPE_DRAWING_NUMBER_AMBIGUOUS,
+    SOURCE_SCOPE_REVISION_UNSTATED,
+    SOURCE_SCOPE_REVISION_AMBIGUOUS,
+    SOURCE_SCOPE_REVISION_CONFLICT,
+    SOURCE_SCOPE_PAGE_COUNT_UNPROVEN,
+    SOURCE_SCOPE_PAGE_OUT_OF_RANGE,
+    SOURCE_SCOPE_LINEAGE_INCONSISTENT,
+    SOURCE_SCOPE_STALE,
+    SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MISMATCH,
+    SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MALFORMED,
+    SOURCE_DOCUMENT_IDENTITY_UNBOUND,
+    SOURCE_DOCUMENT_IDENTITY_UNPROVEN,
+    SOURCE_DOCUMENT_PAGE_COUNT_UNPROVEN,
+    SOURCE_DOCUMENT_PAGES_UNPROVEN,
+    SOURCE_DOCUMENT_PAGE_OUT_OF_RANGE,
+    SOURCE_DOCUMENT_LINEAGE_INCONSISTENT,
+    SOURCE_DOCUMENT_STORAGE_PATH_ABSENT,
+    SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+})
+
+
+#: A server-side artifact that cannot verify is not the caller's mistake.
+_SHOP_DRAWING_SERVER_FAULTS = frozenset({
+    SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED,
+    SHOP_DRAWING_PACKAGE_SOURCE_IDENTITY_VERIFICATION_FAILED,
+})
+
+
+def _status_for_shop_drawing_refusal(code: str) -> int:
+    """The status a shop-drawing refusal is answered with, by the refusal's own kind."""
+    if code in _SHOP_DRAWING_SERVER_FAULTS:
+        return 500
+    if code in _SHOP_DRAWING_LOOKUP_REFUSALS:
+        return 404
+    if code in _SHOP_DRAWING_EVIDENCE_REFUSALS:
+        return 409
+    return 422
+
+
+def _refuse_unknown_shop_drawing_query(request: Request) -> None:
+    """Query-only, exact-name contract. Nothing outside the selector set is accepted.
+
+    FastAPI ignores undeclared query parameters; a caller could then believe a revision,
+    drawing number or hash constrained the result when it did not. The allow-list makes
+    that a named refusal instead.
+    """
+    allowed = {"assembly", "document_id", "page"}
+    unknown = sorted({key for key, _ in request.query_params.multi_items()} - allowed)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED,
+                f"the request names query field(s) {unknown}; a source scope names only "
+                "document_id and page, and every identity field is resolved from the "
+                "project's own records.",
+            ),
+        )
+    for key in ("document_id", "page"):
+        if len(request.query_params.getlist(key)) > 1:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED,
+                    f"query field {key!r} is named more than once; a scope names one "
+                    "document and one page.",
+                ),
+            )
+    if request.headers.get("content-length") not in (None, "0"):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED,
+                "the shop-drawing route accepts query selectors only; a request body is "
+                "not a source scope.",
+            ),
+        )
+
+
+def _shop_drawing_source_scope(document_id: str | None, page: str | None):
+    """The two-field lookup selector, or None for the unchanged project-wide request.
+
+    PRESENCE, not truthiness, declares a scope: a blank document or a missing page is a
+    refusal, never a silent fall back to the project-wide package.
+    """
+    if document_id is None and page is None:
+        return None
+    if document_id is None or not document_id.strip():
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SOURCE_SCOPE_DOCUMENT_REQUIRED,
+                "a source-scoped request must name the project document it selects; the "
+                "document is never inferred and a page alone cannot widen the read.",
+            ),
+        )
+    if page is None:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SOURCE_SCOPE_PAGES_REQUIRED,
+                "a source-scoped request must name at least one recorded page.",
+            ),
+        )
+    try:
+        page_number = int(page)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SOURCE_SCOPE_PAGE_INVALID,
+                "the selected page must be a positive integer.",
+            ),
+        ) from None
+    if page_number < 1:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                SOURCE_SCOPE_PAGE_INVALID,
+                "the selected page must be a positive integer.",
+            ),
+        )
+    return {"document_id": document_id.strip(), "page_numbers": (page_number,)}
+
+
+# --------------------------------------------------------------------------------------
+# A007 COMPONENT DRAWINGS — one source-scoped envelope sheet, never a package.
+# --------------------------------------------------------------------------------------
+#: A selector that names no record of THIS project, or a mark the server cannot state.
+_COMPONENT_DRAWING_LOOKUP_REFUSALS = _SHOP_DRAWING_LOOKUP_REFUSALS | frozenset({
+    COMPONENT_DRAWING_MARK_NOT_STATED,
+})
+
+#: Identity/evidence conditions the project's records cannot prove — 409, not a caller typo.
+_COMPONENT_DRAWING_EVIDENCE_REFUSALS = _SHOP_DRAWING_EVIDENCE_REFUSALS | frozenset({
+    COMPONENT_DRAWING_QUANTITY_CONFLICT,
+    COMPONENT_DRAWING_ROW_MISMATCH,
+    COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH,
+})
+
+#: A server-side artifact that cannot verify is not the caller's mistake.
+_COMPONENT_DRAWING_SERVER_FAULTS = frozenset({
+    COMPONENT_DRAWING_VERIFICATION_FAILED,
+})
+
+
+def _status_for_component_drawing_refusal(code: str) -> int:
+    """The status a component-drawing refusal is answered with, by its own kind."""
+    if code in _COMPONENT_DRAWING_SERVER_FAULTS:
+        return 500
+    if code in _COMPONENT_DRAWING_LOOKUP_REFUSALS:
+        return 404
+    if code in _COMPONENT_DRAWING_EVIDENCE_REFUSALS:
+        return 409
+    return 422
+
+
+def _refuse_unknown_component_query(request: Request) -> None:
+    """Query-only, exact-name contract: a component request names document_id and page.
+
+    FastAPI ignores undeclared query parameters; a caller could then believe a hash, a
+    revision, a drawing number or an assembly constrained the result when it did not.
+    """
+    allowed = {"document_id", "page"}
+    unknown = sorted({key for key, _ in request.query_params.multi_items()} - allowed)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                COMPONENT_DRAWING_SCOPE_FIELD_REFUSED,
+                f"the request names query field(s) {unknown}; a component drawing names "
+                "only document_id and page, and every identity field is resolved from "
+                "the project's own records.",
+            ),
+        )
+    for key in ("document_id", "page"):
+        if len(request.query_params.getlist(key)) > 1:
+            raise HTTPException(
+                status_code=422,
+                detail=_route_refusal_detail(
+                    COMPONENT_DRAWING_SCOPE_FIELD_REFUSED,
+                    f"query field {key!r} is named more than once; a component drawing "
+                    "names one document and one page.",
+                ),
+            )
+    if request.headers.get("content-length") not in (None, "0"):
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                COMPONENT_DRAWING_SCOPE_FIELD_REFUSED,
+                "the component-drawing route accepts query selectors only; a request "
+                "body is not a source scope.",
+            ),
+        )
+
+
+@app.get("/production/review/{project_id}/component-drawings/{mark}")
+def production_component_drawing(
+    project_id: str,
+    mark: str,
+    request: Request,
+    document_id: str | None = Query(default=None),
+    page: str | None = Query(default=None),
+    reviewer=Depends(require_reviewer),
+):
+    """One verified A007 envelope component sheet as a downloadable ZIP.
+
+    Authenticated and project-authorized before anything is read. The caller names a
+    mark, a document and a page; the document's content SHA-256, drawing number, revision
+    and page count are resolved from the project's own records and must equal the
+    verified A007 source identity. A caller-supplied hash is never accepted as proof.
+
+    The ZIP holds the component PDF and its component manifest only. It is NOT either
+    shop-drawing package, contains no member sheets and releases nothing project-wide.
+    PL038 is refused (quantity 2 vs 1 + 1, unsettled); unknown marks are not stated.
+    """
+    project = _authorized_project(project_id, reviewer)
+    _refuse_unknown_component_query(request)
+    source_scope = _shop_drawing_source_scope(document_id, page)
+    if source_scope is None:
+        raise HTTPException(
+            status_code=422,
+            detail=_route_refusal_detail(
+                COMPONENT_DRAWING_SCOPE_REQUIRED,
+                "a component drawing must name the project document and page it is "
+                "scoped to; the source identity is never inferred.",
+            ),
+        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="steelspec-component-drawing-") as directory:
+            bundle = build_component_drawing_bundle(
+                project_id,
+                mark,
+                document_id=source_scope["document_id"],
+                page_number=source_scope["page_numbers"][0],
+                output_dir=directory,
+                project_id_label=_shop_drawing_package_label(project),
+                date=_shop_drawing_package_date(project),
+            )
+            # Held in memory before the staging directory is removed; nothing generated
+            # here outlives the response.
+            zip_bytes = bundle.zip_bytes
+            zip_filename = bundle.zip_filename
+    except AssemblyEvidenceUnavailable as refused:
+        raise HTTPException(
+            status_code=409,
+            detail=_route_refusal_detail(refused.code, refused.detail),
+        )
+    except ScheduleScopeRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_component_drawing_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    except ComponentDrawingBundleRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_component_drawing_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.get("/production/review/{project_id}/shop-drawings")
 def production_shop_drawing_package(
     project_id: str,
+    request: Request,
     assembly: str | None = Query(default=None),
+    document_id: str | None = Query(default=None),
+    page: str | None = Query(default=None),
     reviewer=Depends(require_reviewer),
 ):
     """One project's pilot shop-drawing package as a downloadable ZIP.
@@ -1307,6 +2374,12 @@ def production_shop_drawing_package(
     and is used verbatim; no assembly is inferred. A project whose recorded reading cannot
     be composed is answered with the evidence boundary's own refusal (409), never with an
     empty package.
+
+    `document_id` + `page` are an OPTIONAL source-scope selector. They are a lookup only:
+    the document's content SHA-256, drawing number, revision, page count and lineage are
+    resolved from the project's own records, and a caller cannot supply them. Naming
+    neither selector is the pre-existing project-wide request; naming either one is a
+    scoped request, and a partial/invalid selector refuses rather than falling back.
     """
     project = _authorized_project(project_id, reviewer)
     if assembly is None or not assembly.strip():
@@ -1318,6 +2391,8 @@ def production_shop_drawing_package(
                 "is never inferred from a page, a filename, a member mark or a section.",
             ),
         )
+    _refuse_unknown_shop_drawing_query(request)
+    source_scope = _shop_drawing_source_scope(document_id, page)
     try:
         with tempfile.TemporaryDirectory(prefix="steelspec-shop-drawings-") as directory:
             package = build_shop_drawing_package(
@@ -1326,6 +2401,7 @@ def production_shop_drawing_package(
                 output_dir=directory,
                 project_id_label=_shop_drawing_package_label(project),
                 date=_shop_drawing_package_date(project),
+                source_scope=source_scope,
             )
             # The ZIP is held in memory before its staging directory is removed; nothing
             # generated here outlives the response.
@@ -1336,9 +2412,14 @@ def production_shop_drawing_package(
             status_code=409,
             detail=_route_refusal_detail(refused.code, refused.detail),
         )
+    except ScheduleScopeRefused as refused:
+        raise HTTPException(
+            status_code=_status_for_shop_drawing_refusal(refused.code),
+            detail=_route_refusal_detail(refused.code, refused.statement),
+        )
     except ShopDrawingPackageRefused as refused:
         raise HTTPException(
-            status_code=422,
+            status_code=_status_for_shop_drawing_refusal(refused.code),
             detail=_route_refusal_detail(refused.code, refused.statement),
         )
     return Response(
@@ -1346,6 +2427,8 @@ def production_shop_drawing_package(
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -1951,6 +3034,9 @@ def _status_for_route_refusal(refused: ResolutionRouteRefused) -> int:
         # to record it against, or answers the same task twice, is a caller-claim error.
         RESOLUTION_REFUSED_BOLT_CALLOUT,
         RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
+        # M8G — the caller named an assembly its own evidence does not place these
+        # components in; a caller-claim error, not a project-state conflict.
+        RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP,
     ):
         return 422
     if refused.code in (
@@ -2004,8 +3090,10 @@ def production_connection_resolve(
     A generation, verification, upload, pointer or package failure is not an HTTP error:
     the review happened, the revision is recorded, and what did not happen is named in
     `failures` or `package`. What IS an HTTP error is a request that never became a
-    review — a caller who is not identified, does not own the project, named something
-    that is not there, held a stale revision, or lost the claim to another reviewer.
+    review — a caller who is not identified, named a project that is not there, named
+    something that is not there, held a stale revision, or lost the claim to another
+    reviewer. Ownership of the project is not required: M1.1.1 admits every authenticated
+    workspace member, while the reviewer recorded is always the token's own subject.
 
     `durable_artifact_path` is the Storage identity of an artifact that was stored, and
     is stated even when a later step failed, so a caller learns of a stored-but-unpointed
@@ -2014,10 +3102,28 @@ def production_connection_resolve(
     # AUTHORIZATION before anything is read, from this request's own credential.
     project = _authorized_project(project_id, reviewer)
     binding = _bound_review(project_id, project, reviewer)
+    # M1.1.1 — a resolve can WRITE artifacts and pointers, and every one of them lives
+    # under the project's RECORDED owner namespace. A project that records no owner has
+    # no such namespace, and the caller's id is never substituted: this is a conflict
+    # with the project's record, refused before any claim or side effect.
+    storage_owner_id = project.get("user_id")
+    if not isinstance(storage_owner_id, str) or not storage_owner_id.strip():
+        raise HTTPException(
+            status_code=409,
+            detail=_route_refusal_detail(
+                "RESOLUTION_REFUSED_PROJECT_OWNER_UNKNOWN",
+                "this project records no owner, so it has no storage namespace this route "
+                "may write under; the caller's own id is never substituted.",
+            ),
+        )
     # The document scope, checked against this project's own documents before any side
     # effect — so a document that is not this project's is refused while nothing has been
     # claimed, resumed or resolved.
     document_id = _review_document_scope(project_id, document_id)
+    # STAGE 51K6 — the document row's own identity, read at the same boundary and
+    # carried into the resolution so the stage binding is checked against the page
+    # count, hash, revision and drawings the decision actually used.
+    document_identity = _review_document_identity_for(project_id, document_id)
 
     # The request body, before any side effect. A malformed request is malformed
     # whatever this deployment's configuration is, so it is answered as itself rather
@@ -2038,6 +3144,8 @@ def production_connection_resolve(
             # The SAME document scope the review was read under, so a connection is never
             # resolved against a project-wide reconstruction the review did not use.
             document_id=document_id,
+            # STAGE 51K6 — the authoritative row identity of that same document.
+            document_identity=document_identity,
         )
     except ClaimRefused as refused:
         # J44's refusal already carries when the lease ends, so a caller learns when the
@@ -2175,10 +3283,10 @@ def production_review_open(
     nothing, uploads nothing, points at nothing, resolves nothing and dispatches nothing,
     and it takes no claim and needs no artifact working directory.
 
-    A caller who is not identified (401), does not own the project (403), names a project
-    that is not there (404), or sends a body carrying any field other than the optional
-    `document_id` (422), never reaches the store. A baseline that J22 refuses is not
-    reported as an open review.
+    A caller who is not identified (401), names a project that is not there (404), or sends
+    a body carrying any field other than the optional `document_id` (422), never reaches the
+    store. A caller does not have to own the project: M1.1.1 admits every authenticated
+    workspace member. A baseline that J22 refuses is not reported as an open review.
 
     `document_id` (Milestone J61) is OPTIONAL and says which of the project's source
     documents this review is about. Omitting it is the ordinary request and resolves exactly
@@ -2251,10 +3359,12 @@ def production_document_role(
     refuses an unaddressed extraction on a multi-document project whatever roles its
     documents carry.
 
-    A caller who is not identified (401), does not own the project (403), names a project
-    that is not there (404), sends a body that names no document or no role, names a field
-    this boundary never takes, or asserts a role outside the stored vocabulary (422), or
-    addresses a document that is not one of this project's own (409), reaches no write.
+    A caller who is not identified (401), names a project that is not there (404), sends a
+    body that names no document or no role, names a field this boundary never takes, or
+    asserts a role outside the stored vocabulary (422), or addresses a document that is not
+    one of this project's own (409), reaches no write. Any authenticated workspace member
+    may assert a role: M1.1.1 does not require the caller to own the project, and the
+    reviewer recorded is the token's own subject.
     Re-asserting the role a document already holds writes nothing at all.
 
     The vocabulary is the one J61's schema already stores and enforces — no column, no value
@@ -2314,11 +3424,12 @@ def production_document_selected_drawing(
     document with several readings and no selection refuses to reconstruct is UNCHANGED by
     this route — this route is how a human answers that refusal, and it is the only way.
 
-    A caller who is not identified (401), does not own the project (403), names a project
-    that is not there (404), sends a body naming no drawing or naming a field this boundary
-    never takes (422), or addresses a document or drawing that is not this project's own, or
-    a drawing that is another document's, or a drawing with no persisted reading (409),
-    reaches no write.
+    A caller who is not identified (401), names a project that is not there (404), sends a
+    body naming no drawing or naming a field this boundary never takes (422), or addresses a
+    document or drawing that is not this project's own, or a drawing that is another
+    document's, or a drawing with no persisted reading (409), reaches no write. Any
+    authenticated workspace member may select a drawing: project ownership is not required
+    under M1.1.1, and the reviewer recorded is the token's own subject.
 
     No review is opened, no revision is recorded, no claim is taken and no artifact is
     produced. A selection makes a reconstruction possible; it performs none.

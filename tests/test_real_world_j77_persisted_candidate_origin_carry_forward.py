@@ -677,13 +677,21 @@ class TestExistingCallersAreUnaffected:
         assert list(inspect.signature(build_review_snapshot).parameters) == [
             "workflow", "project_id", "evidence_rows", "evidence_run_ids",
             "previous_revision", "prior_items",
-        ], "the argument is appended, so every existing positional call is unaffected"
+            # M67H — both are keyword-only and defaulted, appended after the J77
+            # argument so every existing positional/keyword call is unchanged.
+            "durable_references", "review_instance_id",
+            # Stage evidence and the per-connection pointer observation are likewise
+            # appended keyword-only arguments; no existing caller is affected.
+            "stage_evidence", "pointer_observations",
+        ], "the arguments are appended, so every existing positional call is unaffected"
 
     def test_d13_the_signature_this_milestone_did_not_change_is_unchanged(self):
         """`record_project_review`'s parameter list is pinned by J22, and J77 adds no
         argument to it: the previous revision is read from where it always was."""
         assert list(inspect.signature(j22.store.record_project_review).parameters) == [
-            "binding", "workflow", "evidence_rows", "evidence_run_ids", "client",
+            "binding", "workflow", "evidence_rows", "evidence_run_ids",
+            "review_instance_id", "welded_evidence", "durable_references",
+            "stage_evidence", "pointer_observations", "client",
         ]
 
     def test_d13_the_only_production_caller_that_names_the_argument_is_the_store(self):
@@ -1013,8 +1021,9 @@ class TestTheRoutesTreatTheNewRefusalAsARefusal:
             "the generic mapping is one refusal for the coded case and one for the "
             "uncoded case"
         )
-        assert between.count("raise ResolutionRouteRefused(") == 4, (
-            "three inside the coded block and one for the uncoded failure"
+        assert between.count("raise ResolutionRouteRefused(") == 5, (
+            "three inside the coded block, one for the uncoded failure, and one M8D "
+            "component-placement frame refusal"
         )
         assert "pointer_recorded" not in between
 

@@ -113,7 +113,7 @@ CITATION_TABLE = crs.CITATION_TABLE
 POINTER_COLUMN = "fab_drawings_pdf_path"
 FABRICATION_BUCKET = "fabrication-drawings"
 
-#: The nine migrations this milestone must not have added to.
+#: The frozen registry: every migration this milestone must not have added to.
 PINNED_MIGRATIONS = (
     "20260924000000_j5_section_resolution_truth.sql",
     "20260924010000_j6_reference_data_identity.sql",
@@ -125,6 +125,61 @@ PINNED_MIGRATIONS = (
     "20260929000000_j61_project_documents.sql",
     "20260929010000_j66_field_evidence_citations.sql",
     "20261006000000_l19_selected_extraction_lineage.sql",
+    # K1A's. One new registry table and a backfill derived from the recorded snapshots; no
+    # existing review table is altered and no reader or writer moves.
+    "20261007000000_k1a_review_instances.sql",
+    # K1B's. It qualifies the three review tables by instance; no reader or writer moves.
+    "20261007010000_k1b_review_instance_qualification.sql",
+    # K1C-1's. The expand step: the instance column, its backfill, and writers that accept
+    # an instance without requiring one.
+    "20261007020000_k1c1_review_instance_expand.sql",
+    "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+    # K2's. The snapshot writer creates a new project's first instance with its revision 0;
+    # no reader moves.
+    "20261008000000_k2_atomic_first_review_instance.sql",
+    "20261009000000_j63e1_member_section_decisions.sql",
+    "20261009010000_j63e2_member_positions.sql",
+    # J63J1's. It records a human's plate joint decision in one append-only table; no existing
+    # review table is altered and no reader or writer moves.
+    "20261011000000_j63j1_plate_joint_decisions.sql",
+    # J63G2's first stage. A human's plate hole datum decision, in its own table; nothing this
+    # milestone reads is touched.
+    "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+    # J63G2's later stage. The source evidence behind such a decision, likewise its own table.
+    "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+    # 7L-T's. One fabrication mark identity decision per pair; no reader or writer moves.
+    "20261014000000_7lt_member_mark_identity_decisions.sql",
+    "20261015000000_7lu_member_assembly_membership_decisions.sql",
+    # Stage 7V's. The review-instance registry's per-document key, as one partial unique index.
+    "20261016000000_7v_review_instance_document_key.sql",
+    # Stage 7W's. It makes the review CLAIM instance-scoped; no reader of this milestone's
+    # tables moves.
+    "20261017000000_7w_instance_scoped_review_claims.sql",
+    # Stage 8B's. A coexistence decision between a legacy review chain and a document's own, in
+    # one append-only table written through one function; it names no cited reading.
+    "20261018000000_8b_review_instance_coexistence.sql",
+    # Stage 8C.2's. It replaces that one function so its returned JSON also carries the
+    # rationale it stored. It creates nothing and writes nothing new.
+    "20261019000000_8c2_coexistence_rationale_in_return.sql",
+    # M51A's. It records welded review evidence in its own table; no cited reading moves.
+    "20261020000000_m51a_welded_review_evidence.sql",
+    # M52D's. It corrects a JSON key in that evidence; it creates nothing and moves no reader.
+    "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+    # M57's. A source-issue decision, in its own append-only table.
+    "20261021000000_m57_source_issue_decisions.sql",
+    # M65's. It makes welded evidence topology-aware; no cited reading moves.
+    "20261022000000_m65_welded_evidence_topology.sql",
+    # M66F's. The member-section decision lifecycle; no reader of this milestone's tables moves.
+    "20261023000000_m66f_member_section_decision_lifecycle.sql",
+    # M67H's. Durable artifact columns on the review tables.
+    "20261024000000_m67h_durable_artifact_reference.sql",
+    # M67H1's. Instance-scoped review keys; it alters no cited reading.
+    "20261024010000_m67h1_instance_scoped_review_keys.sql",
+    "20261104000000_p4_document_supersession_integrity.sql",
+    "20261105000000_m1_clarification_foundation.sql",
+    "20261105010000_m1_1_1_workspace_project_read_access.sql",
+    "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+    "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
 )
 
 production = j4.production
@@ -967,15 +1022,38 @@ class TestINothingIsWritten:
         """The fence J79 had to fit, re-asserted from here rather than assumed: the consumer is
         a reader of the review package, and a fourth module naming that vocabulary would
         redden the fence it is supposed to be downstream of."""
+        # DECLARED EXCEPTIONS, each narrow and each CHECKED — the same two, and the same
+        # reasoning, as J79's original fence. Both reach the word as ORDINARY ENGLISH,
+        # unrelated to the vocabulary this fence protects:
+        #
+        #   * `app/accuracy/sarsfield_regions.py` — a dataclass field naming the page image,
+        #     the rectangle and the annotation the accuracy scorecard cites;
+        #   * `app/production_assembly_schedule.py` — the word inside one prose comment.
+        #
+        # THE POLICY IS UNCHANGED: the word remains confined to the three J66 modules plus
+        # these two named exceptions, and the loop below asserts each exception names NONE of
+        # the J66 vocabulary — so an exception cannot become somewhere the vocabulary lives.
+        declared_unrelated = (
+            "app/accuracy/sarsfield_regions.py",
+            "app/production_assembly_schedule.py",
+        )
+        j66_citation_vocabulary = (
+            "CITATION_", "ReviewFieldCitation", "citation_from_row",
+        )
         naming = sorted(
             str(path.relative_to(REPO)) for path in APP.rglob("*.py")
             if "citation" in path.read_text(encoding="utf-8").lower()
+            and str(path.relative_to(REPO)) not in declared_unrelated
         )
         assert naming == [
             "app/cad_engine/connection_review_snapshot.py",
             "app/cad_engine/review_contract.py",
             "app/engineering_data/connection_review_repository.py",
         ], naming
+        for declared in declared_unrelated:
+            text = (REPO / declared).read_text(encoding="utf-8")
+            for symbol in j66_citation_vocabulary:
+                assert symbol not in text, (declared, symbol)
 
     def test_i5_no_migration_was_added(self):
         found = sorted(path.name for path in (REPO / "supabase" / "migrations").glob("*.sql"))
@@ -1010,7 +1088,9 @@ class TestINothingIsWritten:
 # ===========================================================================
 class TestJNothingIsWired:
     def test_j1_the_route_set_is_unchanged(self, production):
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_j2_no_route_path_names_the_consumer(self, production):
         paths = [path for _, path in j20._declared_routes(production.main.app)]

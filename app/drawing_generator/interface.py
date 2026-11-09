@@ -149,6 +149,7 @@ def generate_fabrication_drawing_pdf(
     date: _datetime.date | None = None,
     section_properties: dict | None = None,
     source_references: tuple[str, ...] | None = None,
+    source_document_sha256: str | None = None,
     pilot_marking: str | None = None,
 ) -> Path:
     """
@@ -175,6 +176,7 @@ def generate_fabrication_drawing_pdf(
     pdf_bytes = pdf_builder.build_pdf(
         geometry, quantity, status, material=material, revision=revision, date=date,
         section_properties=section_properties, source_references=source_references,
+        source_document_sha256=source_document_sha256,
         pilot_marking=pilot_marking,
     )
 
@@ -245,6 +247,7 @@ def generate_placed_member_fabrication_drawing_pdf(
     material: str | None = None,
     revision: str = "A",
     date: _datetime.date | None = None,
+    source_refs: tuple | None = None,
     pilot_marking: str | None = None,
 ) -> Path:
     """One single-part sheet for one `PlacedMember`, from its VALIDATED member.
@@ -292,7 +295,16 @@ def generate_placed_member_fabrication_drawing_pdf(
     # The member's OWN preserved source references, in their recorded order, deduplicated.
     # A reference that cannot be described contributes nothing; if none can, the sheet says
     # SOURCE NOT RECORDED rather than inventing a drawing or page.
-    source_references = validated_source_references(validated)
+    #
+    # STAGE 51K5 — a caller that holds the reviewed source identity may supply its refs
+    # explicitly. That is how a reviewed part sheet prints the SAME document hash the
+    # server recorded; absent refs keep the member's own preserved references unchanged.
+    if source_refs is None:
+        source_references = validated_source_references(validated)
+        source_document_sha256 = None
+    else:
+        source_references = source_references_from_refs(source_refs)
+        source_document_sha256 = source_document_sha256_from_refs(source_refs)
 
     resolved_material = material if material is not None else (validated.material or None)
     return generate_fabrication_drawing_pdf(
@@ -306,6 +318,7 @@ def generate_placed_member_fabrication_drawing_pdf(
         date=date,
         section_properties=validated.section_properties,
         source_references=source_references,
+        source_document_sha256=source_document_sha256,
         pilot_marking=pilot_marking,
     )
 
@@ -438,6 +451,7 @@ def generate_component_plate_detail_pdf(
     section: str,
     length_mm: float,
     quantity: int = 1,
+    quantity_label: str | None = None,
     material: str | None = None,
     revision: str = "A",
     date: _datetime.date | None = None,
@@ -453,6 +467,8 @@ def generate_component_plate_detail_pdf(
     extra_info_lines: tuple[str, ...] = (),
     source_refs=None,
     source_material_row=None,
+    demonstrator_note: str | None = None,
+    warning_banner: str | None = None,
 ) -> Path:
     """A COMPONENT-LEVEL detail sheet for one plate and the holes it actually contains.
 
@@ -499,6 +515,15 @@ def generate_component_plate_detail_pdf(
         raise DrawingValidationError("A component plate drawing requires a section designation.")
     if not isinstance(quantity, int) or isinstance(quantity, bool) or quantity <= 0:
         raise DrawingValidationError(f"Quantity must be a positive whole number (got {quantity!r}).")
+    if quantity_label is not None and (
+            not isinstance(quantity_label, str) or not quantity_label.strip()):
+        raise DrawingValidationError(
+            f"quantity_label must be a non-empty string or absent (got {quantity_label!r}); "
+            "an unknown quantity is never silently defaulted in the title block.")
+    if warning_banner is not None and (
+            not isinstance(warning_banner, str) or not warning_banner.strip()):
+        raise DrawingValidationError(
+            f"warning_banner must be a non-empty string or absent (got {warning_banner!r}).")
     # The member drawing's own length rule, applied unchanged: a drawing needs an explicit,
     # positive length, and none is ever inferred. (`_validate_geometry_for_drawing` itself is
     # not reused here because it also demands a member SOLID, which a plate component is not.)
@@ -601,6 +626,7 @@ def generate_component_plate_detail_pdf(
 
     pdf_bytes = pdf_builder.build_component_plate_pdf(
         bounds, holes, mark=mark, section=section, length_mm=length_mm, quantity=quantity,
+        quantity_label=quantity_label,
         outline=_measured_plate_outline(plate_solid),
         material=material, revision=revision, date=date, drawing_number=drawing_number,
         general_notes=notes, general_notes_source=notes_source,
@@ -613,6 +639,8 @@ def generate_component_plate_detail_pdf(
         source_document_sha256=source_document_sha256,
         source_mass_kg=source_mass_kg,
         source_area_m2=source_area_m2,
+        demonstrator_note=demonstrator_note,
+        warning_banner=warning_banner,
     )
     output_path = Path(output_path)
     output_path.write_bytes(pdf_bytes)

@@ -426,6 +426,11 @@ class ConnectionReviewSupplement:
     # the plate's dimensions or any other proxy.
     plate_mark: str | None = None
     hole_pattern_owner_mark: str | None = None
+    # N1 — THE REVIEWED PLATE ORIENTATION. `FACE` says the identified plate is mounted
+    # perpendicular to the connection axis, its broad face against the member end; absent
+    # means the existing longitudinal flat-bar build. Reviewer-supplied only: there is no
+    # AI path, so it has no `confirmed_ai_fields` counterpart and is never inferred.
+    plate_orientation: str | None = None
     # EXPLICIT REVIEWED HOLE CENTRES, `(along_length_mm, along_width_mm)` in the
     # same convention `plate_hole_detail.resolve_hole_placement()` returns.
     # Reviewer-supplied only (there is no AI path), never inferred from a
@@ -863,11 +868,14 @@ def _resolve(package: ConnectionReviewPackage) -> _Resolution:
     # fields absent.
     plate_mark = supplement.plate_mark
     hole_pattern_owner_mark = supplement.hole_pattern_owner_mark
+    plate_orientation = supplement.plate_orientation
     plate_hole_centres = supplement.plate_hole_centres
     if plate_mark is not None:
         provenance["plate_mark"] = PROVENANCE_HUMAN_SUPPLEMENTED
     if hole_pattern_owner_mark is not None:
         provenance["hole_pattern_owner_mark"] = PROVENANCE_HUMAN_SUPPLEMENTED
+    if plate_orientation is not None:
+        provenance["plate_orientation"] = PROVENANCE_HUMAN_SUPPLEMENTED
     if plate_hole_centres is not None:
         provenance["plate_hole_centres"] = PROVENANCE_HUMAN_SUPPLEMENTED
     # The general weld requirement is a HUMAN-OWNED statement with a named source. It has no
@@ -906,6 +914,7 @@ def _resolve(package: ConnectionReviewPackage) -> _Resolution:
         member_lengths=member_lengths,
         plate_mark=plate_mark,
         hole_pattern_owner_mark=hole_pattern_owner_mark,
+        plate_orientation=plate_orientation,
         plate_hole_centres=plate_hole_centres,
         weld_requirement=weld_requirement,
         reviewed_bolt_specifications=reviewed_bolt_specifications,

@@ -122,12 +122,42 @@ def _stating_rows(pages: Sequence[Any], assembly_reference: str) -> list[tuple[A
 
 
 def _cite(page: Any, row: Any) -> str:
-    """One statement, cited by the drawing and page that makes it — page numbers collide across
-    documents, so the drawing number is what actually addresses it."""
+    """One statement, cited by the drawing and page it came from.
+
+    Page numbers collide across documents, so the drawing number is what actually addresses
+    the sheet. The VALUES in the citation are the CAPTURE's own, and it says so: a capture can
+    misread a printed value (`82x10FL` for `82X10PL`, `81x10PL` for `82X10PL`), and a citation
+    that presented the capture's value as the page's printed value would be a false record of
+    what the drawing states. The page is the address; the capture is the reading.
+    """
     return (f"drawing {page.get('drawing_number')!r} page {page.get('page_number')}: "
-            f"assembly_reference {row.get(ASSEMBLY_REFERENCE_KEY)!r}, "
+            f"the capture recorded assembly_reference {row.get(ASSEMBLY_REFERENCE_KEY)!r}, "
             f"section {row.get(SECTION_KEY)!r}, quantity {row.get(QUANTITY_KEY)!r}, "
             f"length {row.get(LENGTH_KEY)!r}")
+
+
+def _contradicting_rows(
+    pages: Sequence[Any], spellings: Sequence[str], assembly_reference: str,
+) -> list[tuple[Any, Any]]:
+    """`(page, row)` for every row naming this mark under a DIFFERENT assembly.
+
+    These are NOT statements about the assembly being composed, so they never enter a row's
+    `statements`. They are still evidence the schedule depends on: they are why the membership is
+    CONFLICTING, and a reader must be able to check them against the sheet that printed them.
+    `stated_assemblies` has always COUNTED them; this citation is what makes the count auditable.
+    """
+    names = set(spellings)
+    contradicting: list[tuple[Any, Any]] = []
+    for page in pages:
+        if not isinstance(page, Mapping):
+            continue
+        for row in page.get("raw_members") or ():
+            if not isinstance(row, Mapping) or row.get(MARK_KEY) not in names:
+                continue
+            stated = row.get(ASSEMBLY_REFERENCE_KEY)
+            if isinstance(stated, str) and stated.strip() and stated != assembly_reference:
+                contradicting.append((page, row))
+    return contradicting
 
 
 def _agreed(values: list[Any], label: str, mark: str, conflicts: list[str]) -> Any:
@@ -185,6 +215,12 @@ class AssemblyScheduleRow:
     #: still disagree — and only these block, so a settled disagreement does not keep refusing
     #: the sheet while the record of it survives.
     unresolved_conflicts: tuple[str, ...] = ()
+    #: Citations of the rows that name this mark under a DIFFERENT assembly. They are not
+    #: statements about the assembly being composed, so they stay out of `statements`; they are
+    #: cited here so the contradiction reported by `stated_assemblies`/`membership_reason` can be
+    #: checked against the sheet that printed it. Empty when no readable page states another
+    #: assembly for this mark.
+    contradicting_statements: tuple[str, ...] = ()
 
     @property
     def scheduled(self) -> bool:
@@ -396,6 +432,11 @@ def assembly_schedule(
                 reference for spelling in spellings
                 for reference in stated_references(spelling, pages)),
             statements=tuple(_cite(page, row) for page, row in mark_statements),
+            # A page that names this mark under ANOTHER assembly is a contradiction, not a
+            # statement about this assembly — cited separately, never merged into `statements`.
+            contradicting_statements=tuple(
+                _cite(page, row)
+                for page, row in _contradicting_rows(pages, spellings, reference)),
             conflicts=tuple(conflicts),
             unit_weight_kg_per_m=unit, total_weight_kg=total,
             drawing_tokens=spellings,

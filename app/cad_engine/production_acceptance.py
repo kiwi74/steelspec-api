@@ -285,6 +285,13 @@ class ConnectionAcceptance:
     failure_notes: tuple[str, ...]
     trace: AcceptanceTrace
     reference_identity: ReferenceDataIdentity | None = None
+    #: STAGE 51K5 — the SOURCE DOCUMENT's recorded content hash (J61 identity) that the
+    #: reviewed connection was reconstructed from, when the workflow collection carries one.
+    #: It is the server's record, not a caller's claim, and it is DISTINCT from this
+    #: acceptance's `sha256` (the generated artifact's digest). 7AQ compares it to the source
+    #: hash printed on the artifact. None means the store could not state a source identity;
+    #: no source identity is asserted, and nothing is inferred from a filename or page count.
+    source_document_sha256: str | None = None
     #: Every artifact 7AG verified, in dispatch order. ADDITIVE: `verified_artifact` above
     #: remains the primary artifact and keeps its existing meaning for 7AR and every other
     #: consumer. Every entry is required; one failing/NOT_VERIFIABLE entry fails acceptance.
@@ -586,6 +593,18 @@ def _accepted_artifacts(verification) -> list[AcceptedArtifact]:
     ]
 
 
+def _collection_source_document_sha256(workflow) -> str | None:
+    """The server-recorded source document hash the workflow was reconstructed from.
+
+    STAGE 51K5 — one read of the collection's own J61 identity. A missing collection, a
+    store that could not state one, or a non-string/NULL value is the ABSENCE of a source
+    identity, never a wildcard and never a value guessed from a filename or page count.
+    """
+    collection = getattr(workflow, "collection", None)
+    value = getattr(collection, "source_document_sha256", None)
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _recorded_acceptance(
     workflow: ProjectWorkflowState,
     connection: ProjectConnectionState,
@@ -708,6 +727,13 @@ def _recorded_acceptance(
         failure_notes=tuple(payload.get("failure_notes") or ()) + tuple(findings[1:]),
         trace=trace,
         reference_identity=None,
+        # STAGE 51K5 — the stage record's OWN recorded source identity is the evidence that
+        # was reviewed. A payload that carries the key (even as None) is used verbatim; only
+        # a pre-51K5 payload without the key falls back to the current collection's hash.
+        source_document_sha256=(
+            payload.get("source_document_sha256")
+            if "source_document_sha256" in payload
+            else _collection_source_document_sha256(workflow)),
         artifacts=artifacts,
     )
 
@@ -785,6 +811,7 @@ def _evaluate_connection(
             checks=(), failures=(), failure_notes=tuple(unresolved_findings[1:]),
             trace=trace,
             reference_identity=reference_identity,
+            source_document_sha256=_collection_source_document_sha256(workflow),
         )
 
     # ---- the visible projection must agree with its own recorded evidence ----
@@ -982,6 +1009,7 @@ def _evaluate_connection(
         failure_notes=tuple(findings[1:]) if not accepted else (),
         trace=_build_trace(workflow, connection, contract, rerun),
         reference_identity=reference_identity,
+        source_document_sha256=_collection_source_document_sha256(workflow),
         artifacts=tuple(accepted_artifacts),
     )
 

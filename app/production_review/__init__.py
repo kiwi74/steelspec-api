@@ -23,16 +23,18 @@ authorization rule. Neither was built by this milestone:
     `auth.users` row, mirrored in `public.profiles` (`profiles.id` IS the auth
     user id), and `projects.user_id` is a foreign key onto it
     (`projects_user_id_fkey`). The frontend already authenticates against it.
-  * the authorization rule is `projects.user_id == auth.uid()`. It is already
-    enforced by the database itself, in 37 row-level-security policies across
-    every table that hangs off a project ("Users can view own projects" and
-    its siblings).
+  * the authorization rule, as amended by M1.1.1, is WORKSPACE MEMBERSHIP:
+    any authenticated SteelSpec user may reach every project. J19 originally
+    restated the database's owner-only predicate (`projects.user_id = auth.uid()`)
+    here; the approved M1.1 workspace model deliberately removes that per-project
+    comparison. The database's read policies are being replaced in the same
+    milestone by a workspace migration that has been AUTHORED, NOT APPLIED.
 
 So this milestone does NOT create an authentication system, does NOT create a
 role, and does NOT create an ownership column. It verifies the identity the
-existing system already issues and restates the rule the database already
-enforces — because the server talks to PostgreSQL with the service-role key,
-which BYPASSES row-level security, so the rule has to hold in code as well.
+existing system already issues and enforces the workspace rule in code — because
+the server talks to PostgreSQL with the service-role key, which BYPASSES
+row-level security, so the rule has to hold in code as well.
 
 THE ONE THING THAT IS NEW
 =========================

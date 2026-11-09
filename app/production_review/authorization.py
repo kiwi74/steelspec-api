@@ -1,39 +1,51 @@
 """
-Milestone J19 — WHICH PROJECT AN AUTHENTICATED REVIEWER MAY SEE.
+Milestone J19 (as amended by M1.1.1) — WHICH PROJECT AN AUTHENTICATED USER MAY SEE.
 
 One rule, stated once, applied server-side, before anything is read:
 
-    an authenticated reviewer may see a project exactly when the project's own
-    `user_id` is the reviewer's own subject.
+    any authenticated SteelSpec workspace user may see every project.
 
-THAT RULE IS NOT NEW. It is `projects.user_id`, and it is already how this
-database decides who may see a project: 37 row-level-security policies across
-every table that hangs off a project say `auth.uid() = user_id`, and
-`projects.user_id` is a foreign key onto `profiles.id` (`projects_user_id_fkey`),
-which IS the auth user id. Nothing here invents a role, a membership, a share or
-an organisation.
+M1.1.1 REPLACES THE OWNER-ONLY RULE. J19 originally restated the database's
+old row-level-security predicate (`projects.user_id = auth.uid()`) in code, so an
+authenticated user could reach only projects they owned. The approved M1.1
+workspace model deliberately removes that per-project comparison: project
+assignments, invitations and individual ownership are not access barriers inside
+one SteelSpec workspace. The rule is now WORKSPACE MEMBERSHIP, not ownership.
 
-It is restated in code because the server talks to PostgreSQL with the
-service-role key, and the service-role key BYPASSES row-level security. An
-authenticated server request would otherwise be subject to no ownership rule at
-all: the database would hand back any project it was asked for, so the rule has
-to hold in the process that asks. Restating the database's own rule in the
-process that bypasses it is not a second authorization model — it is the same
-model, applied where the guard is missing.
+WHAT IS NOT REMOVED
+===================
+Authentication is unchanged. `authorize_project` still accepts only the
+`ReviewerIdentity` that `verify_access_token` produced, and it still refuses an
+identity that names no user. Project existence is unchanged: the caller loads the
+row by id and a row that is absent (or that names no project id) is refused with
+`ACCESS_PROJECT_UNKNOWN` rather than treated as an empty project. The rest of the
+package keeps every binding and integrity control it had — the decision is still
+a pure function of two values, so no query parameter, form field, header, cookie
+or request body can reach it.
 
-WHY THIS IS A PURE FUNCTION OF TWO VALUES. `authorize_project` takes the
-reviewer's established identity and the row that was actually loaded, and returns
-a decision. It reads nothing, so it cannot be argued with by a request body:
-there is no query parameter, form field, header, cookie or session variable that
-can reach it. A caller that wanted to grant itself access would have to change
-the project row or forge a token, which are the two things the rest of this
-package exists to prevent.
+WHY THE RULE IS RESTATED HERE AT ALL
+====================================
+The server talks to PostgreSQL with the service-role key, and the service-role
+key BYPASSES row-level security. An authenticated server request would otherwise
+be subject to no access rule at all: the database would hand back any project it
+was asked for, so the workspace rule has to hold in the process that asks. This
+is not a second authentication system and it invents no role, membership, share
+or organisation: "authenticated" is the one fact the token establishes.
 
-FAIL-CLOSED. Every fact the rule needs must be present and non-empty. An
-unidentified caller, a project that was not found, and a project whose owner was
-not recorded are three different refusals with three different codes, and none of
-them is "allowed". An absent owner is never treated as "no owner to check
-against".
+WHAT CHANGED, AND WHY THE OLD CODES ARE GONE
+============================================
+`ACCESS_NOT_OWNER` and `ACCESS_PROJECT_OWNER_UNKNOWN` no longer exist. A refusal
+code that can never be returned is worse than no code at all: it invites a reader
+to believe an ownership comparison still happens. The two remaining refusals are
+about the facts the new rule actually needs — an established identity and an
+existing project row — and every other outcome is `ACCESS_ALLOWED`.
+
+FAIL-CLOSED
+===========
+An unidentified caller and a project that was not loaded are different refusals
+with different codes, and neither is "allowed". An absent identity is never
+treated as "no one to compare against", and a row that names no project is never
+treated as an anonymous project.
 """
 
 from __future__ import annotations
@@ -45,8 +57,6 @@ from app.production_review.identity import ReviewerIdentity
 
 __all__ = [
     "ACCESS_ALLOWED",
-    "ACCESS_NOT_OWNER",
-    "ACCESS_PROJECT_OWNER_UNKNOWN",
     "ACCESS_PROJECT_UNKNOWN",
     "ACCESS_UNIDENTIFIED",
     "AccessDecision",
@@ -56,17 +66,13 @@ __all__ = [
 ACCESS_ALLOWED = "ACCESS_ALLOWED"
 ACCESS_UNIDENTIFIED = "ACCESS_UNIDENTIFIED"
 ACCESS_PROJECT_UNKNOWN = "ACCESS_PROJECT_UNKNOWN"
-ACCESS_PROJECT_OWNER_UNKNOWN = "ACCESS_PROJECT_OWNER_UNKNOWN"
-ACCESS_NOT_OWNER = "ACCESS_NOT_OWNER"
 
-# The column the rule reads, named once so no caller has to remember it.
-OWNER_COLUMN = "user_id"
 PROJECT_ID_COLUMN = "id"
 
 
 @dataclass(frozen=True)
 class AccessDecision:
-    """Whether this reviewer may see this project, and why not when not.
+    """Whether this authenticated user may see this project, and why not when not.
 
     A decision is never partial: `allowed` is True only for `ACCESS_ALLOWED`, and
     every other code is a refusal a caller must act on by reading nothing.
@@ -91,15 +97,16 @@ def authorize_project(identity, project_row) -> AccessDecision:
 
     `identity` is a `ReviewerIdentity` — which only `verify_access_token`
     produces — and `project_row` is the row that was loaded from the project
-    store. Both are needed; neither is guessed at.
+    store. Under the M1.1 workspace model, every authenticated identity may see
+    every existing project; the only questions left are whether an identity was
+    established and whether a project row was actually loaded.
 
-    A refusal never restates the other owner's id: the caller learns that the
-    project is not theirs and nothing about whose it is.
+    The reviewer's id is still required: it is what the authenticated HTTP
+    boundary records as the reviewer on every write, and it is never taken from
+    the request. The project's recorded owner is still preserved on the row (and
+    is what the storage namespace and audit history use), but it is no longer an
+    access predicate.
     """
-    project_id = None
-    if isinstance(project_row, Mapping):
-        project_id = _text(project_row.get(PROJECT_ID_COLUMN))
-
     if not isinstance(identity, ReviewerIdentity):
         return AccessDecision(
             allowed=False,
@@ -108,7 +115,7 @@ def authorize_project(identity, project_row) -> AccessDecision:
                 "no reviewer identity was established for this request, so no project can be "
                 "shown — access is decided from an established identity, never from a request."
             ),
-            project_id=project_id,
+            project_id=None,
         )
     reviewer_id = _text(identity.user_id)
     if reviewer_id is None:
@@ -116,7 +123,7 @@ def authorize_project(identity, project_row) -> AccessDecision:
             allowed=False,
             code=ACCESS_UNIDENTIFIED,
             detail="the established identity names no user, so it identifies no reviewer.",
-            project_id=project_id,
+            project_id=None,
         )
 
     if not isinstance(project_row, Mapping):
@@ -124,38 +131,30 @@ def authorize_project(identity, project_row) -> AccessDecision:
             allowed=False,
             code=ACCESS_PROJECT_UNKNOWN,
             detail="no project was loaded, so there is nothing this reviewer may be shown.",
-            project_id=project_id,
+            project_id=None,
         )
 
-    owner_id = _text(project_row.get(OWNER_COLUMN))
-    if owner_id is None:
-        # An unowned project is not a shared one. This is a refusal because the
-        # rule's whole subject is missing: without a recorded owner there is
-        # nothing to compare, and "nothing to compare" is not "equal".
+    project_id = _text(project_row.get(PROJECT_ID_COLUMN))
+    if project_id is None:
+        # A row without an id is not a project this service can address. It is
+        # refused rather than admitted as an anonymous project: the binding and
+        # every downstream read are keyed by that id.
         return AccessDecision(
             allowed=False,
-            code=ACCESS_PROJECT_OWNER_UNKNOWN,
+            code=ACCESS_PROJECT_UNKNOWN,
             detail=(
-                "this project records no owner, so no reviewer can be shown to be its owner — "
-                "an unrecorded owner is not an ownerless project."
+                "the loaded project row names no project id, so there is no project this "
+                "reviewer may be shown."
             ),
-            project_id=project_id,
-        )
-
-    if reviewer_id != owner_id:
-        return AccessDecision(
-            allowed=False,
-            code=ACCESS_NOT_OWNER,
-            detail=(
-                "this project belongs to another account, so this reviewer may not see it or "
-                "act on it."
-            ),
-            project_id=project_id,
+            project_id=None,
         )
 
     return AccessDecision(
         allowed=True,
         code=ACCESS_ALLOWED,
-        detail="this project's owner is the authenticated reviewer.",
+        detail=(
+            "the caller is an authenticated SteelSpec workspace member; workspace members "
+            "may see every project."
+        ),
         project_id=project_id,
     )

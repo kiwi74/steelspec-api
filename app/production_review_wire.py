@@ -96,7 +96,10 @@ PAYLOAD_SHAPES: dict[str, tuple[str, tuple[str, ...]]] = {
     ANSWER_MATERIAL_VALUE: ("text", ()),
     ANSWER_MEMBER_SELECTION: ("texts", ()),
     ANSWER_CONFIRMED_FIELDS: ("texts", ()),
-    ANSWER_PLATE_VALUE: ("mapping", ("type", "thickness_mm", "width_mm", "depth_mm")),
+    ANSWER_PLATE_VALUE: (
+        "mapping",
+        ("type", "thickness_mm", "width_mm", "depth_mm", "plate_orientation"),
+    ),
     ANSWER_HOLES_VALUE: (
         "mapping", ("quantity", "diameter_mm", "spacings", "centres", "source_binding")),
     # M5A — one reviewed BOLT CALL-OUT: the literal call-out, its values, its verbatim grade
@@ -157,10 +160,18 @@ ANSWER_PAYLOAD_NOTES: dict[str, dict[str, Any]] = {
                 "where the source drawing states it. Never inferred from plate dimensions or an "
                 "existing plate-joint decision."
             ),
+            "plate_orientation": (
+                "FACE — the identified plate is mounted perpendicular to the connection axis, "
+                "its broad face against the member end. It requires plate_mark and the "
+                "resolution's own source evidence. Omit it for the existing longitudinal "
+                "flat-bar build; the longitudinal case is the ABSENT value, never a second "
+                "spelling."
+            ),
         },
         "evidence": (
-            "a supplied plate_mark or hole_pattern_owner_mark requires the resolution's own "
-            "source evidence text; an answer that states either without evidence is refused."
+            "a supplied plate_mark, hole_pattern_owner_mark or plate_orientation requires the "
+            "resolution's own source evidence text; an answer that states any of them without "
+            "evidence is refused."
         ),
     },
     ANSWER_ATTACHMENT_PLACEMENT_VALUE: {
@@ -363,7 +374,9 @@ def _connection_wire(item) -> dict[str, Any]:
 
 
 def workflow_wire(review, *, documents: Iterable[dict] = (),
-                  coordinate_frame: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  coordinate_frame: Mapping[str, Any] | None = None,
+                  page_captures: Mapping[str, Any] | None = None,
+                  members: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """The whole review as data, from the composition the page route already renders.
 
     `revision` is the revision the store HAS RECORDED — the same value `POST /open`
@@ -379,7 +392,7 @@ def workflow_wire(review, *, documents: Iterable[dict] = (),
     view = review.view if review.view is not None else review.persisted_view
     recorded = tuple(review.persisted_revisions)
 
-    return {
+    payload: dict[str, Any] = {
         "project_id": review.project_id,
         # E2E-002G — the project's source documents and whether each carries readings, so a
         # client can be TOLD which document a review is about instead of the reconstruction
@@ -394,6 +407,12 @@ def workflow_wire(review, *, documents: Iterable[dict] = (),
             }
             for document in documents
         ],
+        # N1 — the member context the section-identity action addresses, one entry per
+        # MEMBER MARK this review's connections reference. `member_id` is the row the
+        # reconstruction selected and the only row a decision may name; a client display
+        # uses the mark/section and never the id. The caller composes this from the
+        # reconstruction's own rows; this function invents none.
+        "members": [dict(member) for member in members],
         # STAGE 7J-E — THE FRAME IN FORCE, so a client can build a valid location answer. The
         # caller reads it (it is project-scoped and authorized exactly as this response is); this
         # function invents none. A caller that did not ask reports NOT_READ rather than a claim.
@@ -478,3 +497,10 @@ def workflow_wire(review, *, documents: Iterable[dict] = (),
         if view is not None
         else [],
     }
+    # The per-page capture identity of the document this read is scoped to. It is added
+    # only for a document-scoped request: an unscoped review has no one document whose
+    # pages it could honestly state. The values are the recorded capture's own; a page
+    # whose capture is absent is simply not in the list.
+    if page_captures is not None:
+        payload["page_captures"] = dict(page_captures)
+    return payload

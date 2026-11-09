@@ -851,6 +851,15 @@ def _component_placement_history(
                             f"{package_id!r} records a component-placement answer with no "
                             "usable assembly_id; the assembly is never inferred")
                     assembly = assembly.strip()
+                    task_reference = task.get("assembly_reference")
+                    if isinstance(task_reference, str) and task_reference.strip() \
+                            and task_reference.strip() != assembly:
+                        raise ResumptionRefused(
+                            RESUMPTION_COMPONENT_PLACEMENT_CONTRADICTORY,
+                            f"{package_id!r} records a component-placement answer for "
+                            f"assembly {assembly!r}, but its task was created for "
+                            f"{task_reference.strip()!r}; the answer never silently "
+                            "overrides the task's assembly")
                 else:
                     # M8F — an OPEN placement task carries its assembly reference as a
                     # STRUCTURED task field, never parsed from the question prose. A task

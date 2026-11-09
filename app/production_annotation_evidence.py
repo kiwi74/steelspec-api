@@ -8,8 +8,9 @@ operators of a page and derives, per drawn mark, a coordinate and the evidence t
 read from; a storage layer (`app.engineering_data.pdf_annotation_evidence`) that declares
 one row per occurrence; and a transport in `app.engineering_data.repository`.
 
-J29 is the surface, and it is a VIEWER. It lets an authenticated project owner read
-the occurrences J28 recorded for their own project:
+J29 is the surface, and it is a VIEWER. It lets an authenticated SteelSpec workspace
+member read the occurrences J28 recorded for any project (M1.1.1 removed the owner-only
+project check):
 
     GET /production/review/{project_id}/annotations[?page=N]
 

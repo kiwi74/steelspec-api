@@ -48,6 +48,7 @@ __all__ = [
     "ACCEPTED_EXTENSIONS",
     "INGEST_REFUSED_EMPTY_FILE",
     "INGEST_REFUSED_NAME_TAKEN",
+    "INGEST_REFUSED_PROJECT_OWNER_UNKNOWN",
     "INGEST_REFUSED_UNSAFE_NAME",
     "INGEST_REFUSED_UNSUPPORTED_FORMAT",
     "IngestRefused",
@@ -72,6 +73,12 @@ INGEST_REFUSED_UNSUPPORTED_FORMAT = "INGEST_REFUSED_UNSUPPORTED_FORMAT"
 INGEST_REFUSED_EMPTY_FILE = "INGEST_REFUSED_EMPTY_FILE"
 INGEST_REFUSED_UNSAFE_NAME = "INGEST_REFUSED_UNSAFE_NAME"
 INGEST_REFUSED_NAME_TAKEN = "INGEST_REFUSED_NAME_TAKEN"
+#: M1.1.1 — an object is stored under the project's RECORDED owner namespace, because
+#: that is where the project's existing evidence lives and what every reader checks. A
+#: project row that records no owner therefore has no namespace this path may use: the
+#: caller's own id is NOT substituted, because under workspace access the caller and the
+#: owner are different people and the object would be filed where no reader looks.
+INGEST_REFUSED_PROJECT_OWNER_UNKNOWN = "INGEST_REFUSED_PROJECT_OWNER_UNKNOWN"
 
 
 class IngestRefused(Exception):
@@ -125,11 +132,13 @@ def _checked_name(file_name: object) -> str:
 def upload_object_path(owner_id: str, project_id: str, file_name: str) -> str:
     """Where one source file is stored: `<owner>/<project>/<name>`.
 
-    Composed from identifiers the SERVER holds — the owner established by authorization and
-    the project from the URL — and never from anything a request body supplies. The first
-    segment is the owner's id because the deployed storage policies require exactly that
-    (`foldername(name)[1]` must equal the caller's auth id), which is what makes the object
-    one the owning session may read and no other's.
+    Composed from identifiers the SERVER holds — the project's RECORDED owner and the
+    project from the URL — and never from anything a request body supplies. The first
+    segment is the project's recorded owner id (not the calling workspace member's id),
+    because that is the project's existing storage namespace: the project's evidence,
+    reports and page images already live under it, and every reader checks it. M1.1.1's
+    workspace-wide storage read policies let any authenticated workspace member read an
+    object under any owner prefix; the path shape itself is unchanged.
     """
     return f"{owner_id}/{project_id}/{file_name}"
 

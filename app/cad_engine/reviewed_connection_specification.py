@@ -148,6 +148,7 @@ from app.cad_engine.connection_location import ConnectionLocation, real_connecti
 from app.cad_engine.errors import GeometryValidationError
 from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
 from app.cad_engine.reviewed_core import (
+    PLATE_ORIENTATION_FACE,
     PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
@@ -323,6 +324,10 @@ class ReviewedConnectionSpecification:
     # statement, never AI output.
     plate_mark: str | None = None
     hole_pattern_owner_mark: str | None = None
+    #: N1 — the reviewed orientation of the identified plate member. `FACE` is the only
+    #: recorded value; absent is the existing longitudinal flat-bar build. It is a human
+    #: statement, never inferred, and it names no geometry of its own.
+    plate_orientation: str | None = None
     # EXPLICIT REVIEWED HOLE CENTRES, in the plate's own drawing axes:
     # `(along_length_mm, along_width_mm)`, the convention
     # `plate_hole_detail.resolve_hole_placement()` returns. None means the
@@ -390,6 +395,7 @@ def reviewed_connection_specification_to_connection_record(spec: ReviewedConnect
         # treats an absent value as missing and never derives one.
         "plate_mark": spec.plate_mark,
         "hole_pattern_owner_mark": spec.hole_pattern_owner_mark,
+        "plate_orientation": spec.plate_orientation,
         "plate_hole_centres": (
             [list(pair) for pair in spec.plate_hole_centres]
             if spec.plate_hole_centres is not None else None
@@ -522,6 +528,19 @@ def _shape_error(spec: ReviewedConnectionSpecification) -> str | None:
         value = getattr(spec, name)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             return f"{label}: {name} must be a non-blank piece-mark string or absent (got {value!r})."
+
+    # N1 — THE REVIEWED PLATE ORIENTATION. FACE is the only recorded value, and it is a
+    # statement about the plate member the reviewer identified: without that identity the
+    # orientation has no subject and is refused rather than recorded against a guess.
+    orientation = spec.plate_orientation
+    if orientation is not None and orientation != PLATE_ORIENTATION_FACE:
+        return (
+            f"{label}: plate_orientation must be {PLATE_ORIENTATION_FACE!r} or absent "
+            f"(got {orientation!r}); the longitudinal build is the absent value.")
+    if orientation == PLATE_ORIENTATION_FACE and not spec.plate_mark:
+        return (
+            f"{label}: plate_orientation={PLATE_ORIENTATION_FACE!r} requires plate_mark; "
+            "the orientation is never recorded against an inferred plate.")
 
     centres = spec.plate_hole_centres
     if centres is not None:
@@ -712,8 +731,8 @@ def _review_authority_error(spec: ReviewedConnectionSpecification) -> str | None
     # or labelled AI_EXTRACTED, is contradictory and is never accepted. Presence
     # is never repaired by adding a label here — that would manufacture the very
     # review evidence this rule exists to require.
-    for name in ("plate_mark", "hole_pattern_owner_mark", "plate_hole_centres",
-                 "weld_requirement", "attachment_placements"):
+    for name in ("plate_mark", "hole_pattern_owner_mark", "plate_orientation",
+                 "plate_hole_centres", "weld_requirement", "attachment_placements"):
         value = getattr(spec, name)
         if value is None or value == []:
             continue
@@ -721,16 +740,16 @@ def _review_authority_error(spec: ReviewedConnectionSpecification) -> str | None
         if label_for_field is None:
             return (
                 f"{label}: {name} is present ({value!r}) but carries no provenance label; "
-                "explicit plate identity, hole-pattern ownership, reviewed hole centres, a "
-                "reviewed weld requirement and a reviewed attachment placement must be "
-                "HUMAN_REVIEWED or HUMAN_SUPPLEMENTED."
+                "explicit plate identity, plate orientation, hole-pattern ownership, reviewed "
+                "hole centres, a reviewed weld requirement and a reviewed attachment placement "
+                "must be HUMAN_REVIEWED or HUMAN_SUPPLEMENTED."
             )
         if label_for_field == PROVENANCE_AI_EXTRACTED:
             return (
                 f"{label}: {name} is present ({value!r}) but is labelled AI_EXTRACTED; plate "
-                "identity, hole-pattern ownership, reviewed hole centres, a weld "
-                "requirement and an attachment placement are never AI-extracted and must be "
-                "an explicit human review answer backed by source evidence."
+                "identity, plate orientation, hole-pattern ownership, reviewed hole centres, "
+                "a weld requirement and an attachment placement are never AI-extracted and "
+                "must be an explicit human review answer backed by source evidence."
             )
         if label_for_field == PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS:
             return (

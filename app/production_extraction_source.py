@@ -109,8 +109,13 @@ which is the property that makes a re-extraction a repeat rather than a second d
 from __future__ import annotations
 
 import dataclasses
-from typing import Mapping
+import io
+import re
+from typing import Any, Mapping
 
+from pypdf import PdfReader
+
+from app.drawing_reading.source_document import source_document_sha256_of_bytes
 from app.engineering_data import repository as repo
 from app.validation.page_windows import (
     CONTINUATION_SOURCE_MISMATCH,
@@ -123,13 +128,23 @@ __all__ = [
     "EXTRACTION_INPUT_REFUSED_SERVER_OWNED_FIELD",
     "EXTRACTION_INPUT_REFUSED_UNKNOWN_FIELD",
     "EXTRACTION_INPUT_REFUSALS",
+    "EXTRACTION_SOURCE_BYTES_UNREADABLE",
+    "EXTRACTION_SOURCE_BYTE_MISMATCH",
+    "EXTRACTION_SOURCE_DOCUMENT_UNKNOWN",
+    "EXTRACTION_SOURCE_IDENTITY_UNPROVEN",
+    "EXTRACTION_SOURCE_PAGE_COUNT_MISMATCH",
+    "EXTRACTION_SOURCE_PAGE_COUNT_UNPROVEN",
+    "EXTRACTION_SOURCE_STORAGE_MISMATCH",
     "REQUEST_FIELDS",
     "ROUTE_PATHS",
     "SERVER_OWNED_FIELDS",
     "ExtractionInputRefused",
+    "SourceByteVerificationRefused",
     "SourceDocument",
+    "VerifiedSourceBytes",
     "parse_extraction_source_request",
     "resolve_extraction_source",
+    "verify_source_bytes_for_document",
 ]
 
 #: The three routes this boundary serves, named here rather than only in `app.main` so
@@ -395,4 +410,146 @@ def resolve_extraction_source(
         project_id=project_id,
         storage_path=document.get("storage_path") or "",
         document_id=document.get("id"),
+    )
+
+
+# ======================================================================================
+# THE BYTES MUST BE THE ADDRESSED DOCUMENT'S BYTES — checked at the execution seam.
+#
+# Selecting a document says WHICH bytes to read. It does not prove the bytes at that
+# address ARE the document. Path and page count alone cannot prove it either: a
+# substituted file with the same page count would pass both. The one remaining observation
+# is to hash the bytes actually in hand and compare them to the document row's
+# server-recorded content hash, then verify the page count against the DOCUMENT row's own
+# count. This is the same check for an initial extraction, a continuation and a retry.
+# ======================================================================================
+EXTRACTION_SOURCE_DOCUMENT_UNKNOWN = "EXTRACTION_SOURCE_DOCUMENT_UNKNOWN"
+EXTRACTION_SOURCE_IDENTITY_UNPROVEN = "EXTRACTION_SOURCE_IDENTITY_UNPROVEN"
+EXTRACTION_SOURCE_STORAGE_MISMATCH = "EXTRACTION_SOURCE_STORAGE_MISMATCH"
+EXTRACTION_SOURCE_BYTE_MISMATCH = "EXTRACTION_SOURCE_BYTE_MISMATCH"
+EXTRACTION_SOURCE_BYTES_UNREADABLE = "EXTRACTION_SOURCE_BYTES_UNREADABLE"
+EXTRACTION_SOURCE_PAGE_COUNT_UNPROVEN = "EXTRACTION_SOURCE_PAGE_COUNT_UNPROVEN"
+EXTRACTION_SOURCE_PAGE_COUNT_MISMATCH = "EXTRACTION_SOURCE_PAGE_COUNT_MISMATCH"
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class SourceByteVerificationRefused(Exception):
+    """The bytes read for an addressed document are not that document's bytes."""
+
+    def __init__(self, code: str, statement: str) -> None:
+        super().__init__(f"{code}: {statement}")
+        self.code = code
+        self.statement = statement
+
+
+@dataclasses.dataclass(frozen=True)
+class VerifiedSourceBytes:
+    """The identity facts a run may record only after reading the actual bytes."""
+
+    document_id: str
+    content_sha256: str
+    page_count: int
+    byte_size: int
+
+
+def verify_source_bytes_for_document(
+    project_id: str,
+    *,
+    document_id: str | None,
+    payload: Any,
+    storage_path: str,
+    repository: Any = None,
+) -> VerifiedSourceBytes | None:
+    """Verify `payload` against the addressed document's recorded identity, or refuse.
+
+    Returns None only when no document was addressed: a first extraction of a new source
+    has no persisted document to verify against, and its document is created from these
+    very bytes by the content rule. Every other outcome is a refusal — a missing document
+    row, a NULL or malformed hash, a different storage address, a different byte size, a
+    different SHA-256, an unreadable PDF, or a page count that disagrees with the DOCUMENT
+    row. The drawing row's page count is never consulted as the source's count.
+    """
+    if document_id is None:
+        return None
+    if not isinstance(payload, (bytes, bytearray)) or not payload:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_BYTES_UNREADABLE,
+            "the source bytes could not be read, so no identity is claimed for the "
+            "addressed document.",
+        )
+    payload = bytes(payload)
+    store = repository if repository is not None else repo
+    if store.get_project(project_id) is None:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_DOCUMENT_UNKNOWN,
+            f"there is no project {project_id!r} whose source could be verified.",
+        )
+    documents = [
+        row for row in store.project_documents_for_project(project_id)
+        if row.get("id") == document_id
+    ]
+    if not documents:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_DOCUMENT_UNKNOWN,
+            f"no source document {document_id!r} belongs to project {project_id!r}; the "
+            "bytes read cannot be attributed to it.",
+        )
+    document = documents[0]
+    recorded_path = document.get("storage_path")
+    if not isinstance(recorded_path, str) or recorded_path != storage_path:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_STORAGE_MISMATCH,
+            f"the run read {storage_path!r} but document {document_id!r} records "
+            f"{recorded_path!r}; bytes from another address are not that document.",
+        )
+    recorded_sha = document.get("content_sha256")
+    if not isinstance(recorded_sha, str) or not _SHA256.fullmatch(recorded_sha):
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_IDENTITY_UNPROVEN,
+            f"document {document_id!r} carries no valid server-recorded content SHA-256; "
+            "its identity is not proven and the bytes cannot be accepted as its evidence.",
+        )
+    recorded_size = document.get("byte_size")
+    if (isinstance(recorded_size, int) and not isinstance(recorded_size, bool)
+            and recorded_size > 0 and len(payload) != recorded_size):
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_BYTE_MISMATCH,
+            f"the bytes read are {len(payload)} bytes but document {document_id!r} records "
+            f"{recorded_size}; a truncated or substituted body is not accepted.",
+        )
+    computed = source_document_sha256_of_bytes(payload)
+    if computed != recorded_sha:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_BYTE_MISMATCH,
+            f"the bytes read hash to {computed} but document {document_id!r} records "
+            f"{recorded_sha}; they are not that document's bytes.",
+        )
+    recorded_pages = document.get("page_count")
+    if (isinstance(recorded_pages, bool) or not isinstance(recorded_pages, int)
+            or recorded_pages < 1):
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_PAGE_COUNT_UNPROVEN,
+            f"document {document_id!r} carries no established page count on its own "
+            "document row; the drawing row's count is not a substitute.",
+        )
+    try:
+        actual_pages = len(PdfReader(io.BytesIO(payload)).pages)
+    except Exception:  # noqa: BLE001 — an unreadable PDF is a refusal
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_BYTES_UNREADABLE,
+            "the source bytes could not be parsed as a PDF, so no page identity is "
+            "claimed.",
+        ) from None
+    if actual_pages != recorded_pages:
+        raise SourceByteVerificationRefused(
+            EXTRACTION_SOURCE_PAGE_COUNT_MISMATCH,
+            f"the bytes read state {actual_pages} page(s) but document {document_id!r} "
+            f"records {recorded_pages}; the source may have changed.",
+        )
+    return VerifiedSourceBytes(
+        document_id=document_id,
+        content_sha256=recorded_sha,
+        page_count=recorded_pages,
+        byte_size=len(payload),
     )

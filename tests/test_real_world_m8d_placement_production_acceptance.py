@@ -84,6 +84,10 @@ from app.production_review_resolution import (  # noqa: E402
     ResolutionRouteRefused,
     ReviewedComponentPlacements,
 )
+from tests.m8g_synthetic_schedule import (  # noqa: E402
+    schedule_provider,
+    synthetic_schedule,
+)
 from tests.test_real_world_m5a_bolt_callout_production import (  # noqa: E402
     ANSWERS,
     MEMBER_ROWS,
@@ -251,7 +255,7 @@ def _request(workflow, *, frame_id=FRAME_ID, answer=None) -> ResolutionRequest:
 
 
 def _drive(monkeypatch, tmp_path, *, frame_id=FRAME_ID, frame_state="CURRENT",
-           answer=None):
+           answer=None, schedule_mapping=None):
     workflow, package_id = _start_with_placements(tmp_path)
     request = _request(workflow, frame_id=frame_id, answer=answer)
     store = _ReviewStore()
@@ -266,6 +270,14 @@ def _drive(monkeypatch, tmp_path, *, frame_id=FRAME_ID, frame_state="CURRENT",
     claim = _Claim()
     pointer_calls: list[dict] = []
     artifacts = _ArtifactClient()
+    # M8G — an EXPLICIT test membership source for the synthetic assembly. Production
+    # always composes the schedule from recorded evidence; this helper is never reachable
+    # from a request.
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider(
+            {ASSEMBLY_ID: synthetic_schedule(ASSEMBLY_ID, ("M1", "P1"))}
+            if schedule_mapping is None else schedule_mapping))
 
     monkeypatch.setattr(resolution, "_review_store", lambda: store)
     monkeypatch.setattr(

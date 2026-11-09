@@ -919,16 +919,17 @@ class TestEAForeignDocumentIsUnreachable:
         assert PROJECT_TWO not in foreign_statement
         assert PATH_B not in foreign_statement
 
-    def test_the_foreign_project_cannot_be_asserted_on_through_its_own_id_either(self, http):
-        """Naming the OTHER project does not make its document reachable through this
-        caller: the caller does not own that project, so nothing is read at all."""
+    def test_another_workspace_members_project_can_be_addressed_by_its_own_id(self, http):
+        """M1.1.1 — a workspace member may address another member's project by its
+        own id. The write is scoped to the addressed project and its OWN document;
+        the foreign document id from project one is not substituted."""
         response = http.post({"document_id": DOC_FOREIGN, "role": "FABRICATION"},
                              project_id=PROJECT_TWO)
 
-        assert response.status_code == 403, response.text
-        assert http.refusal(response)[0] == "ACCESS_NOT_OWNER"
-        assert http.store.reads == []
-        assert http.store.writes == []
+        assert response.status_code == 200, response.text
+        assert response.json()["project_id"] == PROJECT_TWO
+        assert response.json()["document_id"] == DOC_FOREIGN
+        assert http.store.writes == [(PROJECT_TWO, DOC_FOREIGN, "FABRICATION")]
 
     def test_one_projects_assertion_does_not_disturb_the_other_projects_document(
         self, two_projects
@@ -1014,13 +1015,16 @@ class TestGMalformedIdentifiers:
         assert response.json()["detail"] == "Project not found"
         assert http.store.reads == []
 
-    def test_another_accounts_project_is_a_403_and_reads_no_document(self, http):
+    def test_a_document_from_another_project_is_not_reachable_through_this_one(self, http):
+        """M1.1.1 — the project is readable by any workspace member, but a document
+        id from ANOTHER project is still not one of this project's documents: it is
+        refused before any write, and the other project's rows are never read."""
         response = http.post({"document_id": DOC_A, "role": "ASSEMBLY"},
                              project_id=PROJECT_TWO)
 
-        assert response.status_code == 403
-        assert http.refusal(response)[0] == "ACCESS_NOT_OWNER"
-        assert http.store.reads == []
+        assert response.status_code == 409, response.text
+        assert http.refusal(response)[0] == DOCUMENT_ROLE_REFUSED_DOCUMENT_UNKNOWN
+        assert http.store.row(DOC_A)["role"] == DOCUMENT_ROLE_UNKNOWN
         assert http.store.writes == []
 
     def test_no_credential_is_a_401_and_reads_nothing(self, http):
@@ -1041,14 +1045,16 @@ class TestGMalformedIdentifiers:
         assert http.refusal(response)[0] == DOCUMENT_ROLE_INPUT_REFUSED_SERVER_OWNED_FIELD
         assert http.store.reads == []
 
-    def test_the_other_authenticated_client_is_not_this_projects_owner(self, http):
-        """The credential's own subject decides; a second authenticated session belonging to
-        another account gets the same refusal as no session at all on a project it does not
-        own."""
+    def test_another_authenticated_workspace_member_can_assert_on_the_project(self, http):
+        """M1.1.1 — a second authenticated workspace member may assert a document
+        role on a project they do not own. The write is recorded exactly once, and
+        the project's own document is the one changed."""
         response = http.post({"document_id": DOC_A, "role": "ASSEMBLY"}, client=http.other)
 
-        assert response.status_code == 403
-        assert http.refusal(response)[0] == "ACCESS_NOT_OWNER"
+        assert response.status_code == 200, response.text
+        assert response.json()["document_id"] == DOC_A
+        assert http.store.row(DOC_A)["role"] == "ASSEMBLY"
+        assert http.store.writes == [(PROJECT_ONE, DOC_A, "ASSEMBLY")]
 
 
 # ===========================================================================
@@ -1865,7 +1871,9 @@ class TestScope:
         assert role_boundary.ROUTE_PATH == ROUTE_PATH
 
     def test_the_route_set_is_the_one_j20_freezes(self, production):
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
         assert ROUTE_PATH in [path for _, path in j20.FROZEN_ROUTES]
 
     def test_the_route_touches_no_connection_review_vocabulary(self):

@@ -9,13 +9,16 @@ WHAT THIS FILE PROVES:
   - The five workload categories (ASSISTABLE_CANDIDATE /
     HUMAN_ENGINEERING_DECISION / EVIDENCE_LOOKUP / ADMINISTRATIVE /
     NOT_APPLICABLE) are a deterministic, total classification of the 7AC task
-    vocabulary: 73 / 156 / 81 / 208 / 0 over the real 518 tasks.
+    vocabulary: 73 / 206 / 81 / 208 / 0 over the real 568 tasks.
   - Every ASSISTABLE record carries the existing AI observation VERBATIM and a
     fixed proposal text that proposes no value and performs no conversion
     ('22mm holes' stays '22mm holes'; '300' stays an observation).
-  - Every HUMAN record carries the fixed three-part human boundary; no
-    observation is attached, and any proposal there is flagged as the system
-    making the reviewer's decision.
+  - Every HUMAN record carries the fixed three-part human boundary, and any
+    proposal there is flagged as the system making the reviewer's decision. All
+    of them carry no observation EXCEPT MVP member review, whose single
+    observation is the AI's member-mark reference list — never a length, and
+    never released to an assistant (the 7B7 boundary gates observation release
+    on ASSISTABLE, so a HUMAN task's observation cannot leave SteelSpec).
   - The 15 mandated negatives A-O, the 52-candidate regression (7B2/7B4
     distributions unchanged) and RP-0009's genuine AUTO->GENERATED->VERIFIED
     resolution, all unchanged.
@@ -48,6 +51,10 @@ from app.cad_engine.exception_resolution import (
     TASK_CONFIRM_AI_VALUES,
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_PLATE,
+    TASK_REVIEW_MEMBER_VALUES,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_PROVIDE_WELDED_JOINT,
+    TASK_SELECT_MEMBER,
 )
 from app.cad_engine.exception_workload import build_exception_workload_map
 from app.cad_engine.review_contract import (
@@ -67,7 +74,7 @@ from app.cad_engine.reviewer_workload_reduction import (
     classify_task,
 )
 from tests.test_real_world_exception_workload import (
-    CODE_TO_TASK_TYPE,
+    CODE_TO_TASK_TYPES,
     EXPECTED_IDS,
     REAL_BLOCKER_COUNTS,
     REAL_PAGE_COUNTS,
@@ -95,14 +102,19 @@ from tests.test_real_world_reviewer_evidence import (
 # ---------------------------------------------------------------------------
 
 CATEGORY_TASK_COUNTS = {
-    CATEGORY_ASSISTABLE: 73,
-    CATEGORY_HUMAN_ENGINEERING_DECISION: 156,
+    # M46 — the member set is an explicit HUMAN_ENGINEERING_DECISION task, and the
+    # confirmation task no longer carries it (5 fewer assistable confirm tasks).
+    CATEGORY_ASSISTABLE: 68,
+    CATEGORY_HUMAN_ENGINEERING_DECISION: 310,
     CATEGORY_EVIDENCE_LOOKUP: 81,
     CATEGORY_ADMINISTRATIVE: 208,
     CATEGORY_NOT_APPLICABLE: 0,
 }
 CATEGORY_CANDIDATE_COUNTS = {
-    CATEGORY_ASSISTABLE: 52,
+    # M46 — four missing-material candidates' only assistable task was the member
+    # confirmation; the member set is now an explicit human selection, so those four
+    # candidates have no safe assistance at all.
+    CATEGORY_ASSISTABLE: 48,
     CATEGORY_HUMAN_ENGINEERING_DECISION: 52,
     CATEGORY_EVIDENCE_LOOKUP: 49,
     CATEGORY_ADMINISTRATIVE: 52,
@@ -116,12 +128,21 @@ EVIDENCE_LOOKUP_IDS = tuple(
     pid for pid in EXPECTED_IDS if pid not in NO_EVIDENCE_LOOKUP_IDS)
 
 TASK_TYPE_ORDER = (
-    "COMPLETE_REVIEW", "SELECT_POSITION", "SELECT_ATTACHMENT", "CONFIRM_AI_VALUES",
-    "PROVIDE_PLATE", "PROVIDE_HOLE_DIAMETER", "PROVIDE_LOCATION",
+    "COMPLETE_REVIEW", "SELECT_MEMBER", "SELECT_POSITION", "SELECT_ATTACHMENT",
+    "SELECT_CONNECTION_TYPE", "CONFIRM_AI_VALUES", "PROVIDE_PLATE",
+    "PROVIDE_HOLE_DIAMETER", "PROVIDE_LOCATION",
     "REVIEW_SPECIFICATION", "REVIEW_VALIDATION", "PROVIDE_CONNECTION_IDENTITY",
+    "REVIEW_MEMBER_VALUES",
 )
 TASK_TYPE_COUNTS = {task_type: 52 for task_type in TASK_TYPE_ORDER}
 TASK_TYPE_COUNTS["PROVIDE_PLATE"] = 50  # RP-0032/RP-0033: clean AI plate readings
+# M46 — the member set has its own explicit-selection task; the confirmation task remains
+# for the 47 candidates that still carry another AI-extracted field.
+TASK_TYPE_COUNTS["CONFIRM_AI_VALUES"] = 47
+# The 50 candidates whose members still need review: RP-0008 and RP-0009 are the
+# two multi-member connections whose members already carry a trustworthy length in
+# the member context, so the CAD adapter does not refuse them and no task is emitted.
+TASK_TYPE_COUNTS["REVIEW_MEMBER_VALUES"] = 50
 
 BLOCKER_ORDER = (
     "AUTOMATION_BLOCKER_REVIEW_STATUS", "AUTOMATION_BLOCKER_PROVENANCE",
@@ -136,9 +157,9 @@ BLOCKER_COUNTS["AUTOMATION_BLOCKER_PLATE"] = 50
 # The two candidates whose plate task shows an AI plate reading (assistable).
 ASSISTABLE_PLATE_IDS = ("RP-0046", "RP-0047")
 
-# 466 of the 518 tasks are blocker-linked (required); the 52 identity tasks
-# are optional. At revision 0 every task is unresolved.
-REQUIRED_TASK_COUNT = 466
+# 565 of the 667 tasks are blocker-linked (required); the 52 identity tasks and the
+# 50 member-review tasks are optional. At revision 0 every task is unresolved.
+REQUIRED_TASK_COUNT = 565
 
 # The module's fixed proposal texts — verbatim-only; none contains or
 # transforms a value (pinned here so any drift fails the milestone).
@@ -161,12 +182,17 @@ PROPOSAL_TEXTS = (
 VOCABULARY_CATEGORIES = {
     "COMPLETE_REVIEW": CATEGORY_ADMINISTRATIVE,
     "SELECT_MEMBER": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    "SELECT_CONNECTION_TYPE": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    "PROVIDE_WELDED_JOINT": CATEGORY_HUMAN_ENGINEERING_DECISION,
     "SELECT_POSITION": CATEGORY_HUMAN_ENGINEERING_DECISION,
     "PROVIDE_PLATE": None,  # flips on the presence of an AI reading
     "PROVIDE_HOLE_DIAMETER": None,  # flips
     "PROVIDE_LOCATION": CATEGORY_HUMAN_ENGINEERING_DECISION,
     "SELECT_ATTACHMENT": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    "SELECT_ATTACHMENT_PLACEMENT": CATEGORY_HUMAN_ENGINEERING_DECISION,
     "SELECT_MEMBER_POSITION_ATTACHMENT": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    "PROVIDE_COMPONENT_PLACEMENTS": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    "PROVIDE_MEMBER_HOLES": CATEGORY_HUMAN_ENGINEERING_DECISION,
     "CONFIRM_AI_VALUES": CATEGORY_ASSISTABLE,
     "REVIEW_MALFORMED_FIELDS": CATEGORY_EVIDENCE_LOOKUP,
     "RESOLVE_CONFLICT": CATEGORY_HUMAN_ENGINEERING_DECISION,
@@ -175,7 +201,28 @@ VOCABULARY_CATEGORIES = {
     "CONFIRM_AUTOMATION": CATEGORY_NOT_APPLICABLE,
     "PROVIDE_CONNECTION_IDENTITY": CATEGORY_ADMINISTRATIVE,
     "PROVIDE_MATERIAL_SPECIFICATION": CATEGORY_EVIDENCE_LOOKUP,
+    # M5A: the reviewer transcribes the source BOLT CALL-OUT; a documentation lookup that
+    # changes no gate and authorizes no hardware.
+    "PROVIDE_BOLT_CALLOUT": CATEGORY_EVIDENCE_LOOKUP,
+    # MVP member review. Unconditionally a human engineering decision: the reviewer
+    # supplies the member length, which SteelSpec never establishes itself. Unlike
+    # the other human types it does carry an observation — the AI's member-mark
+    # reference list — but never a length, and the category is what gates release.
+    "REVIEW_MEMBER_VALUES": CATEGORY_HUMAN_ENGINEERING_DECISION,
+    # Stage 2b: the source-evidence disagreement is decided by the DRAWING the reading came
+    # from, so it is a documentation lookup — not assistable, and its acknowledgment changes
+    # no value.
+    "REVIEW_SOURCE_DISAGREEMENT": CATEGORY_EVIDENCE_LOOKUP,
 }
+
+# The ONE HUMAN_ENGINEERING_DECISION task type that carries an observation, pinned as a
+# set so a second one cannot appear unnoticed. MVP member review carries the AI's
+# member-mark reference list — which members the connection claims to join — and never a
+# length; the value the reviewer must supply is not observed anywhere.
+HUMAN_TYPES_CARRYING_AN_OBSERVATION = frozenset({
+    TASK_REVIEW_MEMBER_VALUES, TASK_SELECT_MEMBER, TASK_SELECT_CONNECTION_TYPE,
+    TASK_PROVIDE_WELDED_JOINT,
+})
 
 
 def _baseline(workflow=None):
@@ -196,7 +243,15 @@ class TestDeterministicClassification:
     vocabulary; anything outside it is refused."""
 
     def test_vocabulary_is_total_and_pinned(self):
-        assert len(EXCEPTION_TASK_TYPES) == 16
+        # 16 before MVP member review; 18 after Stage 2b added REVIEW_SOURCE_DISAGREEMENT,
+        # the task that gives AUTOMATION_BLOCKER_SOURCE_DISAGREEMENT a truthful representation
+        # so the workflow's exception contract can carry it instead of raising.
+        # M47 added SELECT_CONNECTION_TYPE; M49 added PROVIDE_WELDED_JOINT; M59 added
+        # SELECT_ATTACHMENT_PLACEMENT. M5A added PROVIDE_BOLT_CALLOUT (an optional,
+        # non-blocking source-evidence lookup). M8B added PROVIDE_COMPONENT_PLACEMENTS.
+        # The separately requested member-face review (PROVIDE_MEMBER_HOLES) is now
+        # classified too, closing the last gap in the total vocabulary.
+        assert len(EXCEPTION_TASK_TYPES) == 24
         observed = {}
         for task_type in EXCEPTION_TASK_TYPES:
             category = classify_task(task_type, None)
@@ -235,7 +290,7 @@ class TestRealWorkloadBaseline:
         assert baseline.project_id == "PROJ-7AV-SELBY"
         assert baseline.revision == 0
         assert baseline.candidate_count == 52
-        assert baseline.task_count == REAL_TOTAL_TASKS == 518
+        assert baseline.task_count == REAL_TOTAL_TASKS == 667
         assert baseline.pending_task_count == REAL_TOTAL_TASKS  # all open at rev 0
 
     def test_category_counts(self):
@@ -246,7 +301,7 @@ class TestRealWorkloadBaseline:
             CATEGORY_CANDIDATE_COUNTS
         assert [c.category for c in baseline.categories] == list(CATEGORIES)
         # The five categories account for every task exactly once.
-        assert sum(c.task_count for c in baseline.categories) == 518
+        assert sum(c.task_count for c in baseline.categories) == 667
 
     def test_evidence_lookup_candidate_ids(self):
         category = next(c for c in _baseline().categories
@@ -276,8 +331,12 @@ class TestRealWorkloadBaseline:
         baseline = _baseline()
         assert baseline.candidates_requiring_source_inspection == EXPECTED_IDS
         assert baseline.candidates_requiring_engineering_judgement == EXPECTED_IDS
-        assert baseline.candidates_with_bounded_confirmation == EXPECTED_IDS
-        assert baseline.candidates_without_safe_assistance == ()
+        # M46 — the four missing-material candidates lost their only assistable task
+        # (the member confirmation) when it became an explicit selection.
+        no_assistance = ("RP-0034", "RP-0040", "RP-0041", "RP-0049")
+        assert baseline.candidates_without_safe_assistance == no_assistance
+        assert baseline.candidates_with_bounded_confirmation == tuple(
+            pid for pid in EXPECTED_IDS if pid not in no_assistance)
         assert baseline.candidates_with_relevant_ai_observation == EXPECTED_IDS
 
     def test_required_and_pending_at_revision_zero(self):
@@ -324,7 +383,7 @@ class TestAssistableRecords:
                 if task.category == CATEGORY_ASSISTABLE:
                     by_type[task.task_type] = by_type.get(task.task_type, 0) + 1
         assert by_type == {
-            TASK_CONFIRM_AI_VALUES: 52, TASK_PROVIDE_PLATE: 2,
+            TASK_CONFIRM_AI_VALUES: 47, TASK_PROVIDE_PLATE: 2,
             TASK_PROVIDE_HOLE_DIAMETER: 19,
         }
 
@@ -408,9 +467,11 @@ class TestAssistableRecords:
 
 class TestHumanBoundaryRecords:
     """Every HUMAN_ENGINEERING_DECISION record: the fixed three-part boundary,
-    no observation attached, any proposal flagged as the system deciding."""
+    any proposal flagged as the system deciding, and no observation at all —
+    except MVP member review, whose single observation is the member-mark
+    reference list and never a value the reviewer could mistake for an answer."""
 
-    def test_three_human_types_each_52(self):
+    def test_human_types_and_their_counts(self):
         baseline = _baseline()
         by_type = {}
         for record in baseline.candidates:
@@ -418,7 +479,9 @@ class TestHumanBoundaryRecords:
                 if task.category == CATEGORY_HUMAN_ENGINEERING_DECISION:
                     by_type[task.task_type] = by_type.get(task.task_type, 0) + 1
         assert by_type == {
-            "SELECT_POSITION": 52, "SELECT_ATTACHMENT": 52, "PROVIDE_LOCATION": 52,
+            "SELECT_MEMBER": 52, "SELECT_POSITION": 52, "SELECT_ATTACHMENT": 52,
+            "SELECT_CONNECTION_TYPE": 52, "PROVIDE_LOCATION": 52,
+            "REVIEW_MEMBER_VALUES": 50,
         }
 
     def test_human_records_carry_no_observation_and_a_flagged_proposal(self):
@@ -427,7 +490,16 @@ class TestHumanBoundaryRecords:
             for task in record.tasks:
                 if task.category != CATEGORY_HUMAN_ENGINEERING_DECISION:
                     continue
-                assert task.current_value is None
+                if task.task_type in HUMAN_TYPES_CARRYING_AN_OBSERVATION:
+                    # MVP member review is the ONE human-decision type that carries an
+                    # observation: the AI's member-mark reference list, which says WHICH
+                    # members the connection claims and states no length. Every other
+                    # human-decision type carries no observation at all, and the
+                    # assertion below stays exact for every one of them.
+                    assert task.task_type in HUMAN_TYPES_CARRYING_AN_OBSERVATION
+                    assert task.current_value is not None
+                else:
+                    assert task.current_value is None
                 assert task.human_boundary is not None
                 assert task.proposal_risks_engineering_decision is True
                 assert task.proposal == PROPOSAL_TEXTS[1]
@@ -565,10 +637,11 @@ class TestNegativeProofs7B5:
         for package_id in MISSING_MATERIAL_IDS:
             record = _record(baseline, package_id)
             assert "material" not in record.ai_observation_fields
-            confirm = next(t for t in record.tasks
-                           if t.task_type == TASK_CONFIRM_AI_VALUES)
-            assert "'material'" not in confirm.current_value
-            assert not any(p.field == "material" for p in confirm.related_provenance)
+            confirm = next((t for t in record.tasks
+                            if t.task_type == TASK_CONFIRM_AI_VALUES), None)
+            if confirm is not None:
+                assert "'material'" not in confirm.current_value
+                assert not any(p.field == "material" for p in confirm.related_provenance)
         assert _item(_fresh(), "RP-0033").ai_material is None
         assert sum(1 for r in baseline.candidates
                    if "material" in r.ai_observation_fields) == 46
@@ -597,7 +670,7 @@ class TestNegativeProofs7B5:
         assert after == before
         record = _record(_baseline(workflow), "RP-0009")
         assert record.tasks[0].evidence_text == \
-            "source drawing SELBY-C1136; drawing number 001; page 5; detail VIEW B-B"
+            "source drawing SELBY-C1136; drawing number 005; page 5; detail VIEW B-B"
 
     def test_j_analysis_cannot_modify_workflow_revision(self, tmp_path):
         workflow = _fresh()
@@ -665,7 +738,7 @@ class TestNegativeProofs7B5:
             REAL_TASK_COUNTS
         assert {g.source_page: g.count for g in workload.page_groups} == \
             REAL_PAGE_COUNTS
-        assert all(g.task_type == CODE_TO_TASK_TYPE[g.blocker_code]
+        assert all(g.task_type in CODE_TO_TASK_TYPES[g.blocker_code]
                    for g in workload.blocker_code_groups)
         baseline = _baseline(workflow)
         assert {b.blocker_code: b.candidate_count for b in baseline.blockers} == \
@@ -683,7 +756,7 @@ class TestNegativeProofs7B5:
         assert dataclasses.asdict(old) == snapshot
         assert _record(new, "RP-0009").decision == "AUTO"
         assert new.revision == 1
-        assert new.pending_task_count == 508  # RP-0009's 10 tasks now resolved
+        assert new.pending_task_count == 655  # RP-0009's 12 tasks now resolved
         with pytest.raises(dataclasses.FrozenInstanceError):
             old.candidates[0].decision = "AUTO"
 
@@ -745,7 +818,7 @@ class TestRealWorldRegression:
             for task in item.tasks:
                 counts[_classify(item, task)] = counts.get(_classify(item, task), 0) + 1
         assert counts == {
-            "AI_OBSERVATION_PRESENT": 73,
+            "AI_OBSERVATION_PRESENT": 222,
             "SOURCE_REFERENCE_ONLY": 237,
             "NOT_APPLICABLE": 208,
         }

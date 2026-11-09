@@ -69,6 +69,11 @@ SIX_ENGINEERING_FIELDS = (
     "connected_member_marks", "position", "plate", "holes", "location", "attachments",
 )
 
+# MVP member review — the two MEMBER-keyed provenance fields a reviewed connection also
+# carries. SORTED, because that is where the contract puts fields outside its fixed order
+# (`review_contract._provenance_infos`). See test_review_contract.py's own copy.
+MEMBER_REVIEW_PROVENANCE_FIELDS = ("member_lengths", "member_statuses")
+
 # Actions that would let a UI skip any stage of the chain — none may ever exist.
 FORBIDDEN_ACTION_NAMES = (
     "APPROVE", "FORCE_AUTO", "FORCE_CONFIRM", "GENERATE", "VERIFY", "MARK_VERIFIED",
@@ -268,7 +273,9 @@ class TestReviewContractConsumption:
         assert (pc.review_count, pc.verified_count, pc.auto_count,
                 pc.confirmation_count, pc.blocked_count) == (2, 1, 1, 0, 2)
         # Human-supplemented provenance stays intact and truthful.
-        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS)
+        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS) + list(
+                MEMBER_REVIEW_PROVENANCE_FIELDS
+            )
         assert all(p.provenance == PROVENANCE_HUMAN_SUPPLEMENTED for p in rp1.provenance)
         assert "connection_id" not in {p.field for p in rp1.provenance}
         _assert_verbatim(pc, w1, "revision 1")
@@ -496,7 +503,9 @@ class TestReviewContractConsumption:
         for workflow in (sequence[0][1], failures["generation_failure"][0],
                          failures["verification_failure"][0]):
             rp1 = _ci(workflow, "RP-0001")
-            assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS)
+            assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS) + list(
+                MEMBER_REVIEW_PROVENANCE_FIELDS
+            )
             assert all(p.provenance == PROVENANCE_HUMAN_SUPPLEMENTED for p in rp1.provenance)
             assert "connection_id" not in {p.field for p in rp1.provenance}
         # The connections the failures left unresolved stay unsupplemented.

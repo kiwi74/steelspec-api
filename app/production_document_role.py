@@ -43,8 +43,9 @@ resolves an addressed source, so a document of another project can never be reac
 even to be refused by name — and there is no lookup by bare id anywhere in this module.
 The write itself is filtered by the same pair, so the guard is structural twice over
 rather than a check that could be forgotten. Authorization is J19's, applied by the route
-before this module is called: the module reads no token and knows no reviewer, and a
-project this caller does not own never reaches it.
+before this module is called: the module reads no token and knows no reviewer. Under
+M1.1.1 the route admits any authenticated workspace member, so the caller need not own the
+project; the addressed document must still be one of THAT project's own documents.
 
 THE THREE TRANSITIONS, AND WHY THEY ARE ONE OPERATION
 -----------------------------------------------------

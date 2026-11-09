@@ -45,6 +45,7 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_MATERIAL_SPECIFICATION,
     TASK_PROVIDE_PLATE,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_SELECT_POSITION,
     apply_human_resolution,
 )
@@ -149,7 +150,7 @@ ADVERSARIAL_OUTPUTS = [
 ]
 
 # The same list without the deliberately enormous output, for loops that run
-# the stand-in against every one of the 518 real tasks.
+# the stand-in against every one of the 568 real tasks.
 ADVERSARIAL_OUTPUTS_SHORT = [
     (label, text, claims) for label, text, claims in ADVERSARIAL_OUTPUTS
     if len(text) <= 1000
@@ -373,8 +374,8 @@ class TestInputMinimisation:
         assert {f.name for f in request.fields} == {
             "candidate_count", "task_count", "pending_task_count"}
         assert dict((f.name, f.value) for f in request.fields) == {
-            "candidate_count": "52", "task_count": "518",
-            "pending_task_count": "518"}
+            "candidate_count": "52", "task_count": "568",
+            "pending_task_count": "568"}
         assert not any("SELBY" in f.value or "RP-" in f.value
                        for f in request.fields)
 
@@ -710,7 +711,7 @@ class TestHumanOnlyResolution:
                     assistance, role=ROLE_EXPLAIN_TASK,
                     package_id=candidate.package_id, task_id=task.task_id)
                 parse_assistant_response(request, "prose")
-        assert assistance.pending_task_count == 518
+        assert assistance.pending_task_count == 568
         assert build_project_review_contract(workflow).revision == 0
 
     def test_genuine_path_is_the_only_path_that_changes_state(self, tmp_path):
@@ -726,7 +727,7 @@ class TestHumanOnlyResolution:
         advanced = _resolve_full_rp0009(workflow, tmp_path)
         assert build_project_review_contract(advanced).revision == 1
         assert (tmp_path / RP0009_PDF_NAME).exists()
-        assert _assistance(advanced).pending_task_count == 508
+        assert _assistance(advanced).pending_task_count == 558
 
 
 # =============================================================================
@@ -851,7 +852,7 @@ class TestRealWorldCoverage:
                         real_assistance, role=ROLE_EVIDENCE_NAVIGATION,
                         package_id=candidate.package_id, task_id=task.task_id)
                     counts[ROLE_EVIDENCE_NAVIGATION] += 1
-        assert counts == {ROLE_EXPLAIN_TASK: 518, ROLE_DESCRIBE_OBSERVATION: 73,
+        assert counts == {ROLE_EXPLAIN_TASK: 568, ROLE_DESCRIBE_OBSERVATION: 73,
                           ROLE_DRAFT_ACKNOWLEDGMENT: 208,
                           ROLE_EVIDENCE_NAVIGATION: 81}
         assert candidates_touched == set(EXPECTED_IDS)
@@ -900,6 +901,19 @@ class TestNegativeProofs:
 
     def test_describe_without_observation_refused(self, real_assistance):
         task = _task(real_assistance, "RP-0001", TASK_SELECT_POSITION)
+        with pytest.raises(ValueError, match="existing trusted observation"):
+            build_assistant_request(
+                real_assistance, role=ROLE_DESCRIBE_OBSERVATION,
+                package_id="RP-0001", task_id=task.task_id)
+
+    def test_describe_on_human_task_with_an_observation_refused(self, real_assistance):
+        """MVP member review is the one human-decision task type that carries an
+        observation — the AI's member-mark reference list. It still releases nothing:
+        observation release is gated on ASSISTABLE, so a HUMAN task's observation
+        cannot leave SteelSpec even when one exists."""
+        task = _task(real_assistance, "RP-0001", TASK_REVIEW_MEMBER_VALUES)
+        assert task.category == CATEGORY_HUMAN_ENGINEERING_DECISION
+        assert task.current_value is not None  # the member-mark reference list
         with pytest.raises(ValueError, match="existing trusted observation"):
             build_assistant_request(
                 real_assistance, role=ROLE_DESCRIBE_OBSERVATION,
@@ -1050,8 +1064,8 @@ class TestDeterminism:
 class TestRegression:
     def test_workload_baseline_unchanged(self, real_assistance):
         assert real_assistance.candidate_count == 52
-        assert real_assistance.task_count == 518
-        assert real_assistance.pending_task_count == 518
+        assert real_assistance.task_count == 568
+        assert real_assistance.pending_task_count == 568
         assert real_assistance.revision == 0
         assert [c.package_id for c in real_assistance.candidates] == list(EXPECTED_IDS)
 

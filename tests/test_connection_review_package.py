@@ -117,6 +117,8 @@ def make_reviewer_supplement(**overrides) -> ConnectionReviewSupplement:
     base = dict(
         connection_id="CONN-TEST-001",
         review_status="approved",
+        # M47 — the reviewed joint type is a required engineering field.
+        connection_type="BOLTED",
         position="END",
         holes={"quantity": 4, "diameter_mm": 22.0, "vertical_spacing_mm": 140.0, "horizontal_spacing_mm": 90.0},
         location={"x": 0.0, "y": 0.0, "z": 3994.0, "rotation_x": 0.0, "rotation_y": 0.0, "rotation_z": 0.0},
@@ -235,10 +237,12 @@ def test_ai_only_report_states_what_was_and_was_not_extracted():
     report = build_review_report(package())
 
     assert report.state == REVIEW_STATE_AI_EXTRACTED and report.ready_for_pipeline is False
-    assert report.found == ("connected_member_marks", "plate")
-    assert report.missing == ("position", "holes", "location", "attachments", "material")
+    assert report.found == ("connected_member_marks", "connection_type", "plate")
+    assert report.missing == (
+        "connection_type", "position", "holes", "location", "attachments", "material")
     assert report.needs_confirmation == ("connected_member_marks", "plate")
-    assert report.needs_supplementation == ("position", "holes", "location", "attachments", "material")
+    assert report.needs_supplementation == (
+        "connection_type", "position", "holes", "location", "attachments", "material")
     assert report.human_reviewed == () and report.human_supplemented == ()
     assert report.identity_missing == ("connection_id",)
     for name in ("position", "holes", "location", "attachments", "material"):
@@ -246,6 +250,13 @@ def test_ai_only_report_states_what_was_and_was_not_extracted():
         assert e.extraction_status == EXTRACTION_STATUS_AI_NOT_EXTRACTED
         assert e.ai_value is None and e.current_value is None and e.provenance is None
         assert e.category == CATEGORY_MISSING and e.needs_supplementation is True
+    # M47 — the captured generic type is preserved as an observation, but it is not a
+    # reviewed type and cannot be confirmed; it remains missing until supplied.
+    captured_type = entry(report, "connection_type")
+    assert captured_type.extraction_status == EXTRACTION_STATUS_AI_EXTRACTED
+    assert captured_type.ai_value == "bolted"
+    assert captured_type.current_value is None and captured_type.provenance is None
+    assert captured_type.category == CATEGORY_MISSING and captured_type.needs_supplementation is True
     for name in ("connected_member_marks", "plate"):
         e = entry(report, name)
         assert e.extraction_status == EXTRACTION_STATUS_AI_EXTRACTED
@@ -271,10 +282,10 @@ def test_ai_only_package_is_rejected_by_7v_and_yields_nothing_pipeline_usable():
 def test_generic_type_only_record_defines_nothing():
     pkg = package({"connection_type": "bolted"})
     report = build_review_report(pkg)
-    assert report.found == ()
+    assert report.found == ("connection_type",)
     assert report.missing == ENGINEERING_FIELDS
     assert "generic_connection_type" in report.advisories
-    assert "not a complete connection definition" in report.advisories["generic_connection_type"]
+    assert "not a reviewed type" in report.advisories["generic_connection_type"]
     assert report.state == REVIEW_STATE_AI_EXTRACTED
 
 
@@ -427,8 +438,8 @@ def test_each_missing_field_can_be_explicitly_supplied_and_is_marked_human_suppl
     assert getattr(build_reviewed_connection_specification(pkg), field_name) == value
     # Supplying one field changes only that field.
     others = [f for f in ENGINEERING_FIELDS if f != field_name]
-    assert [entry(report, f).category for f in others if f not in ("connected_member_marks", "plate")] == \
-        [CATEGORY_MISSING] * 4
+    assert all(entry(report, f).category == CATEGORY_MISSING
+               for f in others if f not in ("connected_member_marks", "plate"))
     assert [entry(report, f).category for f in ("connected_member_marks", "plate")] == \
         [CATEGORY_NEEDS_CONFIRMATION] * 2
 
@@ -480,7 +491,9 @@ def test_provenance_survives_the_package_to_specification_to_7v_boundary_unchang
     result = attempt_7v_completeness(pkg)
 
     expected = {
-        "connected_member_marks": PROVENANCE_HUMAN_REVIEWED, "position": PROVENANCE_HUMAN_SUPPLEMENTED,
+        "connected_member_marks": PROVENANCE_HUMAN_REVIEWED,
+        "connection_type": PROVENANCE_HUMAN_SUPPLEMENTED,
+        "position": PROVENANCE_HUMAN_SUPPLEMENTED,
         "plate": PROVENANCE_HUMAN_REVIEWED, "holes": PROVENANCE_HUMAN_SUPPLEMENTED,
         "location": PROVENANCE_HUMAN_SUPPLEMENTED, "attachments": PROVENANCE_HUMAN_SUPPLEMENTED,
     }
@@ -929,7 +942,9 @@ def test_a_blocked_result_reports_7vs_own_error_too_when_both_apply():
 def test_unknown_marks_never_change_any_other_fields_provenance():
     report = build_review_report(_supplied_marks_package(["A", "GHOST"]))
     assert report.provenance == {
-        "connected_member_marks": PROVENANCE_HUMAN_SUPPLEMENTED, "position": PROVENANCE_HUMAN_SUPPLEMENTED,
+        "connected_member_marks": PROVENANCE_HUMAN_SUPPLEMENTED,
+        "connection_type": PROVENANCE_HUMAN_SUPPLEMENTED,
+        "position": PROVENANCE_HUMAN_SUPPLEMENTED,
         "plate": PROVENANCE_HUMAN_REVIEWED, "holes": PROVENANCE_HUMAN_SUPPLEMENTED,
         "location": PROVENANCE_HUMAN_SUPPLEMENTED, "attachments": PROVENANCE_HUMAN_SUPPLEMENTED,
     }

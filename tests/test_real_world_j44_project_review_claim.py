@@ -733,6 +733,12 @@ class TestTheBoundaries:
         }
         assert names == {
             "_client", "_text", "_data", "_error_fields", "_lease_from_hint",
+            # Stage 7W: the same "a named instance is a non-empty str, and `None` is the
+            # statement that none was named" validator the review store uses. It authorizes
+            # nothing, reads nothing and reaches no project — it refuses a malformed argument
+            # before the call is built. It is declared here rather than absorbed, because this
+            # set stays exact.
+            "_instance_id",
             "_refusal_from", "_call", "acquire_project_review_claim",
             "release_project_review_claim",
         }, names

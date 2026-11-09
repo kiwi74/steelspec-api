@@ -42,6 +42,17 @@ A binding is PROOF-CARRYING. `bind_project_review` accepts only an ALLOWED
 authenticated reviewer was not authorized for; a caller cannot skip the
 authorization step by calling the binder directly.
 
+M1.1.1 — TWO IDENTITIES, NAMED SEPARATELY
+=========================================
+Under workspace-wide access the caller and the project's recorded owner are no
+longer the same person. `identity` is WHO IS CALLING: it is what every write
+records as the reviewer and it is never taken from a request. `storage_owner_id`
+is WHERE THE PROJECT'S ARTIFACTS LIVE: the owner id recorded on the project row,
+which is the first segment of every object path the project already owns. They
+are deliberately separate fields rather than one value used for both, because
+using the caller's id as the storage namespace would file a workspace member's
+artifact under a prefix the project's readers do not look in.
+
 NO AUTOMATIC MUTATION. Every function here is a read, a render or a handoff to
 J17. Loading a project's review page performs no extraction, no AI call, no
 retry, no evidence write and no status write, and it never calls J13: the status
@@ -97,16 +108,22 @@ class BindingRefused(ValueError):
 class ProjectReviewBinding:
     """One authenticated reviewer, one authorized project, one request.
 
-    It holds the three things that were established and nothing else: the
-    identity the token proved, the record that was loaded for it, and the
-    decision that allowed it. No token, no session, no project row, no global —
-    so nothing here can outlive the request that made it, and nothing here can be
-    handed to a different one.
+    It holds the four things that were established and nothing else: the
+    identity the token proved, the record that was loaded for it, the decision
+    that allowed it, and — since M1.1.1 — the project's recorded storage-owner
+    namespace. No token, no session, no project row, no global — so nothing here
+    can outlive the request that made it, and nothing here can be handed to a
+    different one.
     """
 
     identity: ReviewerIdentity
     record: ProjectReviewRecord
     decision: AccessDecision
+    #: The first path segment every object of this project is stored under. It is
+    #: the project's RECORDED owner, not the caller, and it may be None only for
+    #: a row that records no owner. A write that needs a storage namespace must
+    #: refuse when it is None rather than invent one from the caller's identity.
+    storage_owner_id: str | None = None
 
     @property
     def project_id(self) -> str:
@@ -118,14 +135,20 @@ class ProjectReviewBinding:
         return self.record.page_exception_contract()
 
 
-def bind_project_review(*, identity, record, decision) -> ProjectReviewBinding:
+def bind_project_review(*, identity, record, decision, storage_owner_id=None) -> ProjectReviewBinding:
     """Binds one project's review record to the reviewer who is allowed to see it.
 
     Refuses unless all three are true: an identity was established, the record is
     a project review record, and the access decision ALLOWED it for that project.
-    The last one is what makes the binding proof-carrying — an unauthorized
-    caller has nothing to bind, so no amount of calling this differently produces
-    a binding for someone else's project.
+    The last one is what makes the binding proof-carrying — a caller with no
+    all-clearing decision has nothing to bind.
+
+    `storage_owner_id` is the project's RECORDED owner id, read from the project
+    row the caller already loaded. It is optional so that read-only callers and
+    existing test doubles keep their signature; a write that needs a storage
+    namespace must treat its absence as a refusal and never substitute
+    `identity.user_id`, because under workspace access the caller is not
+    necessarily the owner.
     """
     if not isinstance(identity, ReviewerIdentity):
         raise BindingRefused(
@@ -155,7 +178,16 @@ def bind_project_review(*, identity, record, decision) -> ProjectReviewBinding:
             "the access decision and the loaded record name different projects, so neither is "
             "bound.",
         )
-    return ProjectReviewBinding(identity=identity, record=record, decision=decision)
+    return ProjectReviewBinding(
+        identity=identity,
+        record=record,
+        decision=decision,
+        storage_owner_id=(
+            storage_owner_id
+            if isinstance(storage_owner_id, str) and storage_owner_id.strip()
+            else None
+        ),
+    )
 
 
 def review_view(binding: ProjectReviewBinding, notice=None) -> PageExceptionListView:

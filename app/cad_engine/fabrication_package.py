@@ -106,7 +106,8 @@ __all__ = [
     "CHECK_SOURCE_ARTIFACT_PRESENT", "CHECK_SOURCE_SHA256_MATCHES_RECORDED",
     "CHECK_RECORDED_CHECKS_PASSED", "CHECK_ACCEPTANCE_FIELDS_CONSISTENT",
     "CHECK_DISPATCH_IDENTITY_MATCHES_CONNECTION", "CHECK_PDF_OPENS",
-    "CHECK_PAGE_COUNT_MATCHES_RECORDED", "CHECK_DRAWING_NUMBER_PRESENT",
+    "CHECK_PAGE_COUNT_MATCHES_RECORDED",
+    "CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED", "CHECK_DRAWING_NUMBER_PRESENT",
     "CHECK_CONNECTION_IDENTITY_PRESENT", "CHECK_TITLE_BLOCK_PRESENT",
     "CHECK_PROJECT_IDENTITY_IN_ARTIFACT", "CHECK_MEMBER_IDENTITIES_PRESENT",
     "CHECK_FORMAT_READABLE", "CHECK_PAGE_COUNT_VALID",
@@ -170,6 +171,11 @@ CHECK_RECORDED_CHECKS_PASSED = "RECORDED_CHECKS_PASSED"
 CHECK_DISPATCH_IDENTITY_MATCHES_CONNECTION = "DISPATCH_IDENTITY_MATCHES_CONNECTION"
 CHECK_PDF_OPENS = "PDF_OPENS"
 CHECK_PAGE_COUNT_MATCHES_RECORDED = "PAGE_COUNT_MATCHES_RECORDED"
+#: STAGE 51K5 — the SOURCE DOCUMENT's recorded SHA-256 (J61 identity) vs the source hash
+#: the reviewed artifact itself prints. Distinct from SOURCE_SHA256_MATCHES_RECORDED, which
+#: is the generated ARTIFACT's digest against the 7AG manifest.
+CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED = (
+    "SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED")
 CHECK_DRAWING_NUMBER_PRESENT = "DRAWING_NUMBER_PRESENT"
 CHECK_CONNECTION_IDENTITY_PRESENT = "CONNECTION_IDENTITY_PRESENT"
 CHECK_TITLE_BLOCK_PRESENT = "TITLE_BLOCK_PRESENT"
@@ -1039,6 +1045,57 @@ def _evaluate_item(
     # it is never presented as confirmation that hardware is supplied. A drawing with no
     # call-out adds no keys, so every existing manifest is byte-unchanged.
     observed = observed + _observed_bolt_callouts(normalized)
+
+    # STAGE 51K5 — SOURCE-DOCUMENT IDENTITY vs the REVIEWED ARTIFACT'S OWN STATEMENT.
+    # The acceptance carries the server-recorded J61 content hash of the source document
+    # the connection was reconstructed from. The artifact prints its SOURCE SHA-256 from
+    # that same collection. Comparing them here binds the delivered drawing to the source
+    # identity the server recorded, while keeping it DISTINCT from the artifact's own
+    # digest (checked above against the 7AG manifest). A recorded hash with no printed
+    # hash, or a different printed hash, is a mismatch and blocks the package; no source
+    # hash recorded is a NOTE, not a pass and not a failure.
+    observed_source_hash = dict(observed).get("source_document_sha256")
+    if observed_source_hash == "NOT RECORDED":
+        observed_source_hash = None
+    recorded_source_hash = getattr(conn, "source_document_sha256", None)
+    if isinstance(recorded_source_hash, str) and recorded_source_hash.strip():
+        if observed_source_hash != recorded_source_hash:
+            checks.append(_check(
+                CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED, CHECK_FAILED,
+                "the reviewed artifact's printed SOURCE SHA-256 "
+                f"({observed_source_hash!r}) does not equal the server-recorded source "
+                f"document hash ({recorded_source_hash!r}); the drawing is not bound to the "
+                "source document it was reviewed against.",
+            ))
+            return FabricationPackageItem(
+                drawing_number=drawing_number,
+                connection_id=conn.connection_id,
+                package_id=conn.package_id,
+                filename=f"{drawing_number}.pdf",
+                source_artifact=str(source_path), source_filename=source_path.name,
+                artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+                page_count=page_count,
+                verification_status=conn.verification_status,
+                dispatch_output_status=conn.output_status,
+                checks=tuple(checks), observed=observed, audit=(), packaged_path=None,
+                reference_data=conn.reference_identity,
+            )
+        checks.append(_check(
+            CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED, CHECK_PASSED,
+            "the artifact's printed source document SHA-256 equals the server-recorded "
+            "source identity.",
+        ))
+    elif observed_source_hash is not None:
+        # The artifact asserts a source identity the acceptance does not carry. That is an
+        # artifact OBSERVATION, not a server-bound identity, so it is stated as a note and
+        # never presented as verified. Neither side stating one is the pre-51K5 state and
+        # adds no check at all, keeping every existing package byte-identical.
+        checks.append(_check(
+            CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED,
+            CHECK_NOT_PRESENT_IN_ARTIFACT,
+            "the artifact prints a source document SHA-256 but the acceptance records none; "
+            "the printed value is an artifact observation, not a server-bound identity.",
+        ))
     packaged_path = str(Path("drawings") / f"{drawing_number}.pdf")
     return FabricationPackageItem(
         drawing_number=drawing_number,
@@ -1316,6 +1373,44 @@ def _evaluate_additional_artifact(
         CHECK_PART_IDENTITY_PRESENT, CHECK_PASSED,
         f"the artifact's own title block states MARK {piece_mark}",
     ))
+
+    # STAGE 51K5 — the same source-document binding for an ADDITIONAL part sheet.
+    observed_source_hash = observed_map.get("source_document_sha256")
+    if observed_source_hash == "NOT RECORDED":
+        observed_source_hash = None
+    recorded_source_hash = getattr(conn, "source_document_sha256", None)
+    if isinstance(recorded_source_hash, str) and recorded_source_hash.strip():
+        if observed_source_hash != recorded_source_hash:
+            checks.append(_check(
+                CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED, CHECK_FAILED,
+                "the part sheet's printed SOURCE SHA-256 "
+                f"({observed_source_hash!r}) does not equal the server-recorded source "
+                f"document hash ({recorded_source_hash!r}); the part is not bound to the "
+                "source document it was reviewed against.",
+            ))
+            return FabricationPackageItem(
+                drawing_number=drawing_number, connection_id=conn.connection_id,
+                package_id=conn.package_id, filename=f"{drawing_number}.pdf",
+                source_artifact=str(source_path), source_filename=source_path.name,
+                artifact_sha256=artifact_sha256, recorded_sha256=recorded_sha256,
+                page_count=page_count, verification_status=artifact.verification_status,
+                dispatch_output_status=conn.output_status,
+                checks=tuple(checks), observed=observed, audit=(), packaged_path=None,
+                reference_data=conn.reference_identity,
+                artifact_kind=artifact.artifact_kind, piece_mark=piece_mark,
+            )
+        checks.append(_check(
+            CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED, CHECK_PASSED,
+            "the part sheet's printed source document SHA-256 equals the server-recorded "
+            "source identity.",
+        ))
+    elif observed_source_hash is not None:
+        checks.append(_check(
+            CHECK_SOURCE_DOCUMENT_IDENTITY_MATCHES_RECORDED,
+            CHECK_NOT_PRESENT_IN_ARTIFACT,
+            "the part sheet prints a source document SHA-256 but the acceptance records "
+            "none; the printed value is an artifact observation, not a server-bound identity.",
+        ))
 
     packaged_path = str(Path("drawings") / f"{drawing_number}.pdf")
     return FabricationPackageItem(
@@ -2163,10 +2258,13 @@ def _manifest_projection(
              if package.placement_projection is not None
              and entry["review_package_id"] == getattr(
                  package.placement_projection, "connection_id", None)),
-            review_entries[0])
-        reviewed_rows = tuple(addressed["components"])
-        placement_validation = addressed["validation"]
-        placement_artifact = addressed.get("artifact")
+            None)
+        if addressed is None and len(review_entries) == 1:
+            addressed = review_entries[0]
+        if addressed is not None:
+            reviewed_rows = tuple(addressed["components"])
+            placement_validation = addressed["validation"]
+            placement_artifact = addressed.get("artifact")
     elif package.placement_projection is not None:
         from app.cad_engine.component_placements import placement_manifest_rows
 

@@ -601,7 +601,9 @@ class TestNothingWasWired:
         from tests import test_real_world_j20_connection_review_persistence_gap as j20
 
         routes = j20._declared_routes(main.app)
-        assert routes == j20.FROZEN_ROUTES
+        assert routes == j20.expected_routes(
+            review_ui_enabled=main.REVIEW_UI_ENABLED,
+        )
         assert not any("origin" in path.lower() for _, path in routes)
 
     def test_the_resolvers_own_public_behaviour_is_unchanged(self):

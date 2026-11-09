@@ -186,6 +186,23 @@ class MembershipProjection:
     """
     applied: tuple[MemberAssemblyMembershipDecision, ...]
 
+    def _latest_decisions(
+        self, mark: str,
+    ) -> tuple[MemberAssemblyMembershipDecision, ...]:
+        """EVERY decision recorded at the mark's highest revision.
+
+        The latest revision wins even when it is UNRESOLVED: a later "I could not settle
+        this" takes back an earlier answer. Filtering to approvals first would let a stale
+        approval survive a later retraction.
+        """
+        candidates = [decision for decision in self.applied
+                      if decision.member_mark == mark]
+        if not candidates:
+            return ()
+        latest = max(decision.review_revision for decision in candidates)
+        return tuple(decision for decision in candidates
+                     if decision.review_revision == latest)
+
     def latest_revision(self, mark: str) -> int | None:
         """The highest revision at which `mark` was decided, or None when it never was."""
         revisions = [decision.review_revision for decision in self.applied
@@ -195,34 +212,41 @@ class MembershipProjection:
     def approved_for(self, mark: str, reference: str) -> MemberAssemblyMembershipDecision | None:
         """The LATEST decision approving `mark` FOR `reference`, or None.
 
-        Latest wins so a decision is revisited by recording a later revision. A mark the latest
-        revision leaves CONTRADICTED has no approval for any assembly — see `conflicting_marks`.
+        Latest wins so a decision is revisited by recording a later revision. A latest
+        revision that is UNRESOLVED/REJECTED retracts any earlier approval; a same-revision
+        contradiction names no assembly.
         """
-        if mark in self.conflicting_marks_by_mark():
+        latest = self._latest_decisions(mark)
+        if not latest or any(not decision.resolved for decision in latest):
             return None
-        candidates = [decision for decision in self.applied
-                      if decision.member_mark == mark
-                      and decision.assembly_reference == reference]
-        return max(candidates, key=lambda d: d.review_revision) if candidates else None
+        assemblies = {decision.assembly_reference for decision in latest}
+        if len(assemblies) > 1:
+            return None
+        return next(
+            (decision for decision in latest
+             if decision.assembly_reference == reference),
+            None)
 
     def conflicting_marks_by_mark(self) -> dict[str, tuple[str, ...]]:
-        """Marks whose LATEST approved decisions name more than one assembly.
+        """Marks whose LATEST decisions name more than one assembly.
 
         A human contradiction is REPORTED, never resolved by picking one: two approvals at the
         same revision naming different assemblies is a state only a person can settle, and a
         composer that chose would be inventing the answer. A later revision is not a
-        contradiction — it is a review that changed its mind, and it supersedes.
+        contradiction — it is a review that changed its mind, and it supersedes. A latest
+        revision that is not resolved is a retraction, not a contradiction.
         """
         by_mark: dict[str, list[MemberAssemblyMembershipDecision]] = {}
         for decision in self.applied:
             by_mark.setdefault(decision.member_mark, []).append(decision)
         contradictions: dict[str, tuple[str, ...]] = {}
-        for mark, decisions in by_mark.items():
-            latest = max(decision.review_revision for decision in decisions)
+        for mark in by_mark:
+            latest = self._latest_decisions(mark)
+            if not latest or any(not decision.resolved for decision in latest):
+                continue
             assemblies: list[str] = []
-            for decision in decisions:
-                if decision.review_revision == latest \
-                        and decision.assembly_reference not in assemblies:
+            for decision in latest:
+                if decision.assembly_reference not in assemblies:
                     assemblies.append(decision.assembly_reference)
             if len(assemblies) > 1:
                 contradictions[mark] = tuple(assemblies)
@@ -276,8 +300,10 @@ def project_membership_decisions(
 ) -> MembershipProjection:
     """The projection of APPROVED decisions. A later revision for the same mark wins, so a
     decision is revisited by recording a new one rather than by editing the earlier record."""
-    # EVERY approved decision is kept — the projection needs them all to SEE a contradiction at
-    # one revision. Superseding is `approved_for`'s job (latest wins), not a silent collapse here.
-    approved = [decision for decision in
-                sorted(decisions, key=lambda d: d.review_revision) if decision.resolved]
-    return MembershipProjection(applied=tuple(approved))
+    # EVERY decision is kept — including UNRESOLVED/REJECTED ones. A later retraction must be
+    # visible to `approved_for`; filtering to approvals first would let an earlier approval
+    # survive a later "could not settle this".
+    ordered = sorted(
+        decisions,
+        key=lambda d: (d.review_revision, getattr(d, "recorded_at", None) or ""))
+    return MembershipProjection(applied=tuple(ordered))

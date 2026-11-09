@@ -68,14 +68,17 @@ from app.cad_engine.exception_resolution import (
     ANSWER_AUTOMATION_CONFIRMATION,
     ANSWER_CONFIRMED_FIELDS,
     ANSWER_CONNECTION_IDENTITY,
+    ANSWER_CONNECTION_TYPE_VALUE,
     ANSWER_FIELD_DECISION,
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_MEMBER_SELECTION,
     ANSWER_PLATE_VALUE,
     ANSWER_POSITION_VALUE,
+    MEMBER_REVIEW_STATUS_CONFIRMED,
 )
 from app.cad_engine.fabrication_output_gate import (
     OUTPUT_BLOCKER_SPECIFICATION,
@@ -116,6 +119,10 @@ _ANSWER_FOR = {
     ANSWER_AUTOMATION_CONFIRMATION: None,
     ANSWER_POSITION_VALUE: "START",
     ANSWER_CONNECTION_IDENTITY: "C-1",
+    # M50 — SELECT_CONNECTION_TYPE is a required reviewed answer on every genuine
+    # connection. BOLTED is one of REVIEWED_CONNECTION_TYPES and is what Arkles'
+    # end-plate geometry enters, so this is the reviewer's answer, not a coercion.
+    ANSWER_CONNECTION_TYPE_VALUE: "BOLTED",
     ANSWER_MATERIAL_VALUE: "300",
     ANSWER_ACKNOWLEDGMENT: "recorded by the reviewer",
     ANSWER_MEMBER_SELECTION: ("M1",),
@@ -128,6 +135,13 @@ _ANSWER_FOR = {
         ("M1",), "START", ({"member_mark": "M1", "surface_reference": "TOP"},),
     ),
     ANSWER_FIELD_DECISION: ("material", "supply", "300"),
+    # MVP member review: the payload is member-keyed, and `apply_human_resolution`
+    # validates its SHAPE only (membership is checked later, against the connection's own
+    # member set) — so the same fabricated mark the member-selection payload above uses is
+    # accepted here too, which is all this map has to be.
+    ANSWER_MEMBER_REVIEW_VALUES: {
+        "M1": {"status": MEMBER_REVIEW_STATUS_CONFIRMED, "length_mm": 1000.0},
+    },
 }
 
 
@@ -528,8 +542,27 @@ class TestCTheRecordedChainIsValidatedBeforeItIsReplayed:
 
         assert "more than once" in refusal.detail
 
-    def test_revision_zero_inside_the_chain_is_refused(self, arkles):
-        """Revision 0 is the reconstructed state and is not itself a recorded revision."""
+    def test_a_recorded_revision_zero_is_read_but_is_never_replayed(self, arkles):
+        """K0 — revision 0 IS a recorded revision; it is the REPLAY that excludes it.
+
+        This test asserted the opposite until K0, and the assertion WAS the defect. Its
+        premise — "revision 0 is the reconstructed state and is not itself a recorded
+        revision" — is contradicted by the writer: `POST /open` records the revision-0
+        baseline through J22, and the resolve route then needs that row to exist, because
+        `resolve_project_connection` returns revision 1 and J22 accepts it only against a
+        chain whose head is already 0. J47 found the contradiction, recorded it in full and
+        refused to resolve it from the route side (its `J47_FINDINGS` section and
+        `test_j46_refuses_every_chain_that_contains_a_recorded_revision_zero`). K0 resolves
+        it here, on the reader's side, by separating the RECORDED chain from the REPLAYED
+        one — neither of which invents a revision, mutates a row, or makes a recorded
+        snapshot into workflow state.
+
+        The rule the old refusal belonged to is NOT given up, and is asserted directly:
+        `validate_history` owns the "contiguous from 1" vocabulary and still refuses 0.
+        What changed is only that `resume_project_workflow` no longer routes revision 0
+        into it, because a revision it never replays is not a revision it validates for
+        replay.
+        """
         store, reconstruction = arkles
         chain = _Ledger(reconstruction.workflow)
         chain.advance("RP-0001")
@@ -537,8 +570,20 @@ class TestCTheRecordedChainIsValidatedBeforeItIsReplayed:
         header["review_revision"] = 0
         chain.rows[-1] = (header, items)
 
-        _refused(store, reconstruction, history=chain.snapshots,
-                 code=resumption.RESUMPTION_HISTORY_GAP)
+        result = _resume(store, reconstruction, history=chain.snapshots)
+
+        assert result.head_revision == 0
+        assert result.revisions == (0,)
+        assert result.agreements == ()
+        assert result.workflow == reconstruction.workflow, (
+            "a recorded revision 0 is read and reported, and is never replayed onto the "
+            "reconstruction that already IS revision 0"
+        )
+
+        # The vocabulary rule itself, unchanged and still refusing.
+        with pytest.raises(resumption.ResumptionRefused) as caught:
+            resumption.validate_history([0])
+        assert caught.value.code == resumption.RESUMPTION_HISTORY_GAP
 
     def test_a_negative_revision_is_refused(self):
         with pytest.raises(resumption.ResumptionRefused) as caught:
@@ -1485,8 +1530,14 @@ _EXPECTED_IMPORTS = frozenset({
     ("collections.abc", ("Mapping", "Sequence")),
     ("typing", ("Any",)),
     ("app.cad_engine.connection_review_snapshot",
-     ("ReviewSnapshot", "ReviewSnapshotItem", "_state_from_item")),
-    ("app.cad_engine.exception_resolution", ("HumanResolution", "apply_human_resolution")),
+     ("ReviewSnapshot", "ReviewSnapshotItem", "STAGE_EVIDENCE_KEY", "TUPLE_TAG",
+      "_state_from_item", "connection_contract_from_item")),
+    ("app.cad_engine.exception_resolution",
+     ("ANSWER_ATTACHMENT_PLACEMENT_VALUE", "ANSWER_BOLT_CALLOUT_VALUE",
+      "ANSWER_COMPONENT_PLACEMENTS_VALUE",
+      "HumanResolution", "TASK_PROVIDE_BOLT_CALLOUT",
+      "TASK_PROVIDE_COMPONENT_PLACEMENTS",
+      "TASK_SELECT_ATTACHMENT_PLACEMENT", "apply_human_resolution")),
     ("app.cad_engine.project_workflow",
      ("ProjectConnectionRecord", "ProjectConnectionState", "ProjectWorkflowState",
       "_assemble_state")),
@@ -1857,10 +1908,24 @@ class TestMTheGuardsCanFail:
         assert calls == []
 
         mutant = _mutant((
-            "    snapshots = tuple(history) if history is not None else _read_history(project_id)\n",
+            # Stage 7W: the history read is now the instance-scoped one, so the anchor the
+            # mutation replaces is the current statement. Replacing the CURRENT text is what
+            # makes this a mutation of the guard rather than of a line that no longer exists.
+            "    snapshots = (\n"
+            "        tuple(history)\n"
+            "        if history is not None\n"
+            "        else _read_history(project_id, review_instance_id=review_instance_id)\n"
+            "    )\n",
             "    from app.cad_engine.drawing_dispatch import dispatch_fabrication_drawing\n"
             "    dispatch_fabrication_drawing(None, None, None)\n"
-            "    snapshots = tuple(history) if history is not None else _read_history(project_id)\n",
+            # Stage 7W: the history read is now the instance-scoped one, so the anchor the
+            # mutation replaces is the current statement. Replacing the CURRENT text is what
+            # makes this a mutation of the guard rather than of a line that no longer exists.
+            "    snapshots = (\n"
+            "        tuple(history)\n"
+            "        if history is not None\n"
+            "        else _read_history(project_id, review_instance_id=review_instance_id)\n"
+            "    )\n",
         ))
 
         _drive(mutant, store, reconstruction, chain)

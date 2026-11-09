@@ -52,7 +52,14 @@ from app.cad_engine.drawing_output_verification import (
     VERIFICATION_STATUS_VERIFIED,
 )
 from app.cad_engine.exception_resolution import (
+    _SUPPLIED_FIELD_BY_ANSWER,
+    ANSWER_BOLT_CALLOUT_VALUE,
+    ANSWER_CONNECTION_IDENTITY,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_WELDED_JOINT_VALUE,
     ANSWER_FIELD_DECISION,
+    ANSWER_MATERIAL_VALUE,
+    ANSWER_MEMBER_REVIEW_VALUES,
     FIELD_DECISION_SUPPLY,
     HumanResolution,
 )
@@ -117,6 +124,38 @@ def _with_record(workflow, package_id, **changes):
         for c, r in zip(workflow.connections, workflow.connection_records)
     )
     return dataclasses.replace(workflow, connection_records=records)
+
+
+def _with_supplement(workflow, package_id, **changes):
+    """One connection's REVIEWED SUPPLEMENT replaced — a tampered reviewed record.
+
+    The contract the acceptance reads is rebuilt from the recorded rerun's own package, so
+    editing that package's supplement is the only way to reach a provenance entry: the
+    review report has no other source for the member fields the reviewer supplied."""
+    records = []
+    for connection, record in zip(workflow.connections, workflow.connection_records):
+        outcome = record.rerun_outcome
+        if connection.package_id != package_id or outcome is None:
+            records.append(record)
+            continue
+        package = dataclasses.replace(
+            outcome.rebuilt_package,
+            supplement=dataclasses.replace(
+                outcome.rebuilt_package.supplement, **changes
+            ),
+        )
+        records.append(dataclasses.replace(
+            record, rerun_outcome=dataclasses.replace(outcome, rebuilt_package=package)
+        ))
+    return dataclasses.replace(workflow, connection_records=tuple(records))
+
+
+def _reviewed_supplement(workflow, package_id):
+    """The recorded reviewed supplement behind one connection's contract."""
+    for connection, record in zip(workflow.connections, workflow.connection_records):
+        if connection.package_id == package_id and record.rerun_outcome is not None:
+            return record.rerun_outcome.rebuilt_package.supplement
+    raise AssertionError(f"no recorded rerun package for {package_id}")
 
 
 def _applied(acceptance):
@@ -430,6 +469,73 @@ class TestAuditProof:
                 if other_identity != identity
             )
 
+    @needs_real_capture
+    def test_a_reviewed_member_length_is_traced_to_its_human_provenance(self, tmp_path):
+        """The MVP member-review answer supplies two MEMBER-keyed fields, and the audit
+        attributes BOTH of them to the human who supplied them — explicitly, rather than
+        leaving it implied by the specification. The genuine job stays ACCEPTED."""
+        w3 = _full_sequence(tmp_path)[-1]
+        job = accept_production_job(w3)
+        assert job.status == ACCEPTANCE_STATUS_ACCEPTED
+        acceptance = _by_package(job, "RP-0001")
+        assert acceptance.accepted and acceptance.failure_notes == ()
+
+        member = next(
+            d for d in _applied(acceptance)
+            if d.answer_type == ANSWER_MEMBER_REVIEW_VALUES
+        )
+        assert member.fields == ("member_statuses", "member_lengths")
+        assert member.field_provenance == (
+            ("member_statuses", PROVENANCE_HUMAN_SUPPLEMENTED),
+            ("member_lengths", PROVENANCE_HUMAN_SUPPLEMENTED),
+        )
+        # The two names are the fields THIS answer wrote, not a convention: the reviewer's
+        # own marks are what the recorded specification carries under each of them.
+        supplement = _reviewed_supplement(w3, "RP-0001")
+        assert set(member.answer) == set(supplement.member_lengths)
+        assert set(member.answer) == set(supplement.member_statuses)
+
+    @needs_real_capture
+    def test_the_member_row_changed_nothing_for_the_other_answer_types(self):
+        """The new row is an ADDITION, and the relationship it documents is stated by the
+        code rather than by prose: the member fields are written by the member-review
+        branch, which runs BEFORE `_SUPPLIED_FIELD_BY_ANSWER` is ever consulted — so naming
+        them there would be unreachable duplicate handling, not a second writer."""
+        from app.cad_engine import production_acceptance as pa
+
+        # M47 added the reviewed connection-type answer; M49 added the welded T-joint;
+        # M59 added the explicit attachment placement answer; M5A added the reviewed bolt
+        # call-out, whose supplement field is `reviewed_bolt_specifications`.
+        assert len(pa._ANSWER_FIELDS) == 13
+        assert pa._ANSWER_FIELDS[ANSWER_BOLT_CALLOUT_VALUE] == (
+            "reviewed_bolt_specifications",
+        )
+        assert pa._ANSWER_FIELDS[ANSWER_MEMBER_REVIEW_VALUES] == (
+            "member_statuses", "member_lengths",
+        )
+        assert pa._ANSWER_FIELDS[ANSWER_CONNECTION_TYPE_VALUE] == ("connection_type",)
+        assert pa._ANSWER_FIELDS[ANSWER_WELDED_JOINT_VALUE] == ("welded_joint",)
+        assert ANSWER_MEMBER_REVIEW_VALUES not in _SUPPLIED_FIELD_BY_ANSWER
+
+        # the material answer is untouched …
+        assert pa._ANSWER_FIELDS[ANSWER_MATERIAL_VALUE] == ("material",)
+        material = HumanResolution(
+            "RP-0001-T05", "PROVIDE_MATERIAL_SPECIFICATION", ANSWER_MATERIAL_VALUE,
+            "300PLUS", evidence="supplied",
+        )
+        assert pa._resolution_fields(material) == ("material",)
+        assert pa._resolution_requires_human_provenance(material) is True
+
+        # … and the identity answer still supplies NO field, so an identifier is never
+        # demanded a provenance label it could not have.
+        assert ANSWER_CONNECTION_IDENTITY not in pa._ANSWER_FIELDS
+        identity = HumanResolution(
+            "RP-0001-T09", "PROVIDE_CONNECTION_IDENTITY", ANSWER_CONNECTION_IDENTITY,
+            "CONN-ARKLES-001", evidence="supplied",
+        )
+        assert pa._resolution_fields(identity) == ()
+        assert pa._resolution_requires_human_provenance(identity) is False
+
 
 # ===========================================================================
 # 5. Incremental proof — only the changed connection reruns, ever.
@@ -689,6 +795,42 @@ class TestTamperFalsePositives:
         # the forged decision is still visible in the audit, marked for what it is
         assert any(not d.applied or d.task_id == "RP-0001-FORGED" for d in acceptance.trace.human_decisions)
         assert job.status == ACCEPTANCE_STATUS_NOT_ACCEPTED
+
+    @needs_real_capture
+    def test_a_reviewed_member_value_without_its_human_provenance_is_refused(self, tmp_path):
+        """THE MUTATION CONTROL for the member fields. The reviewed values stay exactly as
+        they were; only their human-owned labels are removed from an otherwise identical
+        contract. Acceptance must refuse and NAME the missing provenance — which is what
+        proves the row added to `_ANSWER_FIELDS` is load-bearing rather than decorative."""
+        w3 = _full_sequence(tmp_path)[-1]
+        assert accept_production_job(w3).status == ACCEPTANCE_STATUS_ACCEPTED
+        assert _reviewed_supplement(w3, "RP-0001").member_lengths  # there IS a value to lose
+
+        for dropped, expected in (
+            ({"member_lengths": None}, "member_lengths"),
+            ({"member_statuses": None}, "member_statuses"),
+            ({"member_lengths": None, "member_statuses": None}, "member_statuses"),
+        ):
+            job = accept_production_job(_with_supplement(w3, "RP-0001", **dropped))
+            acceptance = _by_package(job, "RP-0001")
+            assert not acceptance.accepted, dropped
+            assert job.status == ACCEPTANCE_STATUS_NOT_ACCEPTED
+            assert f"field {expected!r}" in acceptance.reason, (dropped, acceptance.reason)
+            assert "left no trace in the engineering record" in acceptance.reason
+            # the field that did NOT lose its label is not named, so the refusal is about
+            # the one that did rather than about member review as such
+            kept = [f for f in ("member_statuses", "member_lengths") if f not in dropped]
+            for field in kept:
+                assert f"field {field!r}" not in acceptance.reason, acceptance.reason
+
+    @needs_real_capture
+    def test_the_member_provenance_refusal_is_not_a_side_effect(self, tmp_path):
+        """The control's counterweight: rebuilding the same supplement changes nothing, so
+        the refusal above is attributable to the dropped labels and not to the tamper
+        mechanism itself."""
+        w3 = _full_sequence(tmp_path)[-1]
+        genuine = accept_production_job(w3)
+        assert accept_production_job(_with_supplement(w3, "RP-0001")) == genuine
 
     @needs_real_capture
     def test_injected_unresolved_blockers_are_refused(self, tmp_path):

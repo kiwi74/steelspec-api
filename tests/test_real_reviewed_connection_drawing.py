@@ -108,13 +108,14 @@ def _pdf_circles_and_paths(path):
 def _matcher_with_unsupported_family() -> FakeSectionMatcher:
     """
     The established primary matcher (7G's make_multi_member_matcher())
-    plus the existing, already-proven-unsupported "200UC46.2"/UC entry
-    from tests/test_real_member_adapter.py — no new section is
-    invented; UC is genuinely unsupported by app.cad_engine.sections
-    today (see that file's own module docstring).
+    plus the existing, already-proven-unsupported CHS entry from
+    tests/test_real_member_adapter.py — no new section is invented; CHS
+    remains genuinely unsupported by app.cad_engine.sections (M66 added
+    only the UC I-profile).
     """
     return FakeSectionMatcher({
-        "310UB40": FULL_UB_SECTION, "250PFC": FULL_PFC_SECTION, "200UC46.2": UNSUPPORTED_FAMILY_SECTION,
+        "310UB40": FULL_UB_SECTION, "250PFC": FULL_PFC_SECTION,
+        "219.1X8.0CHS": UNSUPPORTED_FAMILY_SECTION,
     })
 
 
@@ -234,7 +235,7 @@ def test_invalid_attachment_fails_through_reviewed_attachment_contract():
 
 # === 8. Case D: unsupported real member section/family fails through the real member adapter ===
 def test_unsupported_member_family_fails_through_real_member_adapter():
-    member_a_row = make_member_a_row(section_name="200UC46.2")  # matches, but UC has no CAD builder
+    member_a_row = make_member_a_row(section_name="219.1x8.0CHS")  # matches, but CHS has no CAD builder
     with pytest.raises(GeometryValidationError, match="no supported CAD profile builder"):
         _build_primary_assembly(member_a_row=member_a_row, matcher=_matcher_with_unsupported_family())
 

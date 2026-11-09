@@ -47,6 +47,7 @@ from app.cad_engine.exception_resolution import (
     TASK_COMPLETE_REVIEW,
     TASK_PROVIDE_CONNECTION_IDENTITY,
     TASK_PROVIDE_HOLE_DIAMETER,
+    TASK_REVIEW_MEMBER_VALUES,
     TASK_PROVIDE_LOCATION,
     TASK_PROVIDE_PLATE,
     TASK_REVIEW_SPECIFICATION,
@@ -97,6 +98,12 @@ REV0_TASK_TYPES = (
     TASK_REVIEW_SPECIFICATION,
     TASK_REVIEW_VALIDATION,
     TASK_PROVIDE_CONNECTION_IDENTITY,
+    # MVP member review — the third non-blocker task, appended after identity so every
+    # existing task id above is unchanged. It is declared here by the same convention the
+    # two tasks before it follow: a task that appears in the review task set names itself
+    # in this tuple rather than appearing unremarked. The real rev-0 connections carry
+    # member references, so it is emitted for them too.
+    TASK_REVIEW_MEMBER_VALUES,
 )
 
 # The blocker presentation's deterministic field hints (§5): a blocker that
@@ -132,6 +139,14 @@ EXPECTED_BLOCKER_TASK_TYPES = {
 SIX_ENGINEERING_FIELDS = (
     "connected_member_marks", "position", "plate", "holes", "location", "attachments",
 )
+
+# MVP member review — the two MEMBER-keyed fields a reviewed connection's specification
+# also carries. They are NOT added to ENGINEERING_FIELDS (they are keyed by member mark,
+# not by connection field), so the contract places them AFTER the six above by its own
+# existing rule: `review_contract._provenance_infos` emits the fixed field order first and
+# then every remaining field SORTED. This tuple is in that order, not in the order the
+# specification happens to assign them.
+MEMBER_REVIEW_PROVENANCE_FIELDS = ("member_lengths", "member_statuses")
 
 
 @pytest.fixture(scope="module")
@@ -383,7 +398,9 @@ class TestRealArklesContract:
 
     def test_rev1_provenance_is_human_supplemented(self, revisions):
         rp1 = _ci(revisions[1], "RP-0001")
-        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS)
+        assert [p.field for p in rp1.provenance] == list(SIX_ENGINEERING_FIELDS) + list(
+            MEMBER_REVIEW_PROVENANCE_FIELDS
+        )
         assert all(p.provenance == PROVENANCE_HUMAN_SUPPLEMENTED for p in rp1.provenance)
         # The connection identity the human provided is never a provenance field.
         assert "connection_id" not in {p.field for p in rp1.provenance}
@@ -479,6 +496,10 @@ class TestRealArklesContract:
             PROVENANCE_AI_EXTRACTED,
             PROVENANCE_HUMAN_REVIEWED,
             PROVENANCE_HUMAN_SUPPLEMENTED,
+            # M62 — a connection location derived from reviewed attachment placements. It
+            # is human-owned by a distinct label, never presented as an independently
+            # supplied one.
+            "DERIVED_FROM_ATTACHMENT_PLACEMENTS",
         )
         rp1 = _ci(revisions[1], "RP-0001")
         assert all(p.provenance in PROVENANCE_LABELS for p in rp1.provenance)

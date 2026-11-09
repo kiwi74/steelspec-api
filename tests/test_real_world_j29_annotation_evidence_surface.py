@@ -441,26 +441,30 @@ class TestAuthorization:
         assert arkles.http.get(arkles.url(), headers=headers).status_code == 401
         assert arkles.store.calls == [], arkles.store.calls
 
-    def test_another_reviewer_cannot_read_this_projects_evidence(self, arkles):
+    def test_another_workspace_member_can_read_this_projects_evidence(self, arkles):
+        """M1.1.1 — a workspace member who does not own the project may read it; the
+        evidence is still filtered by the authorized project's own id."""
         response = arkles.other.get(arkles.url())
-        assert response.status_code == 403
-        assert arkles.store.calls == [], arkles.store.calls
+        assert response.status_code == 200, response.text
+        assert ("table", storage.ANNOTATION_TABLE) in arkles.store.calls
 
     def test_an_unknown_project_is_not_found(self, arkles):
         assert arkles.http.get(arkles.url("j29-no-such-project")).status_code == 404
         assert arkles.store.calls == [], arkles.store.calls
 
-    def test_the_owner_of_another_project_cannot_read_this_one(self, arkles):
-        """Authorization is the project's own owner, not merely any signed-in reviewer."""
+    def test_a_member_may_read_either_project_by_its_own_id(self, arkles):
+        """M1.1.1 — workspace access is not ownership: the same authenticated member
+        may read both projects, and each read is scoped to the project in the URL."""
         headers = arkles.tokens.headers(OTHER_OWNER)
-        assert arkles.http.get(arkles.url(PROJECT), headers=headers).status_code == 403
+        assert arkles.http.get(arkles.url(PROJECT), headers=headers).status_code == 200
         assert arkles.http.get(arkles.url(OTHER_PROJECT), headers=headers).status_code == 200
 
-    def test_no_request_field_can_assert_an_owner(self, arkles):
-        """The owner is the token's subject. Nothing a client sends can change that."""
+    def test_no_request_field_can_change_the_project(self, arkles):
+        """A query field cannot move the read off the path's project. Under M1.1.1 it
+        also cannot grant access the caller did not already have."""
         for query in ("?owner=" + OWNER, "?user_id=" + OWNER, "?project_id=" + OTHER_PROJECT):
-            assert arkles.other.get(arkles.url() + query).status_code == 403, query
-        assert arkles.store.calls == [], arkles.store.calls
+            assert arkles.other.get(arkles.url() + query).status_code == 200, query
+        assert ("table", storage.ANNOTATION_TABLE) in arkles.store.calls
 
     def test_the_read_is_filtered_by_the_project_that_was_authorized(self, arkles, page_text):
         reads = [call for call in arkles.store.calls if call[0] == "table"]
@@ -764,10 +768,30 @@ class TestNoMemberIdentity:
                     (record.__name__, forbidden)
 
     def test_the_route_declares_no_member_language(self, production):
+        """J29's surface names no member vocabulary, and this reads the ROUTE TABLE.
+
+        ONE route is DECLARED and excluded, rather than the rule being relaxed to tolerate the
+        word: member assembly membership is a LATER milestone's subject, its route is named
+        here, and it is asserted below to still BE a route — so the exclusion cannot quietly
+        outlive the thing it excuses or become a hole a future member route slips through.
+        J20's connection-review guard states the same convention: the rule is narrowed to a
+        named identity, never relaxed.
+        """
         paths = [path for _, path in j20._declared_routes(production.main.app)]
         assert ANNOTATIONS_ROUTE in paths
+        # Declared, with its reason: the one later route whose subject is a member. It is not
+        # J29's route and nothing in J29's surface reaches it.
+        declared = "/production/review/{project_id}/assembly-memberships"
+        assert declared in paths, (
+            f"{declared} is no longer a route, so the declared exception below excludes "
+            "nothing. Remove the exception rather than leave it standing."
+        )
         for forbidden in ("member", "placement", "identity"):
-            assert not [path for path in paths if forbidden in path], forbidden
+            offenders = [
+                path for path in paths
+                if forbidden in path and path != declared
+            ]
+            assert not offenders, offenders
 
     def test_nothing_here_scores_ranks_or_recommends(self):
         """No "best match", no confidence, no ordering of its own invention.
@@ -952,6 +976,37 @@ class TestTheAbsentStore:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            "20261007000000_k1a_review_instances.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            "20261016000000_7v_review_instance_document_key.sql",
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            "20261018000000_8b_review_instance_coexistence.sql",
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+            "20261104000000_p4_document_supersession_integrity.sql",
+            "20261105000000_m1_clarification_foundation.sql",
+            "20261105010000_m1_1_1_workspace_project_read_access.sql",
+            "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+            "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         ], migrations
 
 
@@ -998,7 +1053,9 @@ class TestScope:
         assert methods == [("GET",)], methods
 
     def test_the_route_set_is_the_one_j20_freezes(self, production):
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
         assert ANNOTATIONS_ROUTE in [path for _, path in j20.FROZEN_ROUTES]
 
     def test_the_route_authorizes_before_it_reads(self, production):

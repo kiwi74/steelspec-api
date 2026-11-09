@@ -367,13 +367,52 @@ class TestATheReadPathReachesJ80:
             assert forbidden not in code, forbidden
 
     def test_a9_the_route_reaches_the_port_only_through_the_read_entry(self):
-        """`app/main.py` is the route. It calls the read entry's own two functions and names
-        neither the port nor the boundary, so there is one path and not two."""
+        """`app/main.py` is the route. It calls the read entry's own two functions — the
+        renderer over the builder — and names neither the port nor the boundary, so there is
+        one path and not two.
+
+        Asserted over the PARSE TREE rather than one line of text. The composition was written
+        on a single line and has since been wrapped and given keyword arguments; a text match
+        made that reformatting look like a second path, which is the opposite of what it is.
+        The tree says what the route DOES: `render_workflow_review` is called with a call of
+        `build_workflow_review` as its argument, and none of the three lower-level names is
+        called — or even mentioned.
+        """
         source = (APP / "main.py").read_text(encoding="utf-8")
-        assert "render_workflow_review(build_workflow_review(project_id))" in source
-        assert "production_recorded_readings" not in source
-        assert "cited_candidate_resolution" not in source
-        assert "resolve_cited_reading" not in source
+        tree = ast.parse(source)
+        called = {
+            node.func.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        missing = {"render_workflow_review", "build_workflow_review"} - called
+        assert not missing, f"the route no longer calls {sorted(missing)}"
+
+        # THE COMPOSITION: the renderer takes the builder's own call as an argument, so the
+        # page is composed FROM the read entry rather than assembled here.
+        composed = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "render_workflow_review"
+            and any(
+                isinstance(argument, ast.Call)
+                and isinstance(argument.func, ast.Name)
+                and argument.func.id == "build_workflow_review"
+                for argument in node.args
+            )
+        ]
+        assert composed, (
+            "app/main.py no longer renders what the read entry builds: the single read-entry "
+            "boundary this test exists to protect is not the path the route takes"
+        )
+
+        # THE BOUNDARY IS NOT REACHED AROUND: none of the three lower-level names is called,
+        # and none appears anywhere in the file either — the original breadth, kept.
+        for forbidden in ("production_recorded_readings", "cited_candidate_resolution",
+                          "resolve_cited_reading"):
+            assert forbidden not in called, forbidden
+            assert forbidden not in source, forbidden
 
 
 def _function_node(path: Path, name: str) -> ast.FunctionDef:
@@ -964,10 +1003,25 @@ class TestGNothingIsWritten:
         """
         persisted = _persisted_store(j25.SELBY_PROJECT)
         store = j25._ReadOnlyStore(tables=persisted.tables)
+        # THE OFFLINE BOUNDARY, ARMED BEFORE THE DOUBLES. `deny_live_clients` points the shared
+        # service-role client — its source, which the lazy readers consult, AND both of its
+        # import-time bindings — at a refusal; `deny_live_io` refuses any socket, before one is
+        # opened. `monkeypatch` applies in CALL ORDER, so every double `_surface` installs
+        # below still wins, and anything it does NOT double REFUSES by name instead of reaching
+        # a server. Added by Stage 8D.3: without it this request could, and did, reach a live
+        # endpoint through an un-doubled read.
+        j25.auth.deny_live_clients(monkeypatch, production)
+        j25.auth.deny_live_io(monkeypatch)
         surface = j25._surface(
             production, monkeypatch, store=j24a._selby_store(),
             projects={j25.SELBY_PROJECT: j25._project_row(j25.SELBY_PROJECT, j25.SELBY_OWNER)},
             owner=j25.SELBY_OWNER, recorded=store,
+            # The one read `_surface` now answers explicitly: the project's source documents.
+            # The fixture models none, so this is the deterministic synthetic row that says so
+            # rather than an empty list that could hide a read that never ran.
+            documents={j25.SELBY_PROJECT: (
+                {"id": "SYNTHETIC-SELBY-DOCUMENT", "file_name": "SYNTHETIC-SELBY.pdf"},
+            )},
         )
         asked: list[str] = []
         monkeypatch.setattr(
@@ -1006,15 +1060,38 @@ class TestGNothingIsWritten:
     def test_g9_the_j66_three_module_fence_still_holds_with_this_port_present(self):
         """The port is a fourth module in this area of the tree, so the fence it must fit is
         re-asserted from here rather than assumed."""
+        # DECLARED EXCEPTIONS, each narrow and each CHECKED — the same two, and the same
+        # reasoning, as J79's original fence. Both reach the word as ORDINARY ENGLISH,
+        # unrelated to the vocabulary this fence protects:
+        #
+        #   * `app/accuracy/sarsfield_regions.py` — a dataclass field naming the page image,
+        #     the rectangle and the annotation the accuracy scorecard cites;
+        #   * `app/production_assembly_schedule.py` — the word inside one prose comment.
+        #
+        # THE POLICY IS UNCHANGED: the word remains confined to the three J66 modules plus
+        # these two named exceptions, and the loop below asserts each exception names NONE of
+        # the J66 vocabulary — so an exception cannot become somewhere the vocabulary lives.
+        declared_unrelated = (
+            "app/accuracy/sarsfield_regions.py",
+            "app/production_assembly_schedule.py",
+        )
+        j66_citation_vocabulary = (
+            "CITATION_", "ReviewFieldCitation", "citation_from_row",
+        )
         naming = sorted(
             str(path.relative_to(REPO)) for path in APP.rglob("*.py")
             if "citation" in path.read_text(encoding="utf-8").lower()
+            and str(path.relative_to(REPO)) not in declared_unrelated
         )
         assert naming == [
             "app/cad_engine/connection_review_snapshot.py",
             "app/cad_engine/review_contract.py",
             "app/engineering_data/connection_review_repository.py",
         ], naming
+        for declared in declared_unrelated:
+            text = (REPO / declared).read_text(encoding="utf-8")
+            for symbol in j66_citation_vocabulary:
+                assert symbol not in text, (declared, symbol)
 
 
 # ===========================================================================
@@ -1022,7 +1099,9 @@ class TestGNothingIsWritten:
 # ===========================================================================
 class TestHTheRouteBoundary:
     def test_h1_the_route_set_is_unchanged(self, production):
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_h2_no_route_path_names_any_part_of_this_milestone(self, production):
         paths = [path for _, path in j20._declared_routes(production.main.app)]

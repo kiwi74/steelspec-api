@@ -134,7 +134,10 @@ from app.cad_engine.hole_feature_binding import (
     HoleFeatureBindingRefused,
 )
 from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
-from app.cad_engine.reviewed_core import PROVENANCE_HUMAN_REVIEWED
+from app.cad_engine.reviewed_core import (
+    PLATE_ORIENTATION_FACE,
+    PROVENANCE_HUMAN_REVIEWED,
+)
 from app.cad_engine.source_address import SourceAddress
 from app.cad_engine.member_hole_group import (
     PROVENANCE_HUMAN_SUPPLEMENTED,
@@ -193,6 +196,9 @@ __all__ = [
     "HumanResolution",
     "build_exception_resolution_package", "apply_human_resolution", "build_resolved_supplement",
     "bolt_specification_from_answer",
+    # STAGE 51K6 — the ONE public entry to the reviewed welded-joint SHAPE contract,
+    # so the evidence-intake contract reuses this validator instead of restating it.
+    "validate_reviewed_welded_joint",
 ]
 
 # --------------------------------------------------------------------------------------
@@ -982,8 +988,11 @@ def _review_tasks(
             "connection plate's own piece mark) and hole_pattern_owner_mark (the part that receives "
             "the hole pattern) ONLY where the source drawing states them, with the source evidence "
             "in your answer; neither is ever inferred from the plate's dimensions, section sizes, "
-            "proximity or geometry. A plate explicitly reviewed as NO_HOLES has no "
-            "hole_pattern_owner_mark.",
+            "proximity or geometry. Where the source shows the plate face-on to the member end — "
+            "the broad face against it, thickness along the connection axis — also state "
+            "plate_orientation='FACE' with the plate's own piece mark and the same source evidence. "
+            "The longitudinal flat-bar build is the ABSENT value and is never inferred; a plate "
+            "marked NO_HOLES has no hole_pattern_owner_mark.",
             field_name="plate",
         )
 
@@ -1737,6 +1746,27 @@ def bolt_specification_from_answer(answer: Any) -> BoltSpecification:
     return specification
 
 
+def validate_reviewed_welded_joint(answer: Any) -> Mapping:
+    """The reviewed welded-joint SHAPE contract, reachable without an exception package.
+
+    STAGE 51K6. The evidence-intake contract must validate a candidate joint against
+    exactly the rules a recorded `ANSWER_WELDED_JOINT_VALUE` answer is validated
+    against — required fields, plate/placement shape, provenance labels, server-owned
+    field refusal. It must not restate those rules. This function is that one
+    statement: it delegates to the same `_validate_payload` the recording path uses,
+    and returns the accepted mapping unchanged.
+
+    SHAPE ONLY, exactly as that path is: geometry, topology and compatibility remain
+    the dedicated welded dispatcher's and evidence validators' decisions.
+    """
+    validated = _validate_payload(ANSWER_WELDED_JOINT_VALUE, answer)
+    if not isinstance(validated, Mapping):  # pragma: no cover — defensive
+        raise ValueError(
+            f"{ANSWER_WELDED_JOINT_VALUE} validated to "
+            f"{type(validated).__name__}, not a mapping.")
+    return validated
+
+
 def _validate_payload(answer_type: str, answer: Any) -> Any:
     """Shape-only validation (types); never an engineering check. Returns the payload to store."""
     if answer_type in (ANSWER_APPROVE_REVIEW, ANSWER_AUTOMATION_CONFIRMATION):
@@ -1879,6 +1909,26 @@ def _validate_payload(answer_type: str, answer: Any) -> Any:
                     f"{answer_type} {key} must be a non-blank piece-mark string when supplied "
                     f"(got {payload[key]!r}); plate identity and hole-pattern ownership are "
                     "never inferred or defaulted."
+                )
+        # N1 — THE REVIEWED PLATE ORIENTATION. FACE is the only value this contract
+        # records: the plate is mounted perpendicular to the connection axis, its broad
+        # face against the member end. It is a statement about the plate the reviewer has
+        # just identified, so it requires that identity; without a mark there is no member
+        # to orient. Absent keeps the existing longitudinal build exactly as it is.
+        if "plate_orientation" in payload:
+            orientation = payload["plate_orientation"]
+            if orientation != PLATE_ORIENTATION_FACE:
+                raise ValueError(
+                    f"{answer_type} plate_orientation must be {PLATE_ORIENTATION_FACE!r} "
+                    f"when supplied (got {orientation!r}); the longitudinal build is the "
+                    "ABSENT value, never a second spelling."
+                )
+            plate_mark = payload.get("plate_mark")
+            if not isinstance(plate_mark, str) or not plate_mark.strip():
+                raise ValueError(
+                    f"{answer_type} plate_orientation={PLATE_ORIENTATION_FACE!r} requires "
+                    "plate_mark: the orientation is a statement about the plate member the "
+                    "reviewer identified, and no member is ever inferred."
                 )
         # M7 — an optional REVIEWED PLATE OUTLINE. It is shape/geometry validated against
         # this answer's own plate dimensions now, so a malformed outline or one that does
@@ -2239,18 +2289,38 @@ def build_resolved_supplement(
             plate_answer = copy.deepcopy(dict(answer))
             plate_mark = plate_answer.pop("plate_mark", None)
             owner_mark = plate_answer.pop("hole_pattern_owner_mark", None)
-            if plate_mark is not None or owner_mark is not None:
+            # N1 — the reviewed orientation is split out like the identity keys: it is a
+            # human statement about the plate member, not a plate DIMENSION, so it never
+            # travels inside the `plate` mapping the CAD adapter reshapes.
+            plate_orientation = plate_answer.pop("plate_orientation", None)
+            if plate_orientation is not None and plate_mark is None:
+                raise ValueError(
+                    f"{ANSWER_PLATE_VALUE} plate_orientation requires plate_mark; the "
+                    "orientation is never recorded against an inferred plate.")
+            if plate_orientation is not None:
+                connection_members = _reviewable_member_marks(package)
+                if plate_mark not in connection_members:
+                    raise ValueError(
+                        f"{ANSWER_PLATE_VALUE} plate_orientation names plate_mark "
+                        f"{plate_mark!r}, which is not a member of this connection "
+                        f"({list(connection_members)!r}); the orientation is never recorded "
+                        "against a member the connection does not join."
+                    )
+            if plate_mark is not None or owner_mark is not None \
+                    or plate_orientation is not None:
                 if not isinstance(resolution.evidence, str) or not resolution.evidence.strip():
                     raise ValueError(
-                        f"{ANSWER_PLATE_VALUE} supplies an explicit plate mark or hole-pattern "
-                        "owner mark but no source evidence; plate identity and hole ownership "
-                        "are recorded only from an explicit review answer backed by source "
-                        "evidence."
+                        f"{ANSWER_PLATE_VALUE} supplies an explicit plate mark, hole-pattern "
+                        "owner mark or plate orientation but no source evidence; plate "
+                        "identity, hole ownership and orientation are recorded only from an "
+                        "explicit review answer backed by source evidence."
                     )
                 if plate_mark is not None:
                     updates["plate_mark"] = plate_mark
                 if owner_mark is not None:
                     updates["hole_pattern_owner_mark"] = owner_mark
+                if plate_orientation is not None:
+                    updates["plate_orientation"] = plate_orientation
             supplied["plate"] = plate_answer
         elif answer_type == ANSWER_HOLES_VALUE:
             # HOLE DIMENSIONS *AND* OPTIONAL EXPLICIT CENTRES. The count/diameter/

@@ -128,6 +128,30 @@ def _code_only(path: pathlib.Path) -> str:
     return ast.unparse(tree)
 
 
+def _code_only_functions(path: pathlib.Path, names: tuple[str, ...]) -> str:
+    """The code of the named top-level functions, docstrings removed.
+
+    A property can belong to ONE derivation rather than to the whole module. The
+    durable-path rule is such a property: the module now also carries a download
+    seam whose `read_timeout` parameter says nothing about whether a path is
+    derived from a clock, and a whole-module word search would conflate the two.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    selected = []
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in names:
+            continue
+        body = node.body
+        if (body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            node.body = body[1:] or [ast.Pass()]
+        selected.append(node)
+    found = {node.name for node in selected}
+    assert found == set(names), f"missing functions: {sorted(set(names) - found)}"
+    return ast.unparse(ast.Module(body=selected, type_ignores=[]))
+
+
 class _StorageDouble:
     """What `client.storage.from_(bucket)` returns, recording every call."""
 
@@ -382,9 +406,16 @@ class TestTheDurableObjectPath:
         """Two reviewers of one connection must not produce two objects, and a
         re-run must overwrite its own object rather than add another.
 
-        Asserted structurally — the module consults no clock at all — because a
-        path that happened to look right today would satisfy any weaker check."""
-        code = _code_only(MODULE_PATH)
+        Asserted structurally — every path derivation consults no clock at all —
+        because a path that happened to look right today would satisfy any weaker
+        check. The scan is scoped to the derivations themselves: the module also
+        holds download seams whose timeout parameters are not path inputs."""
+        code = _code_only_functions(MODULE_PATH, (
+            "durable_object_path", "durable_single_part_object_path",
+            "single_part_object_name", "connection_artifact_segment",
+            "package_scope_token", "connection_workspace", "local_artifact_path",
+            "_owner_id", "_connection_segment",
+        ))
         for clock in ("time", "datetime", "uuid", "now", "timestamp"):
             assert clock not in code, f"the path is derived from a {clock}"
 
@@ -563,6 +594,12 @@ class TestTheCallerChoosesNothing:
         assert list(parameters) == [
             "user_id", "project_id", "connection_id", "content",
             "verification_status", "client",
+            # M67F — an overwrite POLICY, never a bucket/path/key. It defaults to True so
+            # every existing connection-artifact caller is unchanged.
+            "upsert",
+            # M8E — the digest the bytes were VERIFIED under; a comparison, never a
+            # bucket/path/key and never a way to direct storage.
+            "expected_sha256",
         ]
         assert not [name for name in parameters if name in ("bucket", "path", "key", "object_path")]
 
@@ -597,12 +634,21 @@ class TestTheCallerChoosesNothing:
 
     def test_the_client_is_imported_on_use_not_at_import(self):
         """The module must import in an environment with no credentials, so the
-        package can be read for its contract without one."""
-        code = _code_only(MODULE_PATH)
-        assert code.index("def upload_verified_artifact") < code.index(
-            "from app.supabase_client import supabase"
-        )
+        package can be read for its contract without one.
+
+        The property is about module SCOPE, not textual order: the module now
+        holds several lazy seams (two uploads and the package download), and one
+        of them may legitimately be defined before another. What must never
+        happen is an application import at module level."""
         tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
+        lazy_imports = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            and (node.module or "").startswith("app.supabase_client")
+        ]
+        assert lazy_imports, "the production path no longer imports the client lazily"
+        assert not any(node in tree.body for node in lazy_imports), (
+            "the Supabase client must be imported inside a function, not at import time")
         for node in tree.body:
             if isinstance(node, ast.Import):
                 assert not [a.name for a in node.names if a.name.startswith("app")]
@@ -672,15 +718,21 @@ class TestTheModulesBoundaries:
                         "cad_engine", "update_project_status"):
             assert foreign not in code, foreign
 
-    def test_its_only_write_is_the_upload(self):
-        """The module's single effect is one object in one bucket. The working
-        directory is created because a workspace that cannot be written to is not
-        a workspace; nothing else in it is touched."""
+    def test_its_only_writes_are_workspaces_and_the_buckets_objects(self):
+        """The module's effects are directories it must have in order to build a
+        drawing, and the objects it stores in its ONE bucket. There is no other
+        write: no database, no second store, no file the caller named.
+
+        There are two upload calls because there are two deliberate deliverable
+        kinds — the connection artifact and an explicitly requested single-part
+        sheet, both through `upload_verified_artifact`. A package drawing reuses
+        that same call, so it adds no third write path."""
         code = _code_only(MODULE_PATH)
         writes = [node for node in ast.walk(ast.parse(code))
                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                   and node.func.attr in ("mkdir", "write_text", "write_bytes", "upload")]
-        assert sorted(node.func.attr for node in writes) == ["mkdir", "mkdir", "upload"], (
+        assert sorted(node.func.attr for node in writes) == [
+            "mkdir", "mkdir", "mkdir", "upload", "upload"], (
             sorted(node.func.attr for node in writes)
         )
 
@@ -733,16 +785,34 @@ class TestTheModulesBoundaries:
 # =============================================================================
 # 8. THE SIX MUTATIONS — the guards above are shown to be able to fail.
 # =============================================================================
-def _mutant(old: str, new: str) -> types.ModuleType:
+def _mutant(old: str, new: str, *, function: str | None = None) -> types.ModuleType:
     """The module with one exact edit applied, executed in isolation.
 
     Source-level, so the mutation is the property being removed rather than a
     behaviour being faked, and isolated, so the real module is untouched.
+
+    `function` scopes the anchor to one top-level function. The module has two
+    deliberate upload calls with the same shape, so a mutation of one upload's
+    property names the function it means rather than relying on a substring that
+    happens to be unique today.
     """
     source = MODULE_PATH.read_text(encoding="utf-8")
-    assert source.count(old) == 1, f"the mutation anchor is not unique: {old!r}"
+    if function is None:
+        assert source.count(old) == 1, f"the mutation anchor is not unique: {old!r}"
+        source = source.replace(old, new)
+    else:
+        tree = ast.parse(source)
+        matches = [node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name == function]
+        assert len(matches) == 1, f"not exactly one function named {function!r}"
+        node = matches[0]
+        lines = source.splitlines(keepends=True)
+        region = "".join(lines[node.lineno - 1:node.end_lineno])
+        assert region.count(old) == 1, (
+            f"the mutation anchor is not unique in {function}: {old!r}")
+        source = source.replace(region, region.replace(old, new), 1)
     module = types.ModuleType("j45_mutant")
-    exec(compile(source.replace(old, new), "<j45-mutant>", "exec"), module.__dict__)
+    exec(compile(source, "<j45-mutant>", "exec"), module.__dict__)
     return module
 
 
@@ -817,6 +887,7 @@ class TestTheGuardsCanFail:
             "    client.storage.from_(FABRICATION_BUCKET).upload(",
             '    client.storage.from_(os.environ.get("J45_MUTANT_BUCKET")'
             " or FABRICATION_BUCKET).upload(",
+            function="upload_verified_artifact",
         )
         monkeypatch.setenv("J45_MUTANT_BUCKET", "uploads")
         steered = _ClientDouble()
@@ -855,8 +926,12 @@ class TestTheGuardsCanFail:
         assert client.storage_object.uploads[0][2]["content-type"] == "application/pdf"
 
         mutant = _mutant(
-            '        file_options={"content-type": FABRICATION_CONTENT_TYPE, "upsert": "true"},',
-            '        file_options={"upsert": "true"},',
+            '            file_options={\n'
+            '                "content-type": FABRICATION_CONTENT_TYPE,\n'
+            '                "upsert": "true" if upsert else "false",\n'
+            '            },',
+            '            file_options={"upsert": "true" if upsert else "false"},',
+            function="upload_verified_artifact",
         )
         untyped = _ClientDouble()
         mutant.upload_verified_artifact(

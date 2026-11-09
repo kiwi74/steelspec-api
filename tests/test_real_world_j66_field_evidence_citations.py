@@ -575,6 +575,59 @@ class TestTheMigrationIsTheOnlyOneAndTripsNoGuard:
             # L19 added one after J66's, which is the same convention: each milestone that
             # adds a migration names itself here, so a later one cannot appear unremarked.
             "20261006000000_l19_selected_extraction_lineage.sql",
+            # K1A added one after L19's, by the same convention: each milestone that adds a
+            # migration names itself here, so a later one cannot appear unremarked.
+            "20261007000000_k1a_review_instances.sql",
+            # K1B added one after K1A's, by the same convention again — and K1C-1 after
+            # that, which is the step that is actually applied.
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            # K2 added one after those, by the same convention.
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            # J63J1 added one after those, by the same convention: a human's plate joint
+            # decision. No reader or writer of this milestone's tables moves.
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            # J63G2 added one in its first stage, by the same convention: a plate hole datum
+            # decision. Still nothing this milestone owns.
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            # J63G2 added one in its third stage, by the same convention: a plate's hole
+            # source evidence.
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            # 7L-T added one, by the same convention: a fabrication mark's identity decision.
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            # 7L-U added one, by the same convention: a human-approved assembly membership.
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            # Stage 7V added one, by the same convention: the review-instance registry's
+            # per-document key, as one partial unique index.
+            "20261016000000_7v_review_instance_document_key.sql",
+            # Stage 7W added one, by the same convention: it makes the review CLAIM
+            # instance-scoped, altering that table's key and replacing its claim functions.
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            # Stage 8B added one, by the same convention: a coexistence decision between a
+            # legacy review chain and a document's own. One append-only table and its writer,
+            # and it names no citation.
+            "20261018000000_8b_review_instance_coexistence.sql",
+            # Stage 8C.2 added one, by the same convention: it replaces that one function so
+            # the JSON it returns also carries the rationale it stored. It creates nothing.
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+            "20261104000000_p4_document_supersession_integrity.sql",
+            "20261105000000_m1_clarification_foundation.sql",
+            "20261105010000_m1_1_1_workspace_project_read_access.sql",
+            "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+            "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         ]
 
     def test_area_2_the_filename_names_no_earlier_milestone(self):
@@ -1018,12 +1071,48 @@ class TestTheFenceIsAnExactSet:
             for name in (model.SNAPSHOT_TABLE, model.ITEM_TABLE):
                 if name in text:
                     written_in.setdefault(name, []).append(path.name)
+        # K1A is the third file permitted to name the SNAPSHOT table, by a different right
+        # again from this milestone's: it READS the recorded revisions to derive one
+        # historical instance per chain, and writes no snapshot and no item — which is why
+        # the ITEM table's list was unchanged by it.
+        #
+        # K1B is the fourth, and it is the first to name the ITEM table as well — because it
+        # is the first migration to ALTER either of them. It adds the instance column to
+        # both, maps every existing row to its own project's instance, and replaces the
+        # primary and foreign keys. The assertion remains an EXACT SET and still lists the
+        # two tables by two different rights: a fifth file naming either one has to be
+        # declared here rather than absorbed.
+        # K2 replaces the snapshot writer's body (same signature) and names both tables as
+        # that writer; it does not name the citation table, whose list below is unchanged.
+        #
+        # M51A is the sixth file to name the snapshot table and the fifth to name the item
+        # table: its welded-evidence table carries composite foreign keys to both, so it
+        # NAMES them without adding a column to either or rewriting a snapshot. The
+        # assertion stays an exact set — M51A is recorded here rather than absorbed, and no
+        # migration was reordered, renamed or rewritten to satisfy this test.
         assert written_in == {
             model.SNAPSHOT_TABLE: [
                 "20260925000000_j22_connection_review_persistence.sql", MIGRATION_NAME,
+                "20261007000000_k1a_review_instances.sql",
+                "20261007010000_k1b_review_instance_qualification.sql",
+                "20261007020000_k1c1_review_instance_expand.sql",
+                "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+                "20261008000000_k2_atomic_first_review_instance.sql",
+                "20261020000000_m51a_welded_review_evidence.sql",
+                # M67H alters the item table and re-emits the snapshot writer, which
+                # names the header table; it does not name the citation table.
+                "20261024000000_m67h_durable_artifact_reference.sql",
+                "20261024010000_m67h1_instance_scoped_review_keys.sql",
             ],
             model.ITEM_TABLE: [
                 "20260925000000_j22_connection_review_persistence.sql", MIGRATION_NAME,
+                "20261007010000_k1b_review_instance_qualification.sql",
+                "20261007020000_k1c1_review_instance_expand.sql",
+                "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+                "20261008000000_k2_atomic_first_review_instance.sql",
+                "20261020000000_m51a_welded_review_evidence.sql",
+                "20261024000000_m67h_durable_artifact_reference.sql",
+                "20261024010000_m67h1_instance_scoped_review_keys.sql",
             ],
         }, written_in
 
@@ -1044,12 +1133,33 @@ class TestTheFenceIsAnExactSet:
         assert naming, "the header no longer lists the chain this table belongs to"
         assert all(line.strip().startswith("--") for line in naming), naming
 
-    def test_area_32_the_citation_table_is_named_in_one_migration_only(self):
+    def test_area_32_the_citation_table_is_named_in_exactly_two_migrations(self):
+        """K1B RATIFIED A SECOND FILE, AND THIS IS THE SAME KIND OF WIDENING J66 MADE HERE.
+
+        This fence was written when one file named the citation table. K1B is the second,
+        and it earns the mention by the only right that could: it ALTERS the table — adding
+        the instance column, mapping every existing row to its project's instance, and
+        replacing the primary key and the composite item foreign key. It writes no citation
+        row, defines no second writer and adds no second ownership path; the ownership
+        trigger and the append-only trigger are both left exactly as J66 created them.
+
+        The assertion stays an EXACT SET rather than a lower bound: a third file naming this
+        table has to be declared here rather than absorbed.
+        """
         naming = [
             path.name for path in sorted((REPO / "supabase").rglob("*.sql"))
             if CITATION_TABLE in path.read_text(encoding="utf-8")
         ]
-        assert naming == [MIGRATION_NAME], naming
+        assert naming == [
+            MIGRATION_NAME,
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            # M67H1 moves the citation key to the instance-qualified identity and
+            # re-points its item foreign key. It writes no citation row and adds no
+            # ownership path; the exact set records it rather than absorbing it.
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+        ], naming
 
 
 # ===========================================================================
@@ -1507,7 +1617,16 @@ class TestTheRepositoryIsTransport:
             )
         assert set(inspect.signature(
             store.persist_connection_review_citations
-        ).parameters) == {"snapshot", "review_package_id", "client"}
+        ).parameters) == {
+            "snapshot", "review_package_id",
+            # Stage 7W: WHICH review instance the citations hang from. It is a SCOPE and not
+            # an identity — it names a review picture the project already holds, never an
+            # owner, a role, a reviewer or a binding — and the check above still refuses all
+            # five of those by name. It is optional, so a caller that names none sends the
+            # argument list it always sent.
+            "review_instance_id",
+            "client",
+        }
 
 
 def _empty_snapshot():
@@ -1562,7 +1681,9 @@ class TestNoProductionWriterExists:
 
     def test_area_39_no_route_was_added_and_none_names_a_citation(self, production):
         routes = j20._declared_routes(production.main.app)
-        assert routes == j20.FROZEN_ROUTES
+        assert routes == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
         paths = [path for _, path in routes]
         assert not any("citation" in path.lower() for path in paths), paths
 

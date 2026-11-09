@@ -84,6 +84,7 @@ from tests.test_real_world_multi_member_connection import (
     JOURNEY_SOURCE_DRAWING_ID,
     SELBY_PAGE_COUNT,
     Page5SectionMatcher,
+    _page5_joint_decisions,
     needs_selby_capture,
 )
 
@@ -158,9 +159,14 @@ SYNTH_NEW_PAGES = [
 ]
 
 
-def _workflow_over(intake):
+def _workflow_over(intake, *, plate_joint_reader=None):
     """The genuine revision-0 workflow over an intake, with the composed
-    member context of the real Selby journey (mirrors 7AX's _composed_start)."""
+    member context of the real Selby journey (mirrors 7AX's _composed_start).
+
+    J63J3 made a resolved joint decision a prerequisite of the assembly: the pipeline
+    reads the store and will not place a plate without one. The page-5 reviewed fixture
+    is the default, and a scenario whose carrier differs supplies its own reader.
+    """
     rows = dict(JOURNEY_MEMBER_ROWS)
     rows["PL008"] = {"mark": "PL008", "section_name": "180x20FL",
                      "section_name_raw": "180x20FL", "section_family": "FL",
@@ -190,6 +196,7 @@ def _workflow_over(intake):
     return workflow_module.start_project_workflow(
         intake.collection, intake=intake, member_rows=rows,
         member_placements=placements, section_matcher=MatcherWithFL(),
+        plate_joint_reader=plate_joint_reader or _page5_joint_decisions,
     )
 
 

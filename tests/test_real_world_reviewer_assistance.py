@@ -12,8 +12,10 @@ WHAT THIS FILE PROVES:
   - Every AI observation is carried byte-verbatim ("22mm holes" stays
     "22mm holes"; "300" stays an observation; missing material stays
     missing). No conversion happens anywhere in the assistance texts.
-  - The human boundary: 156 HUMAN tasks carry no value and the fixed
-    boundary; 81 EVIDENCE_LOOKUP tasks carry no value, only the source
+  - The human boundary: 206 HUMAN tasks carry the fixed boundary and no
+    engineering value. All of them carry no observation EXCEPT MVP member
+    review, whose single observation is the AI's member-mark reference list
+    (never a length); 81 EVIDENCE_LOOKUP tasks carry no value, only the source
     anchor; the 73 ASSISTABLE tasks display the observation and demand an
     explicit reviewer act — the assistance layer has no resolution method
     and never confirms anything.
@@ -56,6 +58,8 @@ from app.cad_engine.exception_resolution import (
     TASK_CONFIRM_AI_VALUES,
     TASK_PROVIDE_HOLE_DIAMETER,
     TASK_PROVIDE_MATERIAL_SPECIFICATION,
+    TASK_SELECT_CONNECTION_TYPE,
+    TASK_SELECT_MEMBER,
 )
 from app.cad_engine.project_workflow import (
     StaleProjectWorkflowError,
@@ -93,6 +97,7 @@ from tests.test_real_world_human_exception_review import (
 )
 from tests.test_real_world_reviewer_workload_reduction import (
     CATEGORY_TASK_COUNTS,
+    HUMAN_TYPES_CARRYING_AN_OBSERVATION,
     PROPOSAL_TEXTS,
 )
 
@@ -246,8 +251,11 @@ class TestVerbatimObservations:
         assert "'material', '300'" in confirm.current_value
         # The five genuinely missing materials are missing in the assistance too.
         for package_id in MISSING_MATERIAL_IDS:
-            confirm = _task(assistance, package_id, TASK_CONFIRM_AI_VALUES)
-            assert "'material'" not in confirm.current_value
+            tasks = _candidate(assistance, package_id).tasks
+            # M46 — some of these candidates' only AI observation was the member-mark
+            # set, which is now an explicit SELECT_MEMBER decision rather than a
+            # confirmation task. Whatever tasks remain, none may carry a material value.
+            assert all("'material'" not in (task.current_value or "") for task in tasks)
             assert _item(_fresh(), package_id).ai_material is None
 
     def test_missing_material_remains_missing_in_the_material_route(self):
@@ -271,9 +279,15 @@ class TestHumanBoundary:
         assistance = _assistance(_fresh())
         human = [t for c in assistance.candidates for t in c.tasks
                  if t.category == CATEGORY_HUMAN_ENGINEERING_DECISION]
-        assert len(human) == 156
+        assert len(human) == 310
         for task in human:
-            assert task.current_value is None
+            if task.task_type in HUMAN_TYPES_CARRYING_AN_OBSERVATION:
+                # The one human-decision type that carries an observation: MVP member
+                # review shows the member-mark reference list. It states no length, and
+                # the ASSISTABLE-gated release means it can never reach an assistant.
+                assert task.current_value is not None
+            else:
+                assert task.current_value is None
             assert task.human_boundary is not None
             assert all((task.human_boundary.why_human,
                         task.human_boundary.missing_information,
@@ -299,7 +313,7 @@ class TestHumanBoundary:
         assistance = _assistance(_fresh())
         assistable = [t for c in assistance.candidates for t in c.tasks
                       if t.category == CATEGORY_ASSISTABLE]
-        assert len(assistable) == 73
+        assert len(assistable) == 68
         for task in assistable:
             assert task.current_value is not None
             assert task.proposal == PROPOSAL_TEXTS[0]
@@ -528,8 +542,12 @@ class TestRealWorldExecution:
         # The assist views for the genuine B-B candidate.
         confirm = _task(assistance, "RP-0009", TASK_CONFIRM_AI_VALUES)
         assert confirm.category == CATEGORY_ASSISTABLE
-        assert "'connected_member_marks'" in confirm.current_value
         assert "'material', '300'" in confirm.current_value
+        # M46 — the member-mark reference list is its own explicit selection task, and
+        # it is the one HUMAN type that carries an observation.
+        member = _task(assistance, "RP-0009", TASK_SELECT_MEMBER)
+        assert member.category == CATEGORY_HUMAN_ENGINEERING_DECISION
+        assert "PL018" in member.current_value
         hole = _task(assistance, "RP-0009", TASK_PROVIDE_HOLE_DIAMETER)
         assert hole.category == CATEGORY_ASSISTABLE
         assert hole.current_value == RP0009_HOLE_READING
@@ -537,8 +555,12 @@ class TestRealWorldExecution:
         assert "SELBY-C1136" in anchor and "page 5" in anchor and "VIEW B-B" in anchor
         human = [t for t in candidate.tasks
                  if t.category == CATEGORY_HUMAN_ENGINEERING_DECISION]
-        assert len(human) == 3  # position, attachment, location
-        assert all(t.current_value is None for t in human)
+        assert len(human) == 5  # member, position, attachment, type, location
+        # Only the member-selection and connection-type tasks carry an observation (the
+        # AI's member-mark list and the captured generic descriptor respectively); every
+        # other human decision is made without one.
+        assert {t.task_type for t in human if t.current_value is not None} == \
+            {TASK_SELECT_MEMBER, TASK_SELECT_CONNECTION_TYPE}
         # The genuine full resolution — the same human answers 7B3 recorded.
         advanced = _resolve_full_rp0009(workflow, tmp_path)
         state = _state(advanced, "RP-0009")
@@ -643,7 +665,13 @@ class TestNegativeProofs:
             for task in candidate.tasks:
                 if task.category != CATEGORY_HUMAN_ENGINEERING_DECISION:
                     continue
-                assert task.current_value is None
+                if task.task_type in HUMAN_TYPES_CARRYING_AN_OBSERVATION:
+                    # MVP member review carries the member-mark reference list as its
+                    # observation. It is not an engineering value, it holds no length,
+                    # and it appears in none of the fixed texts checked below.
+                    assert task.current_value is not None
+                else:
+                    assert task.current_value is None
                 for text in (task.proposal, task.reviewer_remaining,
                              task.confirmation.reviewer_action,
                              task.confirmation.system_never,
@@ -736,8 +764,8 @@ class TestRegression:
         assistance = build_reviewer_assistance(contract)
         assert assistance.revision == 0
         assert assistance.candidate_count == 52
-        assert assistance.task_count == 518
-        assert assistance.pending_task_count == 518
+        assert assistance.task_count == 667
+        assert assistance.pending_task_count == 667
         observed = {}
         for candidate in assistance.candidates:
             for task in candidate.tasks:

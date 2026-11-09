@@ -60,11 +60,39 @@ from app.cad_engine.assembly_schedule import (
 from app.cad_engine.interface import generate_geometry
 from app.cad_engine.placement import MemberPlacement, place_member_geometry
 from app.cad_engine.real_member_adapter import real_member_to_validated_member
+from app.cad_engine.schedule_content_evidence import (
+    build_schedule_evidence,
+    project_wide_projection,
+)
+from app.production_source_byte_identity import (
+    SOURCE_BYTE_IDENTITY_MALFORMED,
+    SOURCE_BYTE_IDENTITY_MISMATCH,
+    SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+    SOURCE_DOCUMENT_IDENTITY_SCHEMA,
+    SourceDocumentIdentityRefused,
+    check_project_source_identities,
+    check_source_byte_identity,
+    validate_project_source_identity_block,
+)
+from app.cad_engine.source_byte_identity import (
+    SOURCE_BYTE_CLAIM_MATCH,
+    SOURCE_BYTE_CLAIM_NOT_ESTABLISHED,
+    SOURCE_BYTE_MATCH,
+    SOURCE_BYTE_NON_CLAIMS,
+)
 from app.drawing_generator.assembly_schedule_sheet import build_assembly_schedule_pdf
 from app.drawing_generator.interface import generate_placed_member_fabrication_drawing_pdf
 from app.production_assembly_schedule import (
+    NO_DECISIONS,
+    SOURCE_SCOPE_PAGE_INVALID,
+    ScheduleScopeRefused,
+    SourceDocumentAddress,
+    SourceDocumentScope,
     assembly_schedule_for_project,
+    assembly_schedule_for_scope,
+    assert_source_scope_current,
     recorded_documents_for_project,
+    resolve_source_document_scope,
 )
 
 __all__ = [
@@ -86,9 +114,35 @@ __all__ = [
     "default_repository",
     "default_section_matcher",
     "default_decisions_for_project",
+    "default_source_reader",
+    "SOURCE_BYTE_IDENTITY_NOT_ESTABLISHED",
+    "SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MISMATCH",
+    "SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MALFORMED",
+    "SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED",
+    # A007 component-drawing delivery. A SEPARATE artifact contract from both shop-drawing
+    # schemas: a component sheet is not a package and is never placed in either ZIP.
+    "COMPONENT_DRAWING_SCHEMA",
+    "COMPONENT_DRAWING_STATUS_INCOMPLETE",
+    "COMPONENT_DRAWING_VERIFICATION_IDENTITY_TEXT_PRESENT",
+    "COMPONENT_DRAWING_ASSEMBLY",
+    "COMPONENT_DRAWING_MARK_NOT_STATED",
+    "COMPONENT_DRAWING_QUANTITY_CONFLICT",
+    "COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH",
+    "COMPONENT_DRAWING_ROW_MISMATCH",
+    "COMPONENT_DRAWING_VERIFICATION_FAILED",
+    "COMPONENT_DRAWING_SCOPE_FIELD_REFUSED",
+    "COMPONENT_DRAWING_SCOPE_REQUIRED",
+    "COMPONENT_DRAWING_PAGE_REFUSED",
+    "ComponentDrawingBundleRefused",
+    "ComponentDrawingBundle",
+    "build_component_drawing_bundle",
 ]
 
 PACKAGE_SCHEMA = "steelspec-production-shop-drawing-package-1"
+#: A source-scoped package is a different artifact contract. The new schema string means
+#: an older reader cannot mistake it for the project-wide package.
+PACKAGE_SCHEMA_SCOPED = "steelspec-production-shop-drawing-package-4"
+SCHEDULE_SCOPE_SCHEMA = "steelspec-schedule-source-scope-1"
 
 #: `READY` is deliberately absent. This module cannot return a fabrication-readiness
 #: status, and no caller may mistake a pilot review package for one.
@@ -114,6 +168,7 @@ PACKAGE_SCOPE_STATEMENT = (
 SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED = "SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED"
 SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED = "SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED"
 SHOP_DRAWING_PACKAGE_MATCHER_REQUIRED = "SHOP_DRAWING_PACKAGE_MATCHER_REQUIRED"
+SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED = "SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED"
 
 # --- Blocked-item codes. Every one is a statement about what was NOT produced. --------
 MEMBER_SHEET_BLOCKED = "MEMBER_SHEET_BLOCKED"
@@ -135,6 +190,20 @@ WELD_NOTE_NOT_RECORDED = "WELD_NOTE_NOT_RECORDED"
 CONNECTION_DRAWINGS_NOT_INCLUDED = "CONNECTION_DRAWINGS_NOT_INCLUDED"
 ENGINEERING_VERIFICATION_NOT_PERFORMED = "ENGINEERING_VERIFICATION_NOT_PERFORMED"
 FABRICATION_READY_NOT_CLAIMED = "FABRICATION_READY_NOT_CLAIMED"
+PROJECT_WIDE_SCHEDULE_CONFLICTED = "PROJECT_WIDE_SCHEDULE_CONFLICTED"
+MEMBER_SHEETS_NOT_INCLUDED_IN_SCOPE = "MEMBER_SHEETS_NOT_INCLUDED_IN_SCOPE"
+SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED = (
+    "SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED")
+SHOP_DRAWING_PACKAGE_SOURCE_IDENTITY_VERIFICATION_FAILED = (
+    "SHOP_DRAWING_PACKAGE_SOURCE_IDENTITY_VERIFICATION_FAILED")
+#: STAGE 51K4 — retained as vocabulary, but no longer emitted by either production
+#: builder: an unavailable source read is a REFUSAL, not a blocker inside a package.
+#: The A006 diagnostic pilot states its own `source_identity = NOT_VERIFIED` block instead.
+SOURCE_BYTE_IDENTITY_NOT_ESTABLISHED = "SOURCE_BYTE_IDENTITY_NOT_ESTABLISHED"
+#: Route-facing aliases. The check module owns the code strings; these names make the
+#: package's refusal vocabulary explicit.
+SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MISMATCH = SOURCE_BYTE_IDENTITY_MISMATCH
+SHOP_DRAWING_PACKAGE_SOURCE_BYTE_MALFORMED = SOURCE_BYTE_IDENTITY_MALFORMED
 
 # The resolution vocabulary, written here rather than imported so this module does not
 # pull `app.supabase_client` (and its import-time configuration) into every importer.
@@ -185,6 +254,13 @@ class ShopDrawingPackage:
     zip_bytes: bytes
     zip_filename: str
     output_dir: Path
+    #: Set only for a source-scoped package. The ordinary project-wide package keeps all
+    #: four at their defaults, so its shape and bytes are unchanged.
+    scoped_schedule_state: str | None = None
+    project_wide_schedule_state: str | None = None
+    source_scope: Mapping[str, Any] | None = None
+    project_wide_acceptance: bool = False
+    source_byte_identity: Mapping[str, Any] | None = None
 
 
 # ======================================================================================
@@ -215,6 +291,19 @@ def default_decisions_for_project(project_id: str):
     return None
 
 
+def default_source_reader(storage_path: str) -> bytes:
+    """The production source-object reader: the bounded `uploads` download.
+
+    Imported on use. The path is the document row's own `storage_path`, resolved by the
+    scope; it is never a caller path.
+    """
+    from app.production_source_byte_identity import MAX_SOURCE_DOCUMENT_BYTES
+    from app.storage_download import download_from_uploads
+
+    return download_from_uploads(
+        storage_path, max_bytes=MAX_SOURCE_DOCUMENT_BYTES)
+
+
 # ======================================================================================
 # Small pure helpers.
 # ======================================================================================
@@ -225,6 +314,28 @@ def _safe_mark(mark: str) -> str:
 
 def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _discard(paths: Iterable[Path]) -> None:
+    """Remove every path this build wrote, ignoring paths that never appeared."""
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
+def _write_atomic(path: Path, content: bytes) -> None:
+    """Write `content` to `path` via a sibling temporary file and an atomic rename.
+
+    STAGE 51K4 — a refusal or a renderer/verification failure must not leave a partially
+    written artifact at the name a caller would mistake for a delivered one. The temporary
+    file is removed on any failure and the final name appears only after a complete write.
+    """
+    staging = path.with_name(f".{path.name}.partial")
+    try:
+        staging.write_bytes(content)
+        staging.replace(path)
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
 
 
 def _normalised(value: Any) -> str:
@@ -285,23 +396,32 @@ def _page_number(page: Mapping[str, Any]) -> int | None:
 
 
 def _drawing_label(document: Any) -> str:
-    number = getattr(document, "drawing_number", None)
-    if isinstance(number, str) and number.strip():
-        return number.strip()
+    """A label for the DOCUMENT as a record — never a drawing number.
+
+    `RecordedDocument.drawing_number` is derived from the first page that printed one. It
+    is a recorded observation about a PAGE, so it is never promoted here to a
+    document-level number and never borrowed by a page that printed none.
+    """
+    document_id = getattr(document, "document_id", None)
+    if isinstance(document_id, str) and document_id.strip():
+        return f"document {document_id.strip()}"
     return str(getattr(document, "drawing_id", "drawing"))
 
 
 def _page_drawing_label(document: Any, page: Mapping[str, Any]) -> str:
-    """The drawing identity the PAGE itself prints, or the document's label.
+    """The drawing identity the PAGE itself prints, or an explicit 'not stated' label.
 
     A document can carry several drawing numbers (an assembly set is one document, and
-    each sheet prints its own). The page's own number is what a row citation must state;
-    falling back to the document is the only honest answer when the page states none.
+    each sheet prints its own). The page's own number is what a row citation must state.
+    When the page states none, the citation says so — it does NOT borrow the document's
+    first-page number and present it as if this page printed it.
     """
     number = page.get("drawing_number")
     if isinstance(number, str) and number.strip():
         return number.strip()
-    return _drawing_label(document)
+    page_number = _page_number(page)
+    suffix = f" page {page_number}" if page_number is not None else ""
+    return f"{_drawing_label(document)}{suffix} (PAGE DRAWING NUMBER NOT STATED)"
 
 
 def _citations(documents: Sequence[Any], schedule: AssemblySchedule, assembly: str):
@@ -480,6 +600,8 @@ def build_shop_drawing_package(
     matcher: Any = None,
     decisions: Any = None,
     date: datetime.date = PILOT_DATE,
+    source_scope: SourceDocumentAddress | Mapping[str, Any] | None = None,
+    source_reader: Any = None,
 ) -> ShopDrawingPackage:
     """Build one pilot package from a project's recorded evidence, or refuse.
 
@@ -487,6 +609,14 @@ def build_shop_drawing_package(
     injected in tests and default to the production store and catalogue matcher. The
     returned `zip_bytes` contains only the schedule, the generated member sheets and the
     manifest; no caller-supplied path is ever written.
+
+    SOURCE-BYTE POLICY (Stage 51K4). A shop-drawing package is fabrication-related output.
+    BOTH paths require a verified MATCH for every contributing document: a scoped package
+    hashes the addressed document's actual bytes, and a project-wide package hashes every
+    contributing document's actual bytes. Missing, unreadable or mismatched bytes REFUSE
+    before output exists, with no package and no partial artifact. `UNAVAILABLE` is not a
+    delivered blocker — it is a refusal. The offline diagnostic artifact is a separate
+    module (`app.cad_engine.a006_pilot`) and declares its own non-verified source identity.
     """
     if not isinstance(project_id, str) or not project_id.strip():
         raise ShopDrawingPackageRefused(
@@ -511,10 +641,37 @@ def build_shop_drawing_package(
         decisions if decisions is not None else default_decisions_for_project(project_id)
     )
 
+    resolved_scope = None
+    scoped = None
+    try:
+        scoped_address = _scope_address(source_scope)
+    except ScheduleScopeRefused as refused:
+        # An invalid/partial address is a caller-claim refusal, exactly like the other
+        # scope refusals this builder raises; it must never escape as an unhandled error.
+        raise ShopDrawingPackageRefused(refused.code, refused.statement) from None
+    if scoped_address is not None:
+        try:
+            resolved_scope = resolve_source_document_scope(
+                project_id, scoped_address,
+                assembly_reference=assembly, repository=store,
+            )
+        except ScheduleScopeRefused as refused:
+            raise ShopDrawingPackageRefused(refused.code, refused.statement) from None
+
     # The evidence is read BEFORE anything is written. A project with no recorded reading
-    # raises `AssemblyEvidenceUnavailable`, which the route states as itself.
-    documents = recorded_documents_for_project(project_id, repository=store)
-    schedule = assembly_schedule_for_project(
+    # raises `AssemblyEvidenceUnavailable`, which the route states as itself. The scoped
+    # path does not need this project-wide document read; it composes the scoped schedule
+    # from the identified document only.
+    # A project-wide schedule is composed over EVERY recorded document, so every one of
+    # them must be identified — not only a document a caller could have named. The
+    # document row's own content hash, page count and storage address are read here; the
+    # drawing row's page count is deliberately not used as the source's count.
+    project_documents = (
+        None if resolved_scope is not None
+        else recorded_documents_for_project(
+            project_id, repository=store, with_document_identity=True)
+    )
+    project_schedule = assembly_schedule_for_project(
         project_id,
         assembly,
         repository=store,
@@ -522,19 +679,91 @@ def build_shop_drawing_package(
         grade=None,
         decisions=resolved_decisions,
     )
+    if resolved_scope is not None:
+        try:
+            scoped = assembly_schedule_for_scope(
+                project_id, assembly, resolved_scope,
+                repository=store,
+                section_properties_for=_section_properties_for(section_matcher),
+                grade=None,
+                decisions=NO_DECISIONS,
+            )
+            # The last evidence read before ANY output file is created. The scoped
+            # schedule and the manifest's identity must both describe this snapshot; a
+            # change during composition refuses here, leaving no partial package.
+            assert_source_scope_current(
+                project_id, resolved_scope, repository=store)
+        except ScheduleScopeRefused as refused:
+            raise ShopDrawingPackageRefused(refused.code, refused.statement) from None
+        documents = (scoped.document,)
+        schedule = scoped.schedule
+        resolved_decisions = NO_DECISIONS
+    else:
+        documents = project_documents
+        schedule = project_schedule
+
+    # ---- source-byte identity (BOTH paths; before ANY output) -----------------------
+    # Scoped: the scope's storage path and hash were just re-proven against the store. Read
+    # that exact object once and hash it. Only a MATCH may produce a package: an
+    # unavailable read is a REFUSAL, not a blocker inside a delivered package, because a
+    # shop-drawing package is fabrication-related output and must never be mistaken for a
+    # source-verified one. The refusal happens before output_dir is created.
+    #
+    # Project-wide: EVERY document the schedule was composed from is read and checked. A
+    # document that is unbound, unproven, unreadable, out of range or internally
+    # inconsistent refuses the build — there is no fallback to unverified captures
+    # presented as source-backed evidence.
+    source_reader_for_build = (
+        source_reader if source_reader is not None else default_source_reader)
+    source_byte_identity = None
+    project_source_identities = None
+    if resolved_scope is not None:
+        source_byte_identity = check_source_byte_identity(
+            resolved_scope, reader=source_reader_for_build)
+        if source_byte_identity.status != SOURCE_BYTE_MATCH:
+            raise ShopDrawingPackageRefused(
+                source_byte_identity.refusal_code
+                or SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+                source_byte_identity.statement,
+            )
+    else:
+        try:
+            project_source_identities = check_project_source_identities(
+                documents, reader=source_reader_for_build)
+        except SourceDocumentIdentityRefused as refused:
+            raise ShopDrawingPackageRefused(
+                refused.code, refused.statement) from None
+        source_documents_block = project_source_identities.manifest_block()
+        valid_block, block_errors = validate_project_source_identity_block(
+            source_documents_block)
+        if not valid_block:
+            raise ShopDrawingPackageRefused(
+                SHOP_DRAWING_PACKAGE_SOURCE_IDENTITY_VERIFICATION_FAILED,
+                "the project source-identity block did not validate ("
+                + "; ".join(block_errors) + "); no package is released.",
+            )
+    if resolved_scope is not None:
+        source_documents_block = _scoped_source_documents_block(
+            resolved_scope, source_byte_identity)
 
     output_dir = Path(output_dir) if output_dir is not None else Path(
         tempfile.mkdtemp(prefix="steelspec-shop-drawings-")
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # A scope-local COMPLETE never upgrades the package: the status follows the
+    # PROJECT-WIDE schedule. For the unscoped path this is the same schedule as before.
     status = (
-        PACKAGE_STATUS_PILOT if schedule.state == ASSEMBLY_SCHEDULE_COMPLETE
+        PACKAGE_STATUS_PILOT
+        if project_schedule.state == ASSEMBLY_SCHEDULE_COMPLETE
         else PACKAGE_STATUS_INCOMPLETE
     )
     row_sources, row_citations = _citations(documents, schedule, assembly)
-    member_rows = _member_rows(store, project_id)
-    collision_groups = schedule.spelling_variants
+    member_rows = None if resolved_scope is not None else _member_rows(store, project_id)
+    collision_groups = (
+        project_schedule.spelling_variants
+        if resolved_scope is not None else schedule.spelling_variants
+    )
     collision_marks = {mark for group in collision_groups for mark in group}
 
     blocked: list[PackageBlockedItem] = []
@@ -574,20 +803,36 @@ def build_shop_drawing_package(
         FABRICATION_READY_NOT_CLAIMED,
         "pilot review artifact only — never READY and never fabrication-ready.",
     ))
-    if schedule.state != ASSEMBLY_SCHEDULE_COMPLETE:
+    if project_schedule.state != ASSEMBLY_SCHEDULE_COMPLETE:
         blocked.append(PackageBlockedItem(
             SCHEDULE_NOT_COMPLETE,
-            f"the recorded evidence composes schedule state {schedule.state!r}; the "
-            "package records it as unresolved and does not release it as COMPLETE.",
+            f"the recorded evidence composes schedule state "
+            f"{project_schedule.state!r}; the package records it as unresolved and does "
+            "not release it as COMPLETE.",
         ))
     if not schedule.rows:
         blocked.append(PackageBlockedItem(
             SCHEDULE_EMPTY,
             f"no recorded statement places a member in assembly {assembly!r}.",
         ))
+    if resolved_scope is not None:
+        blocked.append(PackageBlockedItem(
+            MEMBER_SHEETS_NOT_INCLUDED_IN_SCOPE,
+            "a source-scoped package contains the schedule sheet only; member sheets are "
+            "not included and no member is released by this scope.",
+        ))
+        if project_schedule.state != ASSEMBLY_SCHEDULE_COMPLETE:
+            blocked.append(PackageBlockedItem(
+                PROJECT_WIDE_SCHEDULE_CONFLICTED,
+                _project_wide_conflict_statement(project_schedule),
+            ))
 
     # ---- per-row eligibility ---------------------------------------------------------
     for row in schedule.rows:
+        if resolved_scope is not None:
+            # A source-scoped package is schedule-only. No member sheet is released from
+            # a scope the project-wide evidence may contradict.
+            continue
         reasons: list[tuple[str, str]] = []
         source = row_sources.get(row.mark, SOURCE_NOT_RECORDED)
         citation = row_citations.get(row.mark, {})
@@ -703,26 +948,56 @@ def build_shop_drawing_package(
     sheet_blocked = _sheet_blocked_items(
         schedule, blocked, member_artifacts, missing_catalogue,
     )
-    limitations = _limitations(schedule)
-    schedule_pdf = build_assembly_schedule_pdf(
-        schedule,
-        assembly_reference=assembly,
-        project_id=project_id,
-        project_id_label=resolved_label,
-        status=status,
-        source_references=_source_references(documents),
-        row_sources=row_sources,
-        decisions=_decision_lines(schedule),
-        source_weights_kg={},
-        weight_source=None,
-        weld_note=None,
-        weld_sources=(),
-        missing_catalogue=missing_catalogue,
-        blocked_items=sheet_blocked,
-        limitations=limitations,
+    scope_mapping = (
+        _scope_mapping(resolved_scope, project_schedule)
+        if resolved_scope is not None else None
     )
+    schedule_evidence = (
+        build_schedule_evidence(scope_mapping, schedule, project_schedule)
+        if resolved_scope is not None else None
+    )
+    if resolved_scope is not None:
+        sheet_blocked.append(
+            "SOURCE-SCOPED SCHEDULE: complete only within the declared source page; the "
+            "project-wide schedule is not accepted and no member sheet is released."
+        )
+    limitations = list(_limitations(schedule))
+    if resolved_scope is not None:
+        limitations.extend(_scope_limitations(
+            resolved_scope, project_schedule, source_byte_identity))
+    try:
+        schedule_pdf = build_assembly_schedule_pdf(
+            schedule,
+            assembly_reference=assembly,
+            project_id=project_id,
+            project_id_label=resolved_label,
+            status=status,
+            source_references=(
+                _scope_source_references(resolved_scope)
+                if resolved_scope is not None else _source_references(documents)
+            ),
+            row_sources=row_sources,
+            decisions=_decision_lines(schedule),
+            source_weights_kg={},
+            weight_source=None,
+            weld_note=None,
+            weld_sources=(),
+            missing_catalogue=missing_catalogue,
+            blocked_items=sheet_blocked,
+            limitations=limitations,
+            source_scope=scope_mapping,
+            project_wide_schedule_state=(
+                project_schedule.state if resolved_scope is not None else None
+            ),
+            content_evidence=schedule_evidence,
+        )
+    except BaseException:
+        # STAGE 51K4 — a schedule renderer failure must not leave the member sheets the
+        # package had already rendered behind as apparent output.
+        _discard(output_dir / artifact.filename for artifact in member_artifacts)
+        raise
     schedule_path = output_dir / f"{_safe_mark(assembly)}-schedule.pdf"
-    schedule_path.write_bytes(schedule_pdf)
+    _write_atomic(schedule_path, schedule_pdf)
     artifacts = [
         PackageArtifact(
             filename=schedule_path.name,
@@ -748,23 +1023,103 @@ def build_shop_drawing_package(
         missing_catalogue=missing_catalogue,
         limitations=limitations,
         date=date,
+        source_scope=scope_mapping,
+        scoped_schedule_state=(
+            schedule.state if resolved_scope is not None else None
+        ),
+        project_wide_schedule=(
+            project_schedule if resolved_scope is not None else None
+        ),
+        schedule_evidence=schedule_evidence,
+        source_byte_identity=(
+            source_byte_identity.manifest_block()
+            if source_byte_identity is not None else None
+        ),
+        source_documents=source_documents_block,
     )
     manifest_bytes = (
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     ).encode("utf-8")
-    manifest_path = output_dir / "pilot-manifest.json"
-    manifest_path.write_bytes(manifest_bytes)
 
-    # ---- the ZIP --------------------------------------------------------------------
-    zip_filename = f"{_safe_mark(assembly)}-pilot-package.zip"
-    zip_bytes = _deterministic_zip([
-        (schedule_path.name, schedule_pdf),
-        *((artifact.filename,
-           (output_dir / artifact.filename).read_bytes())
-          for artifact in member_artifacts),
-        (manifest_path.name, manifest_bytes),
-    ])
-    (output_dir / zip_filename).write_bytes(zip_bytes)
+    # ---- the scoped content gate ----------------------------------------------------
+    # The PDF and manifest bytes are complete in memory. Verify them BEFORE the manifest
+    # or ZIP is written; on failure the already-written schedule PDF is removed and no
+    # package is released.
+    if resolved_scope is not None:
+        from app.cad_engine.drawing_output_verification import (
+            SCHEDULE_ARTIFACT_STATUS_INTEGRITY_VERIFIED,
+            verify_assembly_schedule_artifact,
+        )
+
+        expected_scope = {
+            "project_id": project_id,
+            "document_id": resolved_scope.document_id,
+            "content_sha256": resolved_scope.content_sha256,
+            "drawing_id": resolved_scope.drawing_id,
+            "drawing_set_id": resolved_scope.drawing_set_id,
+            "drawing_number": resolved_scope.drawing_number,
+            "revision": resolved_scope.revision,
+            "document_revision_label": resolved_scope.document_revision_label,
+            "page_number": resolved_scope.page_number,
+            "page_numbers": list(resolved_scope.page_numbers),
+            "page_count": resolved_scope.page_count,
+            "selected_drawing_id": resolved_scope.selected_drawing_id,
+            "evidence_fingerprint": resolved_scope.evidence_fingerprint,
+            "project_wide": project_wide_projection(project_schedule),
+        }
+        verification = verify_assembly_schedule_artifact(
+            schedule_pdf_bytes=schedule_pdf,
+            manifest=manifest,
+            manifest_bytes=manifest_bytes,
+            schedule_pdf_filename=schedule_path.name,
+            expected_assembly_reference=assembly,
+            expected_scope=expected_scope,
+            expected_pages=list(scoped.document.pages),
+            source_document_bytes=(
+                source_byte_identity.source_bytes
+                if source_byte_identity is not None
+                and source_byte_identity.status == SOURCE_BYTE_MATCH else None
+            ),
+            delivered_artifact_bytes={
+                schedule_path.name: schedule_pdf,
+                "pilot-manifest.json": manifest_bytes,
+            },
+        )
+        if verification.verification_status != (
+                SCHEDULE_ARTIFACT_STATUS_INTEGRITY_VERIFIED):
+            _discard([schedule_path,
+                      *(output_dir / artifact.filename
+                        for artifact in member_artifacts)])
+            failed = ", ".join(sorted(
+                {check.code for check in verification.failures}))
+            raise ShopDrawingPackageRefused(
+                SHOP_DRAWING_PACKAGE_SCHEDULE_CONTENT_VERIFICATION_FAILED,
+                "the scoped schedule did not verify as INTEGRITY_VERIFIED"
+                + (f" ({failed})" if failed else "")
+                + "; no package is released.",
+            )
+
+    manifest_path = output_dir / "pilot-manifest.json"
+    try:
+        _write_atomic(manifest_path, manifest_bytes)
+
+        # ---- the ZIP ----------------------------------------------------------------
+        zip_filename = f"{_safe_mark(assembly)}-pilot-package.zip"
+        zip_bytes = _deterministic_zip([
+            (schedule_path.name, schedule_pdf),
+            *((artifact.filename,
+               (output_dir / artifact.filename).read_bytes())
+              for artifact in member_artifacts),
+            (manifest_path.name, manifest_bytes),
+        ])
+        _write_atomic(output_dir / zip_filename, zip_bytes)
+    except BaseException:
+        # STAGE 51K4 — no schedule, member sheet or manifest survives a packaging failure.
+        _discard([schedule_path, manifest_path,
+                  output_dir / f"{_safe_mark(assembly)}-pilot-package.zip",
+                  *(output_dir / artifact.filename
+                    for artifact in member_artifacts)])
+        raise
 
     status = status if status in PACKAGE_STATUSES else PACKAGE_STATUS_INCOMPLETE
     return ShopDrawingPackage(
@@ -780,6 +1135,18 @@ def build_shop_drawing_package(
         zip_bytes=zip_bytes,
         zip_filename=zip_filename,
         output_dir=output_dir,
+        scoped_schedule_state=(
+            schedule.state if resolved_scope is not None else None
+        ),
+        project_wide_schedule_state=(
+            project_schedule.state if resolved_scope is not None else None
+        ),
+        source_scope=scope_mapping,
+        project_wide_acceptance=False,
+        source_byte_identity=(
+            source_byte_identity.manifest_block()
+            if source_byte_identity is not None else None
+        ),
     )
 
 
@@ -824,20 +1191,27 @@ def _member_sheet(
             f"the sanitized member filename {path.name!r} is already used by another "
             "member in this package; no sheet is drawn over another."
         )
+    # STAGE 51K4 — render to a sibling partial name and publish atomically. A renderer that
+    # fails mid-write leaves no file at the delivered name.
+    staged = path.with_name(f".{path.stem}.partial{path.suffix}")
     previous = _rl_config.invariant
     _rl_config.invariant = 1
     try:
         generate_placed_member_fabrication_drawing_pdf(
             placed,
-            path,
+            staged,
             material=validated.material,
             revision=revision,
             date=date,
             pilot_marking=PILOT_REVIEW_MARKING,
         )
+        content = staged.read_bytes()
+        staged.replace(path)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
     finally:
         _rl_config.invariant = previous
-    content = path.read_bytes()
     return PackageArtifact(
         filename=path.name,
         sha256=_sha256(content),
@@ -936,6 +1310,10 @@ def _row_projection(
         "conflicts": list(row.conflicts),
         "unresolved_conflicts": list(row.unresolved_conflicts),
         "statements": list(row.statements),
+        # Pages that name this mark under a DIFFERENT assembly. They are excluded from
+        # `statements` (they say nothing about this assembly) but cited here, so the
+        # contradiction already reported by membership_state/stated_assemblies is checkable.
+        "contradicting_statements": list(row.contradicting_statements),
         "source_reference": row_sources.get(row.mark, SOURCE_NOT_RECORDED),
         "source_drawing": citation.get("source_drawing"),
         "source_page": citation.get("source_page"),
@@ -959,11 +1337,35 @@ def _manifest(
     missing_catalogue: Sequence[tuple[str, str]],
     limitations: Sequence[str],
     date: datetime.date,
+    source_scope: Mapping[str, Any] | None = None,
+    scoped_schedule_state: str | None = None,
+    project_wide_schedule: AssemblySchedule | None = None,
+    schedule_evidence: Mapping[str, Any] | None = None,
+    source_byte_identity: Mapping[str, Any] | None = None,
+    source_documents: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
-        "schema": PACKAGE_SCHEMA,
+    manifest: dict[str, Any] = {
+        "schema": PACKAGE_SCHEMA_SCOPED if source_scope is not None else PACKAGE_SCHEMA,
         "status": status,
         "status_meaning": PACKAGE_SCOPE_STATEMENT,
+        # THIS BUILDER NEVER PRODUCES A DESIGN-SOURCE DERIVATION. It composes from the
+        # project's recorded documents through `assembly_schedule_for_project`, which
+        # refuses DESIGN_SOURCE_GENERATION authority. The statement is in the manifest so a
+        # reader cannot mistake source-byte-verified fabrication evidence for gate-admitted
+        # design-source generation.
+        "generation_authority": {
+            "authority": "RECORDED_SOURCE_REPLAY",
+            "design_source_gate": {
+                "status": "NOT_APPLIED",
+                "statement": (
+                    "This package composes from the project's recorded sources. It is not "
+                    "a design-source derivation and cannot carry DESIGN_SOURCE_GENERATION "
+                    "authority."
+                ),
+            },
+            "independent_verification": "NOT_VERIFIED",
+            "fabrication_readiness": "NOT_READY",
+        },
         "assembly": {
             "project_id": project_id,
             "project_id_label": project_id_label,
@@ -1012,6 +1414,23 @@ def _manifest(
         ],
         "limitations": list(limitations),
     }
+    if source_documents is not None:
+        # Recorded for BOTH manifests. It states the document identities and hashes this
+        # build actually read and matched, with the drawing/set/page lineage each one
+        # contributed — not merely a hash string copied from a row.
+        manifest["source_documents"] = source_documents
+    if source_scope is not None:
+        # Additive, and ONLY on a scoped manifest. The unscoped dict above is unchanged
+        # byte-for-byte because no key is added to it.
+        manifest["scoped_schedule_state"] = scoped_schedule_state
+        manifest["project_wide_schedule_state"] = project_wide_schedule.state
+        manifest["project_wide_acceptance"] = False
+        manifest["schedule_scope"] = _schedule_scope_block(
+            source_scope, schedule, project_wide_schedule)
+        manifest["schedule_evidence"] = schedule_evidence
+        manifest["source_byte_identity"] = source_byte_identity
+        manifest["assembly"]["schedule_state_qualifier"] = "SCOPE_LOCAL_ONLY"
+    return manifest
 
 
 def _deterministic_zip(files: Iterable[tuple[str, bytes]]) -> bytes:
@@ -1026,3 +1445,873 @@ def _deterministic_zip(files: Iterable[tuple[str, bytes]]) -> bytes:
             info.external_attr = 0o644 << 16
             archive.writestr(info, content)
     return buffer.getvalue()
+
+
+# ======================================================================================
+# SOURCE-SCOPE PLUMBING — additive; every helper is used only when a scope is declared.
+# ======================================================================================
+def _scope_address(source_scope: Any) -> SourceDocumentAddress | None:
+    """A caller may name only a document and page(s); this is the address parser."""
+    if source_scope is None:
+        return None
+    if isinstance(source_scope, SourceDocumentAddress):
+        return source_scope
+    if isinstance(source_scope, Mapping):
+        allowed = {
+            "document_id", "page_numbers", "pages", "page_number", "page",
+            "drawing_number", "revision", "content_sha256",
+        }
+        unknown = sorted(set(source_scope) - allowed)
+        if unknown:
+            raise ShopDrawingPackageRefused(
+                SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED,
+                f"the source scope names field(s) {unknown} that a caller may not "
+                "supply; identity is resolved from the project's own records. Only a "
+                "document id and page(s) select, and drawing number/revision/hash are "
+                "assertions checked against the server.",
+            )
+        pages = source_scope.get("page_numbers", source_scope.get("pages"))
+        if pages is None:
+            single = source_scope.get("page_number", source_scope.get("page"))
+            pages = () if single is None else (single,)
+        if isinstance(pages, int) and not isinstance(pages, bool):
+            pages = (pages,)
+        return SourceDocumentAddress(
+            document_id=source_scope.get("document_id"),
+            page_numbers=tuple(pages or ()),
+            drawing_number=source_scope.get("drawing_number"),
+            revision=source_scope.get("revision"),
+            content_sha256=source_scope.get("content_sha256"),
+        )
+    raise TypeError(
+        "source_scope must be a SourceDocumentAddress or a mapping with document_id and "
+        "page(s); a caller-built identity object is not accepted at this boundary.")
+
+
+def _scoped_source_documents_block(scope: SourceDocumentScope,
+                                   identity: Any) -> dict[str, Any]:
+    """The scoped manifest's record of the ONE source document it rests on.
+
+    A MATCH records the recorded and computed hash and page count, plus the drawing/set
+    lineage that supplied the pages. UNAVAILABLE records the same identity but no computed
+    fields and a NOT_ESTABLISHED claim, so a hash string is never presented as proof that
+    the bytes were read.
+    """
+    matched = identity.status == SOURCE_BYTE_MATCH
+    document = {
+        "schema": SOURCE_DOCUMENT_IDENTITY_SCHEMA,
+        "status": identity.status,
+        "document_id": scope.document_id,
+        "storage_path": identity.storage_path,
+        "lineages": [{
+            "drawing_id": scope.drawing_id,
+            "drawing_set_id": scope.drawing_set_id,
+            "page_numbers": list(scope.page_numbers),
+        }],
+        "recorded": {
+            "content_sha256": identity.recorded_sha256,
+            "page_count": identity.recorded_page_count,
+            "byte_size": scope.byte_size,
+            "sha_algorithm": "sha256",
+        },
+        "computed": (
+            {
+                "content_sha256": identity.computed_sha256,
+                "page_count": identity.page_count,
+                "byte_size": identity.byte_size,
+                "sha_algorithm": "sha256",
+            }
+            if matched else None
+        ),
+        "page_count_agreement": identity.page_count_agreement,
+        "claim": (
+            SOURCE_BYTE_CLAIM_MATCH if matched
+            else SOURCE_BYTE_CLAIM_NOT_ESTABLISHED),
+        "source_authenticity": "SOURCE_AUTHENTICITY_NOT_VERIFIED",
+        "seven_ag_verified": False,
+        "engineering_approval": "NOT_GRANTED",
+        "fabrication_ready": False,
+        "statement": identity.statement,
+        "non_claims": list(SOURCE_BYTE_NON_CLAIMS),
+    }
+    return {
+        "schema": SOURCE_DOCUMENT_IDENTITY_SCHEMA,
+        "status": identity.status,
+        "document_count": 1,
+        "documents": [document],
+        "claim": (
+            SOURCE_BYTE_CLAIM_MATCH if matched
+            else SOURCE_BYTE_CLAIM_NOT_ESTABLISHED),
+        "source_authenticity": "SOURCE_AUTHENTICITY_NOT_VERIFIED",
+        "seven_ag_verified": False,
+        "engineering_approval": "NOT_GRANTED",
+        "fabrication_ready": False,
+        "non_claims": list(SOURCE_BYTE_NON_CLAIMS),
+    }
+
+
+def _scope_mapping(scope: SourceDocumentScope,
+                   project_schedule: AssemblySchedule) -> dict[str, Any]:
+    lines: list[str] = []
+    variants = [list(group) for group in project_schedule.spelling_variants]
+    if variants:
+        lines.append(
+            "PROJECT-WIDE SPELLING COLLISIONS: "
+            + ", ".join("/".join(group) for group in variants))
+    conflicts = []
+    for row in project_schedule.untrustworthy:
+        details = row.unresolved_conflicts or row.conflicts or ("UNRESOLVED",)
+        statements = "; ".join(row.statements) if row.statements else "NO STATEMENTS"
+        # A membership conflict is caused by a page that names the mark under ANOTHER
+        # assembly; that page is not one of the row's statements, so cite it explicitly.
+        if row.contradicting_statements:
+            statements += (" | CONTRADICTED BY "
+                           + "; ".join(row.contradicting_statements))
+        conflicts.append(
+            f"{row.mark}: {statements} — {'; '.join(details)} NOT SETTLED")
+    if conflicts:
+        lines.append("PROJECT-WIDE CONFLICTS: " + "; ".join(conflicts))
+    return {
+        "document_id": scope.document_id,
+        "content_sha256": scope.content_sha256,
+        "drawing_id": scope.drawing_id,
+        "drawing_set_id": scope.drawing_set_id,
+        "drawing_number": scope.drawing_number,
+        "revision": scope.revision,
+        # The page's revision is a RECORDED MODEL READING. The document row's own
+        # server-recorded label is stated separately and is never inferred from it.
+        "revision_basis": "PAGE_CAPTURE_RECORDED_READING",
+        "document_revision_label": scope.document_revision_label,
+        "page_number": scope.page_number,
+        "page_numbers": list(scope.page_numbers),
+        "page_count": scope.page_count,
+        "evidence_fingerprint": scope.evidence_fingerprint,
+        "lines": lines,
+    }
+
+
+def _scope_source_references(scope: SourceDocumentScope) -> tuple[str, ...]:
+    pages = ", ".join(str(page) for page in scope.page_numbers)
+    return (
+        f"{scope.document_id}: SERVER-RECORDED SOURCE DOCUMENT; content SHA-256 "
+        f"{scope.content_sha256}",
+        f"SOURCE PAGE(S): {pages}; drawing {scope.drawing_number}; page revision "
+        f"reading {scope.revision} (RECORDED READING, not a verified document revision)",
+        (
+            "DOCUMENT REVISION LABEL (server-recorded): "
+            f"{scope.document_revision_label}"
+            if scope.document_revision_label is not None
+            else "DOCUMENT REVISION LABEL: NOT RECORDED (no verified revision identity)"
+        ),
+        "SOURCE-SCOPED: composed only from the page(s) above; this is NOT the "
+        "project-wide schedule.",
+    )
+
+
+def _scope_limitations(scope: SourceDocumentScope,
+                       project_schedule: AssemblySchedule,
+                       source_byte_identity: Any = None) -> list[str]:
+    # STAGE 51K4 — the builder refuses before this point unless the source read was a
+    # MATCH. This is a defensive statement of that invariant, not a delivered non-match.
+    if not (source_byte_identity is not None
+            and source_byte_identity.status == SOURCE_BYTE_MATCH):
+        raise ShopDrawingPackageRefused(
+            SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+            "a source-scoped package reached its limitations without a verified "
+            "source-byte MATCH; no package is released.",
+        )
+    byte_line = (
+        "Source-byte identity: the object at the document's recorded storage key "
+        "was read once during this build; its SHA-256 matches the server-recorded "
+        "document hash and its PDF page count agrees with this scope. This is BYTE "
+        "IDENTITY ONLY: not issuer authenticity, authorship, revision correctness, "
+        "engineering verification or fabrication readiness.")
+    return [
+        "SOURCE-SCOPED SCHEDULE: complete only within the declared source page; it is "
+        "NOT a project-wide schedule, a project-wide completeness claim, or a release "
+        "qualification.",
+        f"PROJECT-WIDE SCHEDULE EVIDENCE: {project_schedule.state}; project-wide "
+        "acceptance is NOT granted by this package.",
+        "No member sheets are included in a source-scoped package; no member is released "
+        "by this scope.",
+        "No recorded section, identity or membership decision was applied to the scoped "
+        "schedule; it states only what the selected source page records.",
+        byte_line,
+        "Captured marks preserve their recorded spelling; any printed uppercase form is "
+        "not an identity decision and is never merged.",
+    ]
+
+
+def _project_wide_conflict_statement(schedule: AssemblySchedule) -> str:
+    variants = ", ".join("/".join(group) for group in schedule.spelling_variants) or "none"
+    conflicts = "; ".join(
+        f"{row.mark}: " + "; ".join(
+            row.unresolved_conflicts or row.conflicts or ("UNRESOLVED",))
+        for row in schedule.untrustworthy
+    ) or "none"
+    return (
+        f"the project-wide schedule is {schedule.state} across {len(schedule.rows)} "
+        f"row(s); spelling collisions: {variants}; unresolved conflicts: {conflicts}. "
+        "This source scope does not settle them."
+    )
+
+
+def _schedule_scope_block(source_scope: Mapping[str, Any],
+                          scoped_schedule: AssemblySchedule,
+                          project_schedule: AssemblySchedule) -> dict[str, Any]:
+    scoped_total = sum(
+        row.quantity for row in scoped_schedule.rows
+        if isinstance(row.quantity, int) and not isinstance(row.quantity, bool)
+    )
+    return {
+        "declared": True,
+        "schema": SCHEDULE_SCOPE_SCHEMA,
+        "source": {
+            "document_id": source_scope["document_id"],
+            "content_sha256": source_scope["content_sha256"],
+            "sha_algorithm": "sha256",
+            "drawing_id": source_scope["drawing_id"],
+            "drawing_set_id": source_scope["drawing_set_id"],
+            "drawing_number": source_scope["drawing_number"],
+            "revision": source_scope["revision"],
+            "revision_basis": source_scope.get(
+                "revision_basis", "PAGE_CAPTURE_RECORDED_READING"),
+            "document_revision_label": source_scope.get(
+                "document_revision_label"),
+            "page_number": source_scope["page_number"],
+            "page_numbers": list(source_scope["page_numbers"]),
+            "page_count": source_scope["page_count"],
+            "evidence_fingerprint": source_scope["evidence_fingerprint"],
+        },
+        "scoped_schedule_state": scoped_schedule.state,
+        "scoped_rows": [row.mark for row in scoped_schedule.rows],
+        "scoped_total_occurrences": scoped_total,
+        "decisions_applied": [],
+        "scope_statement": (
+            "SCHEDULE COMPLETENESS IS SCOPE-LOCAL. This schedule is complete only for "
+            f"the rows stated by document {source_scope['document_id']}, drawing "
+            f"{source_scope['drawing_number']}, revision {source_scope['revision']}, "
+            f"page {source_scope['page_number']} (content SHA-256 "
+            f"{source_scope['content_sha256']}). It is NOT a project-wide schedule, NOT "
+            "a project-wide completeness claim, and NOT a release qualification."
+        ),
+        "project_wide": {
+            "schedule_state": project_schedule.state,
+            "row_count": len(project_schedule.rows),
+            "row_marks": [row.mark for row in project_schedule.rows],
+            "spelling_variants": [
+                list(group) for group in project_schedule.spelling_variants],
+            "conflicts": [
+                {
+                    "mark": row.mark,
+                    "quantity": row.quantity,
+                    "conflicts": list(row.conflicts),
+                    "unresolved_conflicts": list(row.unresolved_conflicts),
+                    "statements": list(row.statements),
+                    "contradicting_statements": list(row.contradicting_statements),
+                }
+                for row in project_schedule.untrustworthy
+            ],
+            "project_wide_acceptance": False,
+            "statement": (
+                f"The project-wide schedule is {project_schedule.state}. Rows outside the "
+                "declared source scope are not stated by the scoped schedule and are not "
+                "accepted by this package."
+            ),
+        },
+        "status_flags": {
+            "scope_local_only": True,
+            "project_wide_acceptance": False,
+            "release_qualified": False,
+            "seven_ag_verified": False,
+            "engineering_verification_performed": False,
+            "fabrication_ready": False,
+            "limitation_completeness": "NOT_CLAIMED",
+        },
+    }
+
+
+# ======================================================================================
+# A007 COMPONENT-DRAWING DELIVERY — ONE source-scoped envelope sheet, never a package.
+#
+# The four source-stated A007 plate rows PL013/PL022/PL026/PL027 already have verified
+# envelope builders (app.cad_engine.a007_pl013_component and
+# app.cad_engine.a007_plate_components).  This composition makes ONE of them retrievable
+# through the real application without touching either shop-drawing package:
+#
+#     server-resolved ASSY document/page identity
+#         -> source-byte identity (read once; MATCH or an explicit non-match)
+#         -> the module's own envelope solid + component-detail PDF
+#         -> the existing single-part identity checker (text presence only)
+#         -> one component manifest + deterministic ZIP
+#
+# PL038 is REFUSED before any solid or title-block quantity exists: its quantity is not
+# settled (A007 p7 says 2; the two component sheets say 1 + 1).  Unknown marks are not
+# drawn.  A mark is not globally unique, so the project's OWN project-wide schedule must
+# contain exactly one trustworthy row for it, and that row must agree with the module.
+# ======================================================================================
+COMPONENT_DRAWING_SCHEMA = "steelspec-production-component-drawing-1"
+COMPONENT_DRAWING_STATUS_INCOMPLETE = "INCOMPLETE"
+#: The ONLY verification claim this artifact makes. It is text presence, not geometry.
+COMPONENT_DRAWING_VERIFICATION_IDENTITY_TEXT_PRESENT = "IDENTITY_TEXT_PRESENT"
+COMPONENT_DRAWING_ASSEMBLY = "A007"
+
+COMPONENT_DRAWING_MARK_NOT_STATED = "COMPONENT_DRAWING_MARK_NOT_STATED"
+COMPONENT_DRAWING_QUANTITY_CONFLICT = "COMPONENT_DRAWING_QUANTITY_CONFLICT"
+COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH = "COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH"
+COMPONENT_DRAWING_ROW_MISMATCH = "COMPONENT_DRAWING_ROW_MISMATCH"
+COMPONENT_DRAWING_VERIFICATION_FAILED = "COMPONENT_DRAWING_VERIFICATION_FAILED"
+COMPONENT_DRAWING_SCOPE_FIELD_REFUSED = "COMPONENT_DRAWING_SCOPE_FIELD_REFUSED"
+COMPONENT_DRAWING_SCOPE_REQUIRED = "COMPONENT_DRAWING_SCOPE_REQUIRED"
+COMPONENT_DRAWING_PAGE_REFUSED = "COMPONENT_DRAWING_PAGE_REFUSED"
+
+COMPONENT_DRAWING_STATUS_STATEMENT = (
+    "COMPONENT-LEVEL ENVELOPE DEMONSTRATOR — INCOMPLETE, NOT AN APPROVED FABRICATION "
+    "DRAWING, NOT FABRICATION-READY. Holes are not drawn and omitted features are not "
+    "asserted absent. No dimensional, geometric or engineering verification was performed."
+)
+
+#: Text that must appear on every delivered component sheet. These are the module's OWN
+#: disclosures, re-checked on the delivered bytes rather than trusted from the module.
+_COMPONENT_REQUIRED_TEXT = (
+    "HOLE EVIDENCE NOT ESTABLISHED — HOLES NOT DRAWN; OMITTED FEATURES ARE NOT "
+    "ABSENT FEATURES.",
+    "NOT RECONCILED; NO DIAMETER CHOSEN.",
+    "NOT AN APPROVED FABRICATION DRAWING",
+    "weld, contact or 3D placement is claimed",
+    "ENGINEERING APPROVAL AND FABRICATION READINESS ARE NOT GRANTED",
+    "PL038 QTY 2 vs 1+1",
+    "NOT SETTLED",
+)
+#: Claims a component demonstrator must never make — on the sheet or in its manifest.
+_COMPONENT_FORBIDDEN_TEXT = (
+    "HOLES:", "PATTERN:", "Ø", "REVIEWED NO_HOLES",
+    "PACKAGE STATUS READY", "7AG VERIFIED", "ENGINEERING APPROVED",
+    "FABRICATION READY", "SOURCE BYTES AUTHENTICATED",
+)
+
+
+class ComponentDrawingBundleRefused(ValueError):
+    """A component drawing the delivery composition will not produce, by its own code."""
+
+    def __init__(self, code: str, statement: str) -> None:
+        super().__init__(statement)
+        self.code = code
+        self.statement = statement
+
+
+@dataclasses.dataclass(frozen=True)
+class ComponentDrawingBundle:
+    status: str
+    project_id: str
+    project_id_label: str
+    mark: str
+    section: str
+    length_mm: float
+    quantity: int
+    artifacts: tuple[PackageArtifact, ...]
+    manifest: Mapping[str, Any]
+    manifest_bytes: bytes
+    zip_bytes: bytes
+    zip_filename: str
+    source_byte_identity: Mapping[str, Any]
+    output_dir: Path
+
+
+def _component_definition(mark: str) -> tuple[str, dict[str, Any]]:
+    """The verified module row for one canonical mark, or a refusal.
+
+    A caller's spelling never becomes the identity: the module row is the server's own
+    source-stated values. PL038 is denied HERE, before any solid, renderer call or
+    manifest entry, because no quantity is settled for it.
+    """
+    from app.cad_engine import a007_plate_components, a007_pl013_component
+
+    canonical = mark.strip().upper() if isinstance(mark, str) else ""
+    if canonical == a007_plate_components.PL038_MARK:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_QUANTITY_CONFLICT,
+            a007_plate_components.PL038_REFUSAL,
+        )
+    if canonical == a007_pl013_component.MARK:
+        return canonical, {
+            "section": a007_pl013_component.SECTION,
+            "length_mm": float(a007_pl013_component.LENGTH_MM),
+            "quantity": int(a007_pl013_component.QUANTITY),
+            "grade": a007_pl013_component.MATERIAL,
+            "width_mm": float(a007_pl013_component.WIDTH_MM),
+            "thickness_mm": float(a007_pl013_component.THICKNESS_MM),
+            "notes": (
+                a007_pl013_component.NOTE_HOLES,
+                a007_pl013_component.NOTE_CONFLICT,
+            ),
+            "refs": a007_pl013_component.source_refs(),
+            "disclaimer": a007_pl013_component.DISCLAIMER,
+            "project_wide_note": a007_pl013_component.EXTRA_INFO[-1],
+        }
+    if canonical in a007_plate_components.A007_PLATE_ROWS:
+        row = a007_plate_components.A007_PLATE_ROWS[canonical]
+        width, thickness, _family = a007_plate_components.parse_flat_section(
+            row.section)
+        return canonical, {
+            "section": row.section,
+            "length_mm": float(row.length_mm),
+            "quantity": int(row.quantity),
+            "grade": row.grade,
+            "width_mm": float(width),
+            "thickness_mm": float(thickness),
+            "notes": (
+                a007_plate_components.NOTE_HOLES,
+                a007_plate_components.note_conflict(row),
+            ),
+            "refs": a007_plate_components.source_refs(canonical),
+            "disclaimer": a007_plate_components.DISCLAIMER,
+            "project_wide_note": a007_plate_components.PROJECT_WIDE_CONFLICT_NOTE,
+        }
+    known = ", ".join((
+        a007_pl013_component.MARK,
+        *sorted(a007_plate_components.A007_PLATE_ROWS),
+        a007_plate_components.PL038_MARK,
+    ))
+    raise ComponentDrawingBundleRefused(
+        COMPONENT_DRAWING_MARK_NOT_STATED,
+        f"mark {mark!r} is not one of the verified A007 plate rows ({known}); no "
+        "component drawing is produced for a mark the server cannot state.",
+    )
+
+
+def _component_pdf_text(pdf_bytes: bytes) -> str:
+    import io
+
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    return " ".join(
+        " ".join((page.extract_text() or "").split()) for page in reader.pages)
+
+
+def _component_refused(pdf_path: Path, code: str, statement: str) -> None:
+    """Discard a rendered-but-rejected component sheet, then refuse.
+
+    STAGE 51K4 — the artifact is written only after every identity and disclosure check
+    passes; a rejected render leaves no file at the delivered name.
+    """
+    pdf_path.unlink(missing_ok=True)
+    raise ComponentDrawingBundleRefused(code, statement)
+
+
+def build_component_drawing_bundle(
+    project_id: str,
+    mark: str,
+    *,
+    document_id: str,
+    page_number: int,
+    output_dir: str | Path | None = None,
+    project_id_label: str | None = None,
+    repository: Any = None,
+    source_reader: Any = None,
+    date: datetime.date = PILOT_DATE,
+) -> ComponentDrawingBundle:
+    """One verified A007 envelope component, scoped to ONE project source page, or refuse.
+
+    The caller names a MARK, a DOCUMENT and a PAGE. Nothing else is a selector: the
+    document's content hash, drawing number, revision and page count are resolved from the
+    project's own records, and the resolved scope must equal the verified A007 source
+    identity pinned by the component modules. A caller cannot supply a hash as proof.
+
+    SOURCE-BYTE POLICY (Stage 51K4). A component drawing is fabrication-related output, so
+    only a source-byte MATCH may produce one. An unavailable read refuses before the
+    artifact exists; a renderer or verification failure removes the partial sheet. There is
+    no delivered `UNAVAILABLE` component artifact.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        raise ComponentDrawingBundleRefused(
+            SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED,
+            "the component drawing requires a project id; none was supplied.",
+        )
+    if not isinstance(document_id, str) or not document_id.strip():
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_SCOPE_REQUIRED,
+            "a component drawing requires the project document it is scoped to; the "
+            "document is never inferred and a hash is never accepted as identity.",
+        )
+    if (isinstance(page_number, bool) or not isinstance(page_number, int)
+            or page_number < 1):
+        raise ComponentDrawingBundleRefused(
+            SOURCE_SCOPE_PAGE_INVALID,
+            "the scoped page must be a positive integer.",
+        )
+
+    from app.cad_engine import a007_plate_components, a007_pl013_component
+    from app.cad_engine.drawing_dispatch import SinglePartArtifactExpectation
+    from app.cad_engine.drawing_output_verification import (
+        CHECK_PASSED,
+        _single_part_identity_check,
+    )
+    from app.cad_engine.source_byte_identity import (
+        validate_source_byte_identity_block,
+    )
+    from app.drawing_generator.interface import source_references_from_refs
+
+    canonical, definition = _component_definition(mark)
+    if page_number != a007_pl013_component.SOURCE_PAGE:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_PAGE_REFUSED,
+            f"page {page_number} is not the verified A007 source page "
+            f"({a007_pl013_component.SOURCE_PAGE}); the component sheet cites that page "
+            "and a different page is never substituted.",
+        )
+
+    store = repository if repository is not None else default_repository()
+    address = SourceDocumentAddress(
+        document_id=document_id.strip(), page_numbers=(page_number,))
+    try:
+        scope = resolve_source_document_scope(
+            project_id, address,
+            assembly_reference=COMPONENT_DRAWING_ASSEMBLY,
+            repository=store,
+        )
+    except ScheduleScopeRefused as refused:
+        raise ComponentDrawingBundleRefused(
+            refused.code, refused.statement) from None
+
+    # The scope is the SERVER's record. It must be the verified A007 source the modules
+    # cite — not merely "some recorded page that resolved".
+    if (scope.content_sha256 != a007_pl013_component.ASSY_PDF_SHA256
+            or scope.drawing_number.strip().upper()
+            != a007_pl013_component.SOURCE_DRAWING_NUMBER.strip().upper()
+            or str(scope.revision).strip() != a007_pl013_component.SOURCE_REVISION
+            or scope.page_number != a007_pl013_component.SOURCE_PAGE):
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH,
+            "the project's resolved source scope is not the verified A007 source "
+            f"(expected drawing {a007_pl013_component.SOURCE_DRAWING_NUMBER} revision "
+            f"{a007_pl013_component.SOURCE_REVISION} page "
+            f"{a007_pl013_component.SOURCE_PAGE}, content SHA-256 "
+            f"{a007_pl013_component.ASSY_PDF_SHA256}; got drawing "
+            f"{scope.drawing_number!r} revision {scope.revision!r} page "
+            f"{scope.page_number} content SHA-256 {scope.content_sha256!r}); no sheet is "
+            "drawn from a substituted identity.",
+        )
+
+    # A mark is not globally unique. The project's OWN project-wide schedule (every
+    # recorded document, not the selected page alone) must state exactly one trustworthy
+    # row for it, and that row must agree with the module's source-stated values.
+    project_schedule = assembly_schedule_for_project(
+        project_id,
+        COMPONENT_DRAWING_ASSEMBLY,
+        repository=store,
+        section_properties_for=None,
+        grade=None,
+        decisions=default_decisions_for_project(project_id),
+    )
+    matches = [
+        row for row in project_schedule.rows
+        if isinstance(row.mark, str)
+        and row.mark.strip().casefold() == canonical.casefold()
+    ]
+    if len(matches) != 1:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_ROW_MISMATCH,
+            f"the project's recorded schedule states {len(matches)} row(s) for mark "
+            f"{canonical}; exactly one trustworthy row is required and none is chosen "
+            "here.",
+        )
+    settled = matches[0]
+    if not settled.trustworthy:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_ROW_MISMATCH,
+            f"the project's recorded row for {canonical} is not trustworthy"
+            + (f" ({'; '.join(settled.unresolved_conflicts)})"
+               if settled.unresolved_conflicts else "")
+            + "; no component drawing is produced from an unsettled row.",
+        )
+    row_section = settled.approved_section or settled.section
+    if _normalised(row_section) != _normalised(definition["section"]):
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_ROW_MISMATCH,
+            f"the project's recorded section for {canonical} ({row_section!r}) is not "
+            f"the module's source-stated {definition['section']!r}; no sheet is drawn.",
+        )
+    if (settled.length_mm is None
+            or float(settled.length_mm) != definition["length_mm"]):
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_ROW_MISMATCH,
+            f"the project's recorded length for {canonical} ({settled.length_mm!r}) is "
+            f"not the module's source-stated {definition['length_mm']:g} mm; no sheet is "
+            "drawn.",
+        )
+    if settled.quantity != definition["quantity"]:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_ROW_MISMATCH,
+            f"the project's recorded quantity for {canonical} ({settled.quantity!r}) is "
+            f"not the module's source-stated {definition['quantity']}; no quantity is "
+            "reconciled or substituted.",
+        )
+
+    # The last evidence read before any output. A component drawing is fabrication-related
+    # output, so only a MATCH may produce one: an unavailable source-object read is a
+    # REFUSAL before output_dir is created, never a delivered artifact carrying a blocker.
+    try:
+        assert_source_scope_current(project_id, scope, repository=store)
+    except ScheduleScopeRefused as refused:
+        raise ComponentDrawingBundleRefused(
+            refused.code, refused.statement) from None
+    source_byte_identity = check_source_byte_identity(
+        scope,
+        reader=(source_reader if source_reader is not None
+                else default_source_reader),
+    )
+    if source_byte_identity.status != SOURCE_BYTE_MATCH:
+        raise ComponentDrawingBundleRefused(
+            source_byte_identity.refusal_code
+            or SOURCE_DOCUMENT_BYTES_UNAVAILABLE,
+            source_byte_identity.statement,
+        )
+    identity_block = source_byte_identity.manifest_block()
+    valid_block, block_errors = validate_source_byte_identity_block(identity_block)
+    if not valid_block:
+        raise ComponentDrawingBundleRefused(
+            COMPONENT_DRAWING_VERIFICATION_FAILED,
+            "the source-byte identity block did not validate ("
+            + "; ".join(block_errors) + "); no component artifact is released.",
+        )
+
+    output_dir = Path(output_dir) if output_dir is not None else Path(
+        tempfile.mkdtemp(prefix="steelspec-component-drawing-")
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    pdf_filename = f"{canonical}-component.pdf"
+    pdf_path = output_dir / pdf_filename
+
+    try:
+        if canonical == a007_pl013_component.MARK:
+            artifact = a007_pl013_component.render_component(pdf_path, date=date)
+        else:
+            artifact = a007_plate_components.render_component(
+                canonical, pdf_path, date=date)
+    except BaseException:
+        _discard([pdf_path])
+        raise
+
+    # The module's OWN record must describe the module's source row, and the file's
+    # bytes must be the bytes the module hashed. A swapped or substituted artifact is a
+    # server fault, never a delivery.
+    if (artifact.mark != canonical
+            or _normalised(artifact.section) != _normalised(definition["section"])
+            or float(artifact.length_mm) != definition["length_mm"]
+            or int(artifact.quantity) != definition["quantity"]
+            or float(artifact.width_mm) != definition["width_mm"]
+            or float(artifact.thickness_mm) != definition["thickness_mm"]
+            or artifact.source_document_sha256 != a007_pl013_component.ASSY_PDF_SHA256):
+        _component_refused(
+            pdf_path,
+            COMPONENT_DRAWING_SOURCE_IDENTITY_MISMATCH,
+            "the generated artifact's own identity record does not match the verified "
+            "A007 module row; no artifact is released.",
+        )
+    pdf_bytes = pdf_path.read_bytes()
+    artifact_sha256 = _sha256(pdf_bytes)
+    if artifact_sha256 != artifact.sha256:
+        _component_refused(
+            pdf_path,
+            COMPONENT_DRAWING_VERIFICATION_FAILED,
+            "the delivered bytes do not hash to the artifact's recorded SHA-256; no "
+            "artifact is released.",
+        )
+
+    expectation = SinglePartArtifactExpectation(
+        path=pdf_path,
+        piece_mark=canonical,
+        section=definition["section"],
+        length_mm=definition["length_mm"],
+        quantity=definition["quantity"],
+        plate_detail_required=True,
+        plate_dimensions_mm=(
+            definition["width_mm"],
+            definition["length_mm"],
+            definition["thickness_mm"],
+        ),
+        plate_holes_not_stated=True,
+        plate_incomplete_notes=definition["notes"],
+        source_references=source_references_from_refs(definition["refs"]),
+        source_document_sha256=a007_pl013_component.ASSY_PDF_SHA256,
+    )
+    check = _single_part_identity_check(pdf_path, expectation)
+    if check.status != CHECK_PASSED:
+        _component_refused(
+            pdf_path,
+            COMPONENT_DRAWING_VERIFICATION_FAILED,
+            f"the component sheet did not pass the existing single-part identity check "
+            f"({check.detail}); no artifact is released.",
+        )
+
+    # Re-read the DELIVERED text and require the disclosures themselves, not merely that
+    # the checker was given note strings. This also refuses any hole/pattern or release
+    # claim that must never appear on an incomplete envelope sheet.
+    text = _component_pdf_text(pdf_bytes)
+    missing = [fragment for fragment in _COMPONENT_REQUIRED_TEXT
+               if fragment not in text]
+    forbidden = [fragment for fragment in _COMPONENT_FORBIDDEN_TEXT
+                 if fragment in text]
+    if missing or forbidden:
+        _component_refused(
+            pdf_path,
+            COMPONENT_DRAWING_VERIFICATION_FAILED,
+            "the delivered component sheet does not carry its required disclosures"
+            + (f" (missing: {missing})" if missing else "")
+            + (f" (forbidden: {forbidden})" if forbidden else "")
+            + "; no artifact is released.",
+        )
+
+    limitations = [
+        COMPONENT_DRAWING_STATUS_STATEMENT,
+        "The source states the envelope only: no hole, cut, chamfer, bend, datum, "
+        "placement, contact face or weld is established.",
+        "The 22 mm (A007 p7) and 14 mm (component sheet) hole notes are NOT reconciled; "
+        "no diameter is chosen and no hole is drawn.",
+        "The artifact was checked for identity and disclosure TEXT PRESENCE only; no "
+        "dimension, geometry or engineering correctness was measured.",
+        "Source byte identity: " + source_byte_identity.statement,
+        "Engineering approval and fabrication readiness are NOT granted; project-wide "
+        "acceptance is NOT granted.",
+    ]
+    blocked_items: list[dict[str, Any]] = [
+        {
+            "code": "HOLES_NOT_ESTABLISHED",
+            "detail": definition["notes"][0],
+        },
+        {
+            "code": "HOLE_NOTE_CONFLICT",
+            "detail": definition["notes"][1],
+        },
+        {
+            "code": ENGINEERING_VERIFICATION_NOT_PERFORMED,
+            "detail": "no engineering or dimensional verification was performed; the "
+                      "existing single-part check proves identity-text presence only.",
+        },
+        {
+            "code": FABRICATION_READY_NOT_CLAIMED,
+            "detail": "incomplete component demonstrator — never READY and never "
+                      "fabrication-ready.",
+        },
+        {
+            "code": "PROJECT_WIDE_ACCEPTANCE_NOT_GRANTED",
+            "detail": "this artifact releases nothing outside the named source page.",
+        },
+    ]
+    blocked_items.sort(key=lambda item: item["code"])
+
+    manifest: dict[str, Any] = {
+        "schema": COMPONENT_DRAWING_SCHEMA,
+        "status": COMPONENT_DRAWING_STATUS_INCOMPLETE,
+        "status_meaning": COMPONENT_DRAWING_STATUS_STATEMENT,
+        "project_id": project_id,
+        "project_id_label": project_id_label or project_id,
+        "assembly_reference": COMPONENT_DRAWING_ASSEMBLY,
+        "component": {
+            "mark": canonical,
+            "section": definition["section"],
+            "grade": definition["grade"],
+            "length_mm": definition["length_mm"],
+            "quantity": definition["quantity"],
+            "width_mm": definition["width_mm"],
+            "thickness_mm": definition["thickness_mm"],
+            "drawing_number": f"{COMPONENT_DRAWING_ASSEMBLY}-{canonical}",
+            "revision": "A",
+        },
+        "source": {
+            "document_id": scope.document_id,
+            "content_sha256": scope.content_sha256,
+            "sha_algorithm": "sha256",
+            "drawing_id": scope.drawing_id,
+            "drawing_set_id": scope.drawing_set_id,
+            "drawing_number": scope.drawing_number,
+            "revision": scope.revision,
+            "page_number": scope.page_number,
+            "page_numbers": list(scope.page_numbers),
+            "page_count": scope.page_count,
+            "selected_drawing_id": scope.selected_drawing_id,
+            "evidence_fingerprint": scope.evidence_fingerprint,
+        },
+        "project_wide": {
+            "assembly_reference": COMPONENT_DRAWING_ASSEMBLY,
+            "state": project_schedule.state,
+            "acceptance": False,
+            "sheet_disclosure": definition["project_wide_note"],
+            "note": "The sheet prints the verified A007 package-wide conflict "
+                    "disclosure. The project's composed state at delivery is recorded "
+                    "separately; this artifact releases nothing project-wide.",
+        },
+        "source_byte_identity": identity_block,
+        "artifacts": [
+            {
+                "filename": pdf_filename,
+                "artifact_kind": "SINGLE_PART",
+                "mark": canonical,
+                "sha256": artifact_sha256,
+            },
+        ],
+        "verification": {
+            "status": COMPONENT_DRAWING_VERIFICATION_IDENTITY_TEXT_PRESENT,
+            "geometry_verified": False,
+            "dimensional_verification": "NOT_PERFORMED",
+            "engineering_verified": False,
+            "artifact_sha256_matches_delivered_bytes": True,
+            "checks": [
+                {"code": check.code, "status": check.status},
+            ],
+            "statement": "Identity and disclosure text presence only; no dimension, "
+                         "geometry or engineering correctness was verified.",
+        },
+        "incomplete": {
+            "holes_drawn": False,
+            "hole_diameter_chosen": False,
+            "notes": list(definition["notes"]),
+            "omitted_features_are_not_absent_features": True,
+            "disclaimer": definition["disclaimer"],
+        },
+        "blocked_items": blocked_items,
+        "limitations": limitations,
+        "status_flags": {
+            "complete": False,
+            "geometry_verified": False,
+            "seven_ag_verified": False,
+            "source_authenticity": "SOURCE_AUTHENTICITY_NOT_VERIFIED",
+            "engineering_approved": False,
+            "fabrication_ready": False,
+            "project_wide_acceptance": False,
+        },
+        "engineering_approved": False,
+        "fabrication_ready": False,
+    }
+    manifest_bytes = (
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+
+    manifest_filename = f"{canonical}-component-manifest.json"
+    zip_bytes = _deterministic_zip([
+        (pdf_filename, pdf_bytes),
+        (manifest_filename, manifest_bytes),
+    ])
+    return ComponentDrawingBundle(
+        status=COMPONENT_DRAWING_STATUS_INCOMPLETE,
+        project_id=project_id,
+        project_id_label=manifest["project_id_label"],
+        mark=canonical,
+        section=definition["section"],
+        length_mm=definition["length_mm"],
+        quantity=definition["quantity"],
+        artifacts=(PackageArtifact(
+            filename=pdf_filename,
+            sha256=artifact_sha256,
+            artifact_kind="SINGLE_PART",
+            mark=canonical,
+        ),),
+        manifest=manifest,
+        manifest_bytes=manifest_bytes,
+        zip_bytes=zip_bytes,
+        zip_filename=f"{canonical}-component.zip",
+        source_byte_identity=identity_block,
+        output_dir=output_dir,
+    )

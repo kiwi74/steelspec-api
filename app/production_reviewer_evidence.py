@@ -2,9 +2,10 @@
 
 WHAT THIS IS
 ============
-One read-only page that lets an authenticated project owner see, for their own project,
-exactly what SteelSpec holds about each connection's members and each connection's review
-requirements, and — just as plainly — what it does NOT hold. It is written for one real
+One read-only page that lets an authenticated SteelSpec workspace member see, for any
+project, exactly what SteelSpec holds about each connection's members and each connection's
+review requirements, and — just as plainly — what it does NOT hold. M1.1.1 removed the
+owner-only project check; the page itself reads and derives nothing new. It is written for one real
 connection (Selby Square page 5, VIEW B-B: `005`, `PL018`, `PL032`, `PL025`) and is general
 over any project the same composition can reconstruct.
 

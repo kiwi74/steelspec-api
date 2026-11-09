@@ -40,6 +40,7 @@ from app.cad_engine.exception_resolution import (
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_PLATE_VALUE,
     TASK_PROVIDE_CONNECTION_IDENTITY,
 )
@@ -86,12 +87,23 @@ FORBIDDEN_ACTION_PHRASES = (
 @pytest.fixture()
 def real_app(monkeypatch):
     """The REAL application object (app.main:app), imported under the test
-    configuration boundary. Teardown removes everything this import added
-    to sys.modules, so the pre-existing smoke-import failures keep failing
-    for exactly the same reason as before 7AO."""
+    configuration boundary.
+
+    7K-G: the legacy review UI is now mounted only when a deployment explicitly opts in, so
+    this file — which exists to prove the mount — states the opt-in itself. It must be set
+    BEFORE `app.main` is imported, because the mount decision is made at import time.
+
+    The eviction below is deliberately left as it was for 7AO: only the modules THIS import
+    added are removed again. Evicting the modules that were already present would look
+    tidier and would break the file — `app.review_ui.session` is imported at module level
+    here and the `sequence` fixture binds the workflow through THAT object, so a second
+    copy of the session module would leave the mounted application reading an unbound
+    session and every assertion below would be made against the "nothing is bound" page.
+    """
     before = set(sys.modules)
     monkeypatch.setenv("SUPABASE_URL", TEST_SUPABASE_URL)
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", TEST_SERVICE_ROLE_MARKER)
+    monkeypatch.setenv("REVIEW_UI_ENABLED", "true")
     main = importlib.import_module("app.main")
     yield main.app
     for name in set(sys.modules) - before:
@@ -138,6 +150,35 @@ def failures(tmp_path_factory):
 # Form plumbing — the same genuine human-supplied payloads as 7AI/7AN,
 # encoded exactly as the UI's own inputs expect.
 # =============================================================================
+# --------------------------------------------------------------------------------------
+# STAGE 7J-C — the ONE project coordinate frame in force for these tests.
+#
+# A reviewed location is bound to the frame in force, so a location answer names it. The frame
+# read is stubbed here: no database and no live frame store is touched.
+# --------------------------------------------------------------------------------------
+LOCATION_FRAME_ID = "Stage7J-C-F1"
+
+
+def _declared_frame_row(project_id):
+    return {
+        "id": LOCATION_FRAME_ID, "project_id": project_id, "frame_revision": 1,
+        "name": "Site grid frame", "origin_description": "grid A/1 at finished floor",
+        "x_axis_description": "east", "y_axis_description": "north",
+        "z_axis_description": "up", "units": "mm", "rotation_units": "degrees",
+        "handedness": "RIGHT_HANDED", "rationale": "site datum", "declared_by": "reviewer",
+        "current": True, "recorded_at": "2026-10-13",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _one_declared_project_frame(monkeypatch):
+    from app.cad_engine import connection_locations
+    monkeypatch.setattr(
+        connection_locations, "current_frame_rows_for_project",
+        lambda project_id, *, client=None: (_declared_frame_row(project_id),),
+    )
+
+
 def _encode_task(task, package_id):
     names = render_module.task_input_names(task)
     value = HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE[task.task_type]
@@ -152,13 +193,24 @@ def _encode_task(task, package_id):
                 f"{a['member_mark']}|{a['surface_reference']}" for a in attachments
             ),
         }
-    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE, ANSWER_LOCATION_VALUE):
+    if task.answer_type == ANSWER_LOCATION_VALUE:
+        # STAGE 7J-C: the page shows the frame in force and carries its identity back.
+        return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items()),
+                render_module.location_frame_input_name(task): LOCATION_FRAME_ID}
+    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE):
         return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items())}
     if task.answer_type in (ANSWER_APPROVE_REVIEW, ANSWER_ACKNOWLEDGMENT):
         return {names[0]: ""}
     if task.answer_type == ANSWER_ATTACHMENTS_VALUE:
         return {names[0]: "\n".join(
             f"{a['member_mark']}|{a['surface_reference']}" for a in value
+        )}
+    if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+        # The UI gathers this one as one member per line, `member_mark|length_mm` — the
+        # same textarea shape ANSWER_ATTACHMENTS_VALUE already uses. The status is not
+        # typed: `confirmed` is the only status the answer records.
+        return {names[0]: "\n".join(
+            f"{mark}|{entry['length_mm']}" for mark, entry in value.items()
         )}
     return {names[0]: value}
 
@@ -242,7 +294,7 @@ class TestRealArklesThroughMountedApp:
         detail = client.get("/review/connections/RP-0001").text
         for code in ARKLES_BLOCKER_CODES:
             assert code in detail
-        assert f"source drawing {SOURCE_DRAWING_ID}; page 7" in detail
+        assert f"source drawing {SOURCE_DRAWING_ID}; drawing number 41; page 7" in detail
         assert "'M12'" in detail and "Ø" not in detail
         assert all(f"RP-0001-T0{i}" in detail for i in range(1, 9))
         assert "answer type MEMBER_POSITION_ATTACHMENTS" in detail
@@ -484,6 +536,10 @@ def test_application_imports_and_mounts_in_a_clean_interpreter():
         "import os\n"
         f"os.environ['SUPABASE_URL'] = {TEST_SUPABASE_URL!r}\n"
         f"os.environ['SUPABASE_SERVICE_ROLE_KEY'] = {TEST_SERVICE_ROLE_MARKER!r}\n"
+        # 7K-G — the mount is an explicit opt-in, so the proof that the application
+        # imports AND mounts must state the opt-in; without it this asserts the gate
+        # rather than the mount.
+        "os.environ['REVIEW_UI_ENABLED'] = 'true'\n"
         "from app.main import app\n"
         "paths = {r.path for r in app.routes}\n"
         "assert '/health' in paths\n"

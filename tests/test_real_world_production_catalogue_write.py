@@ -1553,7 +1553,7 @@ class TestMutationNonVacuity:
         re-reading the genuine production tables after they have run."""
         assert dict(production.sections.CAD_FAMILY_PROJECTION) == {
             SOURCE_FAMILY_FLAT: CAD_FAMILY_FL}
-        assert production.sections.cad_family_for("UC") is None
+        assert production.sections.cad_family_for("CHS") is None
         assert len(post_rows) == POST_WRITE_ROW_COUNT
 
 

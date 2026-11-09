@@ -51,6 +51,10 @@ from tests.test_real_world_m5a_bolt_callout_production import (
     _Matcher,
     _build as _m5a_build,
 )
+from tests.m8g_synthetic_schedule import (
+    schedule_provider,
+    synthetic_schedule,
+)
 from tests.test_real_world_m8d_placement_production_acceptance import (
     ASSEMBLY_ID,
     INSTANCE,
@@ -228,6 +232,10 @@ def test_a_prior_verified_placement_is_collected_with_its_own_rows(
     monkeypatch.setattr(
         resolution, "download_connection_artifact",
         lambda **kwargs: (local, sha))
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     resolved = _fake_resolved(
         connections=(_connection("RP-0001"),),
         records=(_record({"placement_artifact": entry}),),
@@ -276,6 +284,10 @@ def test_two_included_connections_are_accounted_for_independently(
     monkeypatch.setattr(
         resolution, "download_connection_artifact",
         lambda **kwargs: (local, sha))
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     resolved = _fake_resolved(
         connections=(_connection("RP-0001"), _connection("RP-0002")),
         records=(_record({"placement_artifact": entry}), _record(None)),
@@ -317,6 +329,10 @@ def test_a_tampered_recorded_artifact_blocks(monkeypatch, tmp_path):
     monkeypatch.setattr(
         resolution, "download_connection_artifact",
         lambda **kwargs: (local, entry["sha256"]))
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     resolved = _fake_resolved(
         connections=(_connection("RP-0001"),),
         records=(_record({"placement_artifact": entry}),),
@@ -546,6 +562,11 @@ def _install_replay_seams(monkeypatch, workflow0, store, artifacts):
             source_disagreements_by_package_id={}, capture_run_ids=(),
             agreements=())
 
+    # M8G — explicit test membership for the synthetic assembly used by this route test.
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     monkeypatch.setattr(resolution, "_review_store", lambda: store)
     monkeypatch.setattr(
         resolution, "instance_for_resolution",

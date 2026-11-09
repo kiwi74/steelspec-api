@@ -377,7 +377,7 @@ class TestTheMappingItself:
         """
         assert SOURCE_FAMILY_FLAT not in production.sections.PROFILE_BUILDERS
         assert sorted(production.sections.PROFILE_BUILDERS) == [
-            "EA", "FL", "PFC", "PL", "RHS", "SHS", "UB"
+            "EA", "FL", "PFC", "PL", "RHS", "SHS", "UB", "UC"
         ]
 
     def test_the_flat_projection_lands_on_the_existing_plate_builder(self, production):
@@ -386,7 +386,7 @@ class TestTheMappingItself:
                 is sections.build_plate_profile)
         assert sections.PROFILE_BUILDERS["FL"] is sections.PROFILE_BUILDERS["PL"]
 
-    @pytest.mark.parametrize("value", [None, "", "flat", "Flat", "UC", "CHS", "UA",
+    @pytest.mark.parametrize("value", [None, "", "flat", "Flat", "CHS", "UA",
                                        "OTHER", "PL ", " KNOWN", 7, 7.0, True,
                                        ("FLAT",), ["FLAT"], {"family": "FLAT"}])
     def test_anything_else_fails_closed(self, production, value):
@@ -582,7 +582,7 @@ class TestRefusals:
         assert "FL" not in sections.CAD_FAMILY_PROJECTION
         assert sections.cad_family_for("FL") == "FL"
 
-    @pytest.mark.parametrize("family", ["UC", "CHS", "UA", "OTHER", "UB2", "FLAT ",
+    @pytest.mark.parametrize("family", ["CHS", "UA", "OTHER", "UB2", "FLAT ",
                                         "flat", "FLATX", ""])
     def test_case_j_any_other_family_fails_closed(self, production, family):
         """
@@ -765,7 +765,7 @@ class TestSourceFamilyIntegrity:
         assert geometry.section_family == SOURCE_FAMILY_FLAT  # the family decided, not the name
 
         # a name that merely ENDS in FL does not make a family admissible
-        assert sections.cad_family_for("UC") is None
+        assert sections.cad_family_for("CHS") is None
         assert sections.cad_family_for("91X10FL") is None
 
 
@@ -896,7 +896,7 @@ class TestTheActivationRoute:
         """
         sections = production.sections
         # (a) a section NAME ending in / containing "FL" is not an input at all
-        assert sections.cad_family_for("UC") is None
+        assert sections.cad_family_for("CHS") is None
         assert sections.cad_family_for("91X10FL") is None
         assert sections.cad_family_for("250X90PFC") is None
         # (b) geometry is not an input — the function takes one argument only
@@ -1026,7 +1026,9 @@ class TestTheActivationRoute:
             if "cad_family_for(" in text:
                 callers.append(path.relative_to(REPO_ROOT).as_posix())
         assert callers == [
+            "app/cad_engine/drawing_dispatch.py",
             "app/cad_engine/interface.py",
+            "app/cad_engine/member_face_holes.py",
             "app/cad_engine/real_member_adapter.py",
             "app/cad_engine/sections.py",  # its own definition
         ], callers
@@ -1319,7 +1321,7 @@ class TestMutationNonVacuity:
         sections = production.sections
         assert dict(sections.CAD_FAMILY_PROJECTION) == {SOURCE_FAMILY_FLAT: CAD_FAMILY_FL}
         assert SOURCE_FAMILY_FLAT not in sections.PROFILE_BUILDERS
-        assert sections.cad_family_for("UC") is None
+        assert sections.cad_family_for("CHS") is None
 
 
 # ===========================================================================

@@ -158,7 +158,7 @@ PRODUCTION_MATCHER = coverage.PRODUCTION_MATCHER
 # read only. Its digest is pinned by the accepted E1 tests; this audit refuses to
 # cite a catalogue that has moved.
 LOCAL_CATALOGUE_MODULE = "app.engineering_data.section_catalogue"
-LOCAL_CATALOGUE_DIGEST = "7f9a08b3167ff8d4ddada10f807d5b5874337ef76e6b8baaaf5dab9dd3c7652c"
+LOCAL_CATALOGUE_DIGEST = "f1b18777234252da41120084d289d0244cca1e5481969778756faf2a292f9948"
 
 # The E1 source-of-truth boundary, which already keeps the two 250-class PFC
 # records distinct and is therefore the repository's own record of the conflict
@@ -2313,7 +2313,7 @@ class TestTheAuditIsReadOnly:
     def test_the_local_catalogue_is_the_accepted_one(self, modules, audit):
         assert modules.local_catalogue.CATALOGUE_DIGEST == LOCAL_CATALOGUE_DIGEST
         assert audit.catalogue_digest == LOCAL_CATALOGUE_DIGEST
-        assert len(modules.local_catalogue.CATALOGUE) == 32
+        assert len(modules.local_catalogue.CATALOGUE) == 35
 
     def test_no_catalogue_row_is_added_by_this_audit(self, audit, live_rows):
         assert audit.live_row_count == SNAPSHOT_ROW_COUNT == len(live_rows)

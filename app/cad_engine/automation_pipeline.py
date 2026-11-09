@@ -105,6 +105,7 @@ from app.cad_engine.interface import generate_geometry
 from app.cad_engine.placement import MemberPlacement, place_member_geometry
 from app.cad_engine.plate_joint_readiness import (
     JointDecisionRead,
+    is_plate_family,
     joint_readiness,
     plate_marks_in_connection,
 )
@@ -117,6 +118,7 @@ from app.cad_engine.reviewed_connection_assembly import (
 from app.cad_engine.reviewed_connection_attachment import reviewed_connection_detail_to_attachments
 from app.cad_engine.reviewed_connection_specification import (
     GEOMETRY_PATH_BY_CONNECTION_TYPE,
+    PLATE_ORIENTATION_FACE,
     REVIEWED_CONNECTION_TYPES,
     ReviewedConnectionSpecification,
 )
@@ -412,6 +414,8 @@ def _with_reviewed_member_values(
     *,
     reviewed_statuses: Mapping[str, str],
     reviewed_lengths: Mapping[str, float],
+    reviewed_plate_orientation: str | None = None,
+    plate_mark: str | None = None,
 ) -> dict[str, object]:
     """A COPY of one member row with this connection's reviewed member values overlaid.
 
@@ -425,6 +429,12 @@ def _with_reviewed_member_values(
     caller's mapping is never mutated — the row handed to the adapter is a different
     object, so a failure downstream cannot have edited the evidence.
 
+    `reviewed_plate_orientation` (N1) is the reviewed FACE statement, and `plate_mark` is
+    the ONE member it names. The value is applied only when this row IS that mark, so no
+    caller can apply it to a member the reviewer did not identify; the pipeline's
+    applicability check additionally refuses a mark the connection does not join or a
+    family that is not a plate.
+
     It does NOT decide whether the result is usable. `real_member_to_validated_member`
     still refuses a row with no trustworthy length and still refuses a `review_required`
     status, and it remains the only thing that does — so a connection whose members were
@@ -435,6 +445,9 @@ def _with_reviewed_member_values(
         overlaid["review_status"] = reviewed_statuses[mark]
     if mark in reviewed_lengths:
         overlaid["length_mm"] = reviewed_lengths[mark]
+    if reviewed_plate_orientation is not None and plate_mark is not None \
+            and mark == plate_mark:
+        overlaid["plate_orientation"] = reviewed_plate_orientation
     return overlaid
 
 
@@ -497,6 +510,62 @@ def _plate_joint_failure(
                 PIPELINE_STAGE_PLATE_JOINT, readiness.blockers[0],
                 f"plate {plate!r}: {readiness.note}",
             )
+    return None
+
+
+def _plate_orientation_failure(
+    marks: Sequence[str],
+    rows: Mapping[str, Mapping[str, object]],
+    section_matcher: object,
+    specification: ReviewedConnectionSpecification,
+) -> AutomationValidationFailure | None:
+    """The reviewed plate-orientation gate, or None when no orientation was stated.
+
+    N1. `plate_orientation='FACE'` is a statement about ONE identified plate member: the
+    plate is mounted perpendicular to the connection axis, its broad face against the
+    member end. The value is refused when it names no connected member or names a member
+    the catalogue does not classify as a plate — the orientation is never applied to a
+    member the reviewer did not identify, and never interpreted for a non-plate.
+
+    Absence is the existing longitudinal build and returns None without reading anything:
+    a connection whose reviewer said nothing keeps its previous behaviour exactly.
+    """
+    orientation = getattr(specification, "plate_orientation", None)
+    if orientation is None:
+        return None
+    if orientation != PLATE_ORIENTATION_FACE:
+        return AutomationValidationFailure(
+            PIPELINE_STAGE_MEMBER_CONTEXT, PIPELINE_GAP_ERROR_CODE,
+            f"the reviewed specification states plate_orientation {orientation!r}; only "
+            f"{PLATE_ORIENTATION_FACE!r} is supported, and the longitudinal build is the "
+            "ABSENT value. Nothing is reinterpreted.",
+        )
+    plate_mark = getattr(specification, "plate_mark", None)
+    if not isinstance(plate_mark, str) or plate_mark not in marks:
+        return AutomationValidationFailure(
+            PIPELINE_STAGE_MEMBER_CONTEXT, PIPELINE_GAP_ERROR_CODE,
+            f"the reviewed plate orientation names {plate_mark!r}, which is not a connected "
+            f"member of this connection ({list(marks)!r}). The orientation is never applied "
+            "to a member the connection does not join.",
+        )
+    if section_matcher is None:
+        return AutomationValidationFailure(
+            PIPELINE_STAGE_MEMBER_CONTEXT, PIPELINE_GAP_ERROR_CODE,
+            f"the reviewed plate orientation names member {plate_mark!r}, but no section "
+            "matcher was supplied, so its catalogue family cannot be determined. A face-on "
+            "plate statement is refused rather than assumed.",
+        )
+    row = rows.get(plate_mark) or {}
+    token = row.get("section_name") or row.get("section")
+    matched = section_matcher.match(token) if isinstance(token, str) and token.strip() else None
+    family = (matched or {}).get("family") if isinstance(matched, Mapping) else None
+    if not is_plate_family(family):
+        return AutomationValidationFailure(
+            PIPELINE_STAGE_MEMBER_CONTEXT, PIPELINE_GAP_ERROR_CODE,
+            f"the reviewed plate orientation names member {plate_mark!r}, whose catalogue "
+            f"family {family!r} is not a plate family. A face-on plate statement is only "
+            "meaningful for a plate member.",
+        )
     return None
 
 
@@ -872,6 +941,15 @@ def evaluate_reviewed_connection_for_automation(
     if joint_failure is not None:
         return conclude(False, failure=joint_failure)
 
+    # 3c. THE REVIEWED PLATE ORIENTATION — a FACE statement is applied only to the one
+    # plate member the reviewer identified. The check is here, before any geometry, so a
+    # value whose mark is not a connected plate-family member fails closed instead of
+    # being silently ignored or applied to the wrong member.
+    orientation_failure = _plate_orientation_failure(
+        marks, rows, section_matcher, specification)
+    if orientation_failure is not None:
+        return conclude(False, failure=orientation_failure)
+
     # 4. The member pair via the existing 7A adapter + generate_geometry() + 7I placement.
     placed_members = []
     for mark in marks:
@@ -891,6 +969,11 @@ def evaluate_reviewed_connection_for_automation(
             row, mark,
             reviewed_statuses=specification.member_statuses,
             reviewed_lengths=specification.member_lengths,
+            # N1 — the FACE statement is applied only when this row IS the connection's
+            # reviewed plate mark. The applicability check above has already refused a
+            # mark this connection does not join or a family that is not a plate.
+            reviewed_plate_orientation=specification.plate_orientation,
+            plate_mark=specification.plate_mark,
         )
         validated_member, failure = _attempt(
             PIPELINE_STAGE_MEMBER, lambda row=row: real_member_to_validated_member(row, section_matcher),

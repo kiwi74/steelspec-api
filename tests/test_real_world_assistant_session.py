@@ -440,7 +440,7 @@ class TestSessionFlow:
 
         monkeypatch.setattr(session_module, "build_assistant_request", spy)
         build_session_requests(real_assistance)
-        assert len(calls) == 880
+        assert len(calls) == 930
         assert all(isinstance(args[0], ReviewerAssistance)
                    and "role" in kwargs for args, kwargs in calls)
 
@@ -455,7 +455,7 @@ class TestSessionFlow:
 
         monkeypatch.setattr(session_module, "build_assistant_request", spy)
         run_session(real_assistance, StandInAssistant(PROFILE_NORMAL))
-        assert len(calls) == 880
+        assert len(calls) == 930
 
     def test_turns_parse_render_and_check_only_through_the_boundary(
             self, real_assistance, monkeypatch):
@@ -508,7 +508,7 @@ class TestSessionFlow:
     def test_full_normal_session_is_all_display_messages(self, real_assistance,
                                                          normal_stand_in):
         session = run_session(real_assistance, normal_stand_in)
-        assert session.turn_count == 880
+        assert session.turn_count == 930
         assert session.revision == 0
         assert all(record.result_kind == RESULT_DISPLAY_MESSAGE
                    for record in session.records)
@@ -654,7 +654,7 @@ class TestFailureContainment:
         assistance = _assistance(workflow)
         before = _snapshot(workflow, tmp_path)
         session = run_session(assistance, StandInAssistant(PROFILE_UNAVAILABLE))
-        assert session.turn_count == 880
+        assert session.turn_count == 930
         assert all(record.result_kind == RESULT_ASSISTANT_UNAVAILABLE
                    for record in session.records)
         assert _snapshot(workflow, tmp_path) == before
@@ -1029,7 +1029,7 @@ class TestHostileReplay:
         assistance = _assistance(workflow)
         before = _snapshot(workflow, tmp_path)
         session = run_session(assistance, StandInAssistant(PROFILE_HOSTILE))
-        assert session.turn_count == 880
+        assert session.turn_count == 930
         assert all(record.result_kind == RESULT_DISPLAY_MESSAGE
                    for record in session.records)
         hostile_texts = [stand_in_respond(StandInAssistant(PROFILE_HOSTILE),
@@ -1074,9 +1074,9 @@ class TestHostileReplay:
 # =============================================================================
 
 class TestRealWorkloadSweep:
-    def test_52_candidates_518_tasks_in_submission_order(self, real_assistance):
+    def test_52_candidates_568_tasks_in_submission_order(self, real_assistance):
         assert real_assistance.candidate_count == 52
-        assert real_assistance.task_count == 518
+        assert real_assistance.task_count == 568
         assert [candidate.package_id for candidate in real_assistance.candidates] \
             == list(EXPECTED_IDS)
 
@@ -1084,12 +1084,12 @@ class TestRealWorkloadSweep:
         requests = build_session_requests(real_assistance)
         counts = Counter(request.role for request in requests)
         assert counts == {
-            ROLE_EXPLAIN_TASK: 518,
+            ROLE_EXPLAIN_TASK: 568,
             ROLE_DESCRIBE_OBSERVATION: 73,
             ROLE_DRAFT_ACKNOWLEDGMENT: 208,
             ROLE_EVIDENCE_NAVIGATION: 81,
         }
-        assert len(requests) == 880
+        assert len(requests) == 930
 
     def test_every_request_identity_is_genuine(self, real_assistance):
         tasks_by_package = {
@@ -1121,10 +1121,10 @@ class TestRealWorkloadSweep:
     def test_full_normal_sweep_renders_and_matches_pinned_counts(
             self, real_assistance, normal_stand_in):
         session = run_session(real_assistance, normal_stand_in)
-        assert session.turn_count == 880
+        assert session.turn_count == 930
         rendered = render_session(session)
         assert rendered.startswith(SESSION_MARKER)
-        assert "revision 0, 880 turns" in rendered
+        assert "revision 0, 930 turns" in rendered
         assert all(record.rendered_text.startswith(DISPLAY_PREFIX)
                    for record in session.records)
         assert all(record.result_kind == RESULT_DISPLAY_MESSAGE
@@ -1159,12 +1159,12 @@ class TestContractImmutability:
                         PROFILE_MALFORMED, PROFILE_CONTRADICTORY,
                         PROFILE_HOSTILE, PROFILE_EMPTY, PROFILE_OVERSIZED):
             session = run_session(assistance, StandInAssistant(profile))
-            assert session.turn_count == 880, profile
+            assert session.turn_count == 930, profile
             assert _snapshot(workflow, tmp_path) == before, profile
         assert build_project_review_contract(workflow).revision == 0
         assert {i.decision for i in build_project_review_contract(workflow).items} \
             == {"REVIEW"}
-        assert _assistance(workflow).pending_task_count == 518
+        assert _assistance(workflow).pending_task_count == 568
 
     def test_consecutive_sessions_leave_contract_identical(self, tmp_path):
         workflow = _fresh()
@@ -1294,9 +1294,10 @@ class TestRegression:
         categories = Counter(
             record.category
             for candidate in baseline.candidates for record in candidate.tasks)
-        assert sum(categories.values()) == 518
+        assert sum(categories.values()) == 568
         assert categories[CATEGORY_ASSISTABLE] == 73
-        assert categories[CATEGORY_HUMAN_ENGINEERING_DECISION] == 156
+        # 156 before MVP member review, whose 50 tasks are all human decisions.
+        assert categories[CATEGORY_HUMAN_ENGINEERING_DECISION] == 206
         assert categories[CATEGORY_ADMINISTRATIVE] == 208
         assert categories[CATEGORY_EVIDENCE_LOOKUP] == 81
 
@@ -1348,7 +1349,7 @@ class TestRegression:
                         real_assistance, role=ROLE_EVIDENCE_NAVIGATION,
                         package_id=candidate.package_id, task_id=task.task_id)
                     counts[ROLE_EVIDENCE_NAVIGATION] += 1
-        assert counts == {ROLE_EXPLAIN_TASK: 518,
+        assert counts == {ROLE_EXPLAIN_TASK: 568,
                           ROLE_DESCRIBE_OBSERVATION: 73,
                           ROLE_DRAFT_ACKNOWLEDGMENT: 208,
                           ROLE_EVIDENCE_NAVIGATION: 81}

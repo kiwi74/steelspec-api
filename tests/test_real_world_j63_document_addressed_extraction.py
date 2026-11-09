@@ -415,7 +415,9 @@ class TestATheSingleDocumentProjectIsUnchanged:
         name, args, kwargs = http.only()
         assert name == "run_extraction"
         assert args == (PROJECT_ONE, PATH_A, "PDF", store_user(http))
-        assert kwargs == {}
+        # Stage 51K3 carries the addressed document id beside the unchanged positional
+        # arguments. For an omitted request it is None — the pre-J63 source, unchanged.
+        assert kwargs == {"document_id": None}
 
     def test_an_empty_body_is_the_request(self, http):
         """`{}` says what an absent body says: this caller names no document."""
@@ -548,9 +550,18 @@ class TestBAnAddressedDocumentResolves:
         a change that started consulting one would land here.
         """
         tree = ast.parse(SOURCE_PATH.read_text(encoding="utf-8"))
+        # The ADDRESS RESOLUTION is the boundary pinned here. Stage 51K3 adds a separate
+        # execution-seam verifier (`verify_source_bytes_for_document`) that reads the
+        # document's hash and page count; it is not the address boundary and does not
+        # change what an address consults.
+        resolver = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "resolve_extraction_source"
+        )
         keys = {
             node.args[0].value
-            for node in ast.walk(tree)
+            for node in ast.walk(resolver)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr == "get" and node.args
             and isinstance(node.args[0], ast.Constant)
@@ -1156,22 +1167,27 @@ class TestKAnUnprovenIdentityIsNotAnIdentity:
         assert len(store.documents) == 2
         assert store.documents[0]["content_sha256"] is None
 
-    def test_the_boundary_never_reads_or_computes_a_hash(self):
-        """The address is an id. No hash is consulted, matched or recomputed here."""
+    def test_the_address_resolution_never_reads_or_computes_a_hash(self):
+        """The address is an id. No hash is consulted, matched or recomputed HERE.
+
+        Stage 51K3 adds the byte check at the EXECUTION seam, where the bytes are in hand:
+        `verify_source_bytes_for_document`. It is a separate function, so the address
+        boundary's frozen reach is still exactly an id and a path.
+        """
         text = SOURCE_PATH.read_text(encoding="utf-8")
         tree = ast.parse(text)
-        names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-        names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-        imported = {
-            alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            (node.module or "") for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-        }
+        resolver = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "resolve_extraction_source"
+        )
+        names = {node.attr for node in ast.walk(resolver)
+                 if isinstance(node, ast.Attribute)}
+        names |= {node.id for node in ast.walk(resolver) if isinstance(node, ast.Name)}
 
         assert not any("sha" in name.lower() or "hash" in name.lower() for name in names), names
-        assert not any("sha" in name.lower() for name in imported), imported
-        assert "content_sha256" not in {name for name in names}, names
+        assert "content_sha256" not in names
+        assert "verify_source_bytes_for_document" in text
 
     def test_the_omitted_request_is_unaffected_by_an_unproven_document(self, store):
         """A NULL-hash document cannot change what an unaddressed request reads."""
@@ -1519,8 +1535,12 @@ class TestONoReviewRevisionIsTouched:
 
     def test_the_source_module_names_no_review_authority(self):
         text = SOURCE_PATH.read_text(encoding="utf-8")
-        for forbidden in ("connection_review", "review_revision", "snapshot", "claim",
-                          "artifact", "fabrication"):
+        # Review-authority identifiers, not the generic words Stage 51K3's identity
+        # statements need ("claim", "artifact", "fabrication" appear in non-claims such as
+        # "no fabrication-ready claim is made").
+        for forbidden in ("connection_review", "review_revision", "snapshot",
+                          "acquire_project_review_claim", "open_project_review",
+                          "release_project_review_claim"):
             assert forbidden not in ast.unparse(ast.parse(text)), forbidden
 
 
@@ -1534,10 +1554,13 @@ class TestPTheEvidenceDigestInputsAreUnchanged:
         assert tuple(EVIDENCE_TABLES) == ("steel_members", "connections")
 
     def test_the_source_module_imports_nothing_that_could_compute_one(self):
-        """A frozen pin on the boundary's whole reach: four imports, no more.
+        """A frozen pin on the module's whole reach.
 
-        Anything that hashes, digests, canonicalises or reconciles would have to arrive
-        through one of these, and none of them is that.
+        Stage 51K3 adds the EXECUTION-seam byte verifier to this module, so it now imports
+        the ONE hashing rule (`app.drawing_reading.source_document`) and a PDF page reader
+        (`pypdf`). It still imports no connection-review, cad-engine, drawing-generator,
+        digest or canonicalisation module, and the address resolver itself uses none of
+        these.
         """
         tree = ast.parse(SOURCE_PATH.read_text(encoding="utf-8"))
         imported = {
@@ -1551,7 +1574,11 @@ class TestPTheEvidenceDigestInputsAreUnchanged:
         assert imported == {
             "__future__",
             "dataclasses",
+            "io",     # reading the verified bytes as a PDF stream
+            "re",     # validating that a recorded hash is lowercase 64-hex
             "typing",
+            "pypdf",  # the PDF page count, from the bytes in hand
+            "app.drawing_reading.source_document",  # the ONE hashing rule
             "app.engineering_data",         # `from ... import repository as repo`
             "app.validation.page_windows",  # the source-mismatch code and its exception
         }, imported
@@ -1636,10 +1663,16 @@ class TestQNoDocumentIdOnAppendOnlyEvidence:
         }, writers
 
     def test_the_pipeline_writes_a_document_id_only_where_J61_put_it(self):
-        """One keyword on one writer: the drawing's own document edge."""
+        """The drawing's own document edge, plus Stage 51K3's verification argument.
+
+        The verification call names the addressed document id; it writes nothing. The
+        only WRITE that carries a document id is still `create_drawing`.
+        """
         body = _function_source(PIPELINE_PATH, "parse_pdf_and_save")
 
-        assert body.count("document_id=") == 1
+        assert body.count("document_id=") == 2
+        assert "verify_source_bytes_for_document(" in body
+        assert "document_id=resolved_document_id" in body
 
     def test_the_lineage_filter_reads_the_drawing_column_and_nothing_else(self):
         body = _function_source(PIPELINE_PATH, "_source_lineage")
@@ -1704,7 +1737,9 @@ class TestRTheFrozenInterfaces:
         assert text.count('plan.drawing["storage_path"],') == 2
         assert "project_id, source.storage_path, document_id=source.document_id," in text
         assert "page_number=page, document_id=source.document_id," in text
-        assert text.count("document_id=source.document_id,") == 4   # 2 plans, 2 dispatches
+        # 2 plans, 2 dispatches, plus Stage 51K3's first-window dispatch so an ADDRESSED
+        # `/extract` verifies exactly the document the caller named.
+        assert text.count("document_id=source.document_id,") == 5
 
 
 # ===========================================================================

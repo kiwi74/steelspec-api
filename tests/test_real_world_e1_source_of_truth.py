@@ -25,7 +25,8 @@ Proven here, unit by unit:
     CONFLICT_BLOCKED / BLOCKED_REVIEW with both recorded values
     verbatim; the ".0"-".9" name fallback remains a name-resolution
     mechanism and can never bypass the conflict boundary;
-  * unsupported families (UC/CHS/UA) stay refused;
+  * unsupported families (CHS/UA) stay refused; UC now has a builder (M66), but the
+    local weight-only row is still refused for its missing authoritative dimensions;
   * the catalogue provenance taxonomy: every provenance key is one of
     the five fixed kinds, and no row claims PRODUCTION_PROVEN or
     HUMAN_CONFIRMED without the evidence;
@@ -427,16 +428,21 @@ class Test310UB40Conflict:
 
 class TestUnsupportedFamilies:
 
-    @pytest.mark.parametrize("family", ["UC", "CHS", "UA"])
+    @pytest.mark.parametrize("family", ["CHS", "UA"])
     def test_no_builder_exists_for_the_unsupported_families(self, family):
         assert family not in sections.PROFILE_BUILDERS
+
+    def test_uc_has_a_builder_but_its_local_row_has_no_authoritative_dimensions(self):
+        assert "UC" in sections.PROFILE_BUILDERS
+        assert set(CATALOGUE["200UC46.2"]) == {"name", "family", "weight_per_metre"}
 
     def test_uc_stays_weight_only_in_the_catalogue(self):
         assert set(CATALOGUE["200UC46.2"]) == {"name", "family", "weight_per_metre"}
 
-    def test_no_chs_ua_or_shs_rows_exist_in_the_catalogue(self):
+    def test_no_chs_or_ua_rows_exist_and_the_one_source_backed_shs_row_does(self):
         for name in CATALOGUE:
-            assert "CHS" not in name and "UA" not in name and "SHS" not in name
+            assert "CHS" not in name and "UA" not in name
+        assert "75X5.0SHS" in CATALOGUE
 
 
 # =============================================================================

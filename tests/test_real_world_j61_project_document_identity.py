@@ -1292,16 +1292,43 @@ class TestKNamingADocumentSelectsIt:
                  document_id="document-of-another-project")
 
     def test_naming_a_document_does_not_widen_which_rows_are_read(self):
-        """The read surface is the project's own, named document or not."""
+        """The read surface is the project's own, named document or not.
+
+        K0 corrected the comparison. It required the named and unnamed paths to make
+        IDENTICAL reads, which held only because the reconstruction looked a document's
+        selected lineage up even when no document had been named — reading with `None` as
+        the id, which the production store answers with a malformed-input fault rather than
+        with "nothing has been selected". A selection is a column OF a document, so the
+        named path makes exactly one read the unnamed one does not, and it is that one:
+        naming a document widens which rows are read by the document's own selection and by
+        nothing else. The claim is stated as the difference rather than dropped, so a named
+        path that read a genuinely wider surface would still fail here.
+        """
         unnamed = _single_document_store(named=True)
         named = _single_document_store(named=True)
 
         j24a._reconstruct(unnamed, j24a.SELBY_PROJECT)
         j24a._reconstruct(named, j24a.SELBY_PROJECT, document_id=DOC_A)
 
-        assert sorted(name for name, _ in unnamed.calls) == sorted(
-            name for name, _ in named.calls
+        def _surface(store):
+            return sorted({
+                name for name, _ in store.calls
+                if name != "selected_drawing_id_for_document"
+            })
+
+        assert _surface(unnamed) == _surface(named), (
+            "naming a document read a different surface, not merely that document's "
+            "selection"
         )
+
+        unnamed_selection = [v for n, v in unnamed.calls
+                             if n == "selected_drawing_id_for_document"]
+        named_selection = [v for n, v in named.calls
+                           if n == "selected_drawing_id_for_document"]
+        assert unnamed_selection == [], (
+            "no document was named, so no document's selection could be read"
+        )
+        assert named_selection == [DOC_A], named_selection
 
     def test_a_document_id_that_is_not_a_name_is_refused_rather_than_coerced(self):
         store = _single_document_store(named=True)
@@ -1427,6 +1454,37 @@ def _wired_naming_a_document(monkeypatch, **kwargs):
     return wired
 
 
+def _wired_with_the_projects_own_instance(monkeypatch, *, document_id=DOC_A, head=0, **kwargs):
+    """J50's wiring over the LIVE shape of an already-open project (Stage 7W).
+
+    A project whose review is already open holds ONE instance for the document it was opened
+    for, and its chain is that instance's chain. That is the shape K1A's backfill left every
+    recorded chain in, and it is the shape these semantics are about.
+
+    The shape this deliberately does NOT use is a recorded chain with NO instance: naming a
+    document against that state is refused (`REVIEW_INSTANCE_REFUSED_CHAIN_WITHOUT_INSTANCE`),
+    because which picture those revisions belong to was never stated and this stage does not
+    state it after the fact. The refusal is asserted in its own test, not here.
+    """
+    from app.cad_engine.review_instance_identity import ReviewInstance
+
+    wired = j50._Wired(monkeypatch, **kwargs)
+    wired.registry.instances.append(
+        ReviewInstance(
+            instance_id="instance-a", project_id=wired.project_id,
+            selected_document_id=document_id,
+        )
+    )
+    # The chain belongs to that instance: an instance-keyed read is what the composition
+    # performs once it has reused one.
+    wired.reviews.recorded = {"instance-a": [] if head is None else list(range(head + 1))}
+    if head is not None:
+        from app.cad_engine.connection_review_snapshot import build_review_snapshot
+
+        pass
+    return wired
+
+
 def _open(wired, *, document_id=_UNSET, history=(), repository=None):
     """J50's own composition, with J61's field added and nothing else altered."""
     kwargs = {} if document_id is _UNSET else {"document_id": document_id}
@@ -1475,9 +1533,32 @@ class TestNRevisionSemantics:
             opening, "resume_project_workflow",
             lambda *a, **k: pytest.fail("an already-open review was reconstructed"),
         )
-        wired = j50._Wired(monkeypatch, head=0, baseline=baseline)
+        wired = _wired_with_the_projects_own_instance(monkeypatch, head=0)
 
         assert _open(wired, document_id=DOC_A).recorded_now is False
+
+    def test_a_document_named_against_a_chain_with_no_instance_is_refused(
+        self, monkeypatch, baseline
+    ):
+        """The one state a named open does NOT get an already-open answer for.
+
+        A recorded chain with no instance is a chain whose picture was never stated. Naming a
+        document for it would assert a relationship the rows do not establish, and creating a
+        second instance beside it would split one review into two — so it is neither, and the
+        refusal says which state was met."""
+        monkeypatch.setattr(
+            opening, "resume_project_workflow",
+            lambda *a, **k: pytest.fail("a refused open reconstructed"),
+        )
+        wired = j50._Wired(monkeypatch, head=0, baseline=baseline)
+
+        with pytest.raises(opening.ReviewInstanceRefused) as refused:
+            _open(wired, document_id=DOC_A)
+        assert refused.value.code == "REVIEW_INSTANCE_REFUSED_CHAIN_WITHOUT_INSTANCE"
+
+        # And the UNNAMED call to the same project is still answered as already open: that is
+        # the call the deployed application makes, and the state is one it can be in.
+        assert _open(wired).recorded_now is False
 
     def test_the_short_circuit_still_precedes_the_reconstruction(self):
         from tests.test_real_world_j24a_revision_zero_producer import _reconstruct  # noqa

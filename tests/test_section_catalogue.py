@@ -7,14 +7,16 @@ its CatalogueMatcher are proven here, unit by unit:
   * version identity: content-addressed (no fake semver), the digest
     re-derivable from the documented recipe, stable across reimports,
     and changed by any content change;
-  * contents: exactly the 32 seeded rows — 8 fully-traced dimensioned
+  * contents: exactly the 35 seeded rows — 8 fully-traced dimensioned
     (the inspection's "six rows" resolved explicitly as eight, the
-    three PL variants never collapsed) + 14 evidence-backed plate rows
-    (width/thickness from the drawings' own section labels, NO weight
-    key, Milestone D) + 7 live-catalogue-enriched rows (complete
-    geometry from the live snapshot, verified before enrichment,
-    Milestone E1) + 3 weight-only rows carrying NO dimension keys at
-    all;
+    three PL variants never collapsed) + 16 evidence-backed plate rows
+    (14 Selby Milestone D rows plus the two A006 source-backed rows
+    82X10PL/180X10FL; width/thickness from the drawings' own section
+    labels, NO weight key) + 1 source-backed A006 SHS row (75X5.0SHS;
+    width/thickness from its designation, NO weight key) + 7
+    live-catalogue-enriched rows (complete geometry from the live
+    snapshot, verified before enrichment, Milestone E1) + 3 weight-only
+    rows carrying NO dimension keys at all;
   * immutability: the mapping and every row refuse mutation; match()
     returns detached plain dicts, so callers can never corrupt the
     catalogue;
@@ -24,10 +26,11 @@ its CatalogueMatcher are proven here, unit by unit:
     unknown / None / non-str / blank fail closed with None;
   * dimensionless rows fail closed (matching succeeds, catalogue
     presence is true, geometry refuses to guess — the critical test);
-  * unsupported families (UC/CHS/UA/SHS) stay refused even when
-    catalogue-present;
-  * offline CAD: the 22 genuine-member-driven dimensioned rows — the
-    eight fully-traced plus the fourteen evidence-backed plates —
+  * unsupported families (UC/CHS/UA) stay refused even when
+    catalogue-present; the one source-backed SHS row is intentionally
+    supported by the existing SHS builder;
+  * offline CAD: the 24 genuine-member-driven dimensioned rows — the
+    eight fully-traced plus the sixteen evidence-backed plates —
     drive the genuine adapter -> generate_geometry() ->
     place_member_geometry() path with the genuine captured member
     rows, no synthetic dimensions (the seven E1-enriched rows have no
@@ -85,7 +88,8 @@ GENUINE_FL_EA_MEMBER_ROWS = {
               "source_drawing_id": "SELBY-C1136"},
 }
 
-# The genuine captured rows for the fourteen plate rows (Milestone D) —
+# The genuine captured rows for the plate rows (fourteen Milestone D rows
+# plus the two A006 source-backed rows) —
 # each row mirrors its capture entry verbatim: mark, section spelling
 # (case preserved from the drawing), length_mm, quantity and page. The
 # width/thickness never comes from this file — it comes from the
@@ -147,6 +151,15 @@ GENUINE_PLATE_MEMBER_ROWS = {
               "section_family": "FL", "length_mm": 300, "grade": "300", "quantity": 1,
               "review_status": "approved", "source_page": 13,
               "source_drawing_id": "SELBY-C1136"},
+    # A006 source-backed plate rows (ASSY A006 p6 rev 2; FABS 054X p44 / 055X p45 rev 2).
+    "PL032": {"mark": "PL032", "section_name": "82X10PL", "section_name_raw": "82X10PL",
+              "section_family": "PL", "length_mm": 218, "grade": "300+", "quantity": 2,
+              "review_status": "approved", "source_page": 44,
+              "source_drawing_id": "054X"},
+    "PL052": {"mark": "PL052", "section_name": "180X10FL", "section_name_raw": "180X10FL",
+              "section_family": "FL", "length_mm": 180, "grade": "300+", "quantity": 1,
+              "review_status": "approved", "source_page": 45,
+              "source_drawing_id": "055X"},
 }
 
 DIMENSIONED_NAMES = (
@@ -154,14 +167,16 @@ DIMENSIONED_NAMES = (
     "160X10PL", "165X10PL", "81X10PL",
 )
 
-# Milestone D — the fourteen evidence-backed plate rows: width/thickness
-# from the genuine Selby drawing labels, family exactly as captured
+# Milestone D — the fourteen evidence-backed Selby plate rows, plus the
+# two A006 source-backed plate rows (82X10PL, 180X10FL): width/thickness
+# from the drawings' own section labels, family exactly as captured
 # (PL stays PL, FL stays FL), NO weight_per_metre key.
 PLATE_ONLY_NAMES = (
     "143X6PL", "145X12PL", "210X10PL", "228X10PL",
     "140X10PL", "64X8PL", "133X10PL", "81X16PL",
     "130X10FL", "130X12FL", "90X10FL", "100X10FL",
     "75X8FL", "300X8FL",
+    "82X10PL", "180X10FL",
 )
 
 PLATE_ONLY_VALUES = {
@@ -179,7 +194,13 @@ PLATE_ONLY_VALUES = {
     "100X10FL": ("FL", 100.0, 10.0),
     "75X8FL": ("FL", 75.0, 8.0),
     "300X8FL": ("FL", 300.0, 8.0),
+    "82X10PL": ("PL", 82.0, 10.0),
+    "180X10FL": ("FL", 180.0, 10.0),
 }
+
+# The one A006 source-backed SHS row (CL006): the designation states the
+# square width and wall thickness; no catalogue unit weight is evidenced.
+A006_SHS_NAMES = ("75X5.0SHS",)
 
 WEIGHT_ONLY_NAMES = (
     "200UB30.4", "200UC46.2", "250PFC",
@@ -196,13 +217,18 @@ ENRICHED_NAMES = (
     "250UB25.7", "250UB37.3", "310UB46.2",
 )
 
-ALL_NAMES = tuple(sorted(DIMENSIONED_NAMES + PLATE_ONLY_NAMES + ENRICHED_NAMES + WEIGHT_ONLY_NAMES))
+ALL_NAMES = tuple(sorted(
+    DIMENSIONED_NAMES + PLATE_ONLY_NAMES + A006_SHS_NAMES
+    + ENRICHED_NAMES + WEIGHT_ONLY_NAMES
+))
 
-# The 29 geometry-capable rows — the eight fully-traced rows, the
-# fourteen evidence-backed plates and the seven E1-enriched rows:
-# every row whose family has a builder AND whose dimension keys are
-# present.
-ALL_DIMENSIONED_NAMES = DIMENSIONED_NAMES + PLATE_ONLY_NAMES + ENRICHED_NAMES
+# The 32 geometry-capable rows — the eight fully-traced rows, the
+# sixteen evidence-backed plates, the one A006 SHS row and the seven
+# E1-enriched rows: every row whose family has a builder AND whose
+# dimension keys are present.
+ALL_DIMENSIONED_NAMES = (
+    DIMENSIONED_NAMES + PLATE_ONLY_NAMES + A006_SHS_NAMES + ENRICHED_NAMES
+)
 
 # The offline-CAD proof below drives each row by a GENUINE captured
 # member row with a real length; the seven enriched rows have no
@@ -267,21 +293,20 @@ class TestVersionIdentity:
             _canonical_json(changed).encode("utf-8")).hexdigest()
         assert changed_digest != CATALOGUE_DIGEST
 
-    def test_the_plates_changed_the_digest_and_all_32_are_represented(self):
-        # Removing the fourteen plate rows yields the Milestone C
-        # catalogue of 18 rows — and a DIFFERENT digest, proving the
-        # current one was computed over all 32. Derived from CATALOGUE
-        # alone, never asserted against a hard-coded digest or a fake
-        # semantic version.
+    def test_the_plates_changed_the_digest_and_all_35_are_represented(self):
+        # Removing the sixteen plate rows yields a 19-row catalogue — and
+        # a DIFFERENT digest, proving the current one was computed over
+        # all 35. Derived from CATALOGUE alone, never asserted against a
+        # hard-coded digest or a fake semantic version.
         without_plates = {
             name: dict(row) for name, row in CATALOGUE.items()
             if name not in set(PLATE_ONLY_NAMES)
         }
-        assert len(without_plates) == 18
+        assert len(without_plates) == 19
         assert hashlib.sha256(
             _canonical_json(without_plates).encode("utf-8")).hexdigest() != CATALOGUE_DIGEST
         assert set(CATALOGUE) == set(ALL_NAMES)
-        assert len(CATALOGUE) == 32
+        assert len(CATALOGUE) == 35
 
 
 # =============================================================================
@@ -290,8 +315,8 @@ class TestVersionIdentity:
 
 class TestCatalogueContents:
 
-    def test_exactly_32_rows(self):
-        assert len(CATALOGUE) == 32
+    def test_exactly_35_rows(self):
+        assert len(CATALOGUE) == 35
         assert set(CATALOGUE) == set(ALL_NAMES)
 
     def test_every_row_name_is_its_own_normalised_key(self):
@@ -347,11 +372,12 @@ class TestCatalogueContents:
         assert widths == {160.0, 165.0, 81.0}
         assert weights == {12.6, 13.0, 6.4}
 
-    def test_the_fourteen_plate_rows_are_exactly_name_family_width_thickness(self):
-        # Milestone D: each plate row carries exactly the four keys its
-        # drawing evidence supports — the section label's own width and
-        # thickness, the family exactly as captured (PL stays PL, FL
-        # stays FL, never relabelled) — and nothing else.
+    def test_the_sixteen_plate_rows_are_exactly_name_family_width_thickness(self):
+        # Milestone D plus the A006 source-backed plates: each plate row
+        # carries exactly the four keys its drawing evidence supports —
+        # the section label's own width and thickness, the family exactly
+        # as captured (PL stays PL, FL stays FL, never relabelled) — and
+        # nothing else.
         for name in PLATE_ONLY_NAMES:
             family, width, thickness = PLATE_ONLY_VALUES[name]
             assert dict(CATALOGUE[name]) == {
@@ -382,9 +408,10 @@ class TestCatalogueContents:
         }
         assert fl_pairs == {
             (130.0, 10.0), (130.0, 12.0), (90.0, 10.0), (100.0, 10.0),
-            (75.0, 8.0), (300.0, 8.0),
+            (75.0, 8.0), (300.0, 8.0), (180.0, 10.0),
         }
-        assert len(set(PLATE_ONLY_NAMES)) == len(PLATE_ONLY_NAMES) == 14
+        assert CATALOGUE["82X10PL"]["width"] == 82.0
+        assert len(set(PLATE_ONLY_NAMES)) == len(PLATE_ONLY_NAMES) == 16
 
     def test_the_weight_only_rows_carry_no_dimension_keys_at_all(self):
         for name in WEIGHT_ONLY_NAMES:
@@ -446,9 +473,14 @@ class TestCatalogueContents:
         for name in ALL_DIMENSIONED_NAMES:
             assert CATALOGUE[name]["family"] in sections.PROFILE_BUILDERS, name
 
-    def test_200UC46_2_stays_catalogue_present_but_geometry_unsupported(self):
+    def test_200UC46_2_is_admitted_by_family_but_its_local_row_is_weight_only(self):
+        # M66 added the genuine UC I-profile. The LOCAL row is still the
+        # unenriched weight-only record, so the builder must refuse the missing
+        # authoritative dimensions rather than infer them from "UC46.2".
         assert CATALOGUE["200UC46.2"]["family"] == "UC"
-        assert "UC" not in sections.PROFILE_BUILDERS
+        assert "UC" in sections.PROFILE_BUILDERS
+        for field in sections.PROFILE_REQUIRED_FIELDS:
+            assert CATALOGUE["200UC46.2"].get(field) is None
 
 
 # =============================================================================
@@ -672,29 +704,34 @@ class TestDimensionlessRowsFailClosed:
 
 
 # =============================================================================
-# unsupported families — UC/CHS/UA stay refused even when catalogue-present
+# unsupported families — CHS/UA stay refused; UC is admitted by family but a
+# weight-only row cannot produce geometry (M66)
 # =============================================================================
 
 class TestUnsupportedFamiliesStayRefused:
 
-    def test_200UC46_2_matches_but_the_adapter_refuses_the_family(self):
+    def test_200UC46_2_matches_and_the_adapter_admits_the_family(self):
         matcher = CatalogueMatcher()
         assert matcher.match("200UC46.2") is not None
-        with pytest.raises(GeometryValidationError,
-                           match="no supported CAD profile builder"):
-            real_member_to_validated_member(
-                _member_row("M1", "200UC46.2", "UC", 1000), matcher)
+        member = real_member_to_validated_member(
+            _member_row("M1", "200UC46.2", "UC", 1000), matcher)
+        assert member.section_properties["family"] == "UC"
 
-    def test_200UC46_2_is_refused_at_geometry_dispatch_too(self):
-        member = _validated_member(
-            "200UC46.2", section_properties=dict(CATALOGUE["200UC46.2"]))
-        with pytest.raises(UnsupportedSectionFamilyError):
+    def test_200UC46_2_weight_only_row_is_refused_at_geometry_dispatch(self):
+        member = real_member_to_validated_member(
+            _member_row("M1", "200UC46.2", "UC", 1000), CatalogueMatcher())
+        with pytest.raises(GeometryValidationError,
+                           match="missing required UC geometry field"):
             generate_geometry(member)
 
-    def test_no_chs_ua_or_shs_rows_exist_in_the_catalogue(self):
+    def test_no_chs_or_ua_rows_and_only_the_source_backed_shs_row(self):
         for name in CATALOGUE:
-            assert "CHS" not in name and "UA" not in name and "SHS" not in name
+            assert "CHS" not in name and "UA" not in name
         matcher = CatalogueMatcher()
+        assert dict(matcher.match("75X5.0SHS")) == {
+            "name": "75X5.0SHS", "family": "SHS",
+            "width": 75.0, "thickness": 5.0,
+        }
         assert matcher.match("114.3X3.6CHS") is None
         assert matcher.match("75X75X6UA") is None
         assert matcher.match("89X89X5SHS") is None
@@ -724,7 +761,7 @@ OFFLINE_CAD_CASES = {
     "160X10PL": (JOURNEY_MEMBER_ROWS["PL018"], "PL"),
     "165X10PL": (JOURNEY_MEMBER_ROWS["PL032"], "PL"),
     "81X10PL": (JOURNEY_MEMBER_ROWS["PL025"], "PL"),
-    # --- Milestone D: the fourteen plate rows, driven by their genuine
+    # --- The sixteen plate rows (Milestone D + A006), driven by their genuine
     # capture rows (verbatim, above). Width/thickness come from the
     # CATALOGUE row; the length is the drawing's own extracted length_mm.
     "143X6PL": (GENUINE_PLATE_MEMBER_ROWS["PL020"], "PL"),
@@ -741,6 +778,9 @@ OFFLINE_CAD_CASES = {
     "100X10FL": (GENUINE_PLATE_MEMBER_ROWS["PL005"], "FL"),
     "75X8FL": (GENUINE_PLATE_MEMBER_ROWS["PL001"], "FL"),
     "300X8FL": (GENUINE_PLATE_MEMBER_ROWS["PL003"], "FL"),
+    # A006 source-backed plate rows, driven by their source member rows.
+    "82X10PL": (GENUINE_PLATE_MEMBER_ROWS["PL032"], "PL"),
+    "180X10FL": (GENUINE_PLATE_MEMBER_ROWS["PL052"], "FL"),
 }
 
 

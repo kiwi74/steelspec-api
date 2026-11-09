@@ -73,6 +73,7 @@ crosses into the presentation layer as plain data.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
 
 from app.cad_engine.automation_pipeline import (
     PIPELINE_GAP_ERROR_CODE,
@@ -80,6 +81,7 @@ from app.cad_engine.automation_pipeline import (
 )
 from app.cad_engine.connection_review_snapshot import project_contract_from_snapshot
 from app.cad_engine.review_contract import build_project_review_contract
+from app.cad_engine.reviewed_core import PLATE_CATALOGUE_FAMILIES
 from app.cad_engine.review_view_model import (
     ACTION_REFRESH,
     ACTION_RESOLVE,
@@ -125,6 +127,7 @@ __all__ = [
     "render_workflow_review",
     "review_store_client",
     "section_matcher_for_review",
+    "review_document_identity",
 ]
 
 #: An action the view carries that this surface can honour, and one it cannot.
@@ -172,6 +175,15 @@ class WorkflowReview:
     persisted_view: ProjectReviewView | None
     recorded_field_readings: tuple[RecordedFieldReading, ...]
     limitations: tuple[tuple[str, str, str], ...]
+    #: N1 — the member context a section-identity decision needs, one entry per MEMBER MARK
+    #: the review's own connections reference. Each entry is the row the reconstruction
+    #: SELECTED for that mark (`_member_rows`' first-row-per-mark consolidation), never a
+    #: sibling duplicate: the map is already the pipeline's own member context, so a
+    #: decision addressed to these ids is the one the reconstruction applies. The persisted
+    #: id is carried for the authenticated action; a client display must use the mark and
+    #: section, never the id. Defaulted so every existing construction — including every
+    #: test double that builds this object directly — keeps working unchanged.
+    members: tuple[dict, ...] = ()
 
     #: The analysis runs the RECORDED band's evidence came from, read off the persisted
     #: snapshot — `()` when nothing is recorded. This is a DIFFERENT identity from
@@ -610,6 +622,48 @@ def review_documents(project_id: str, *, repository=None) -> list[dict]:
     ]
 
 
+def review_document_identity(project_id: str, document_id: str, *, repository=None):
+    """The authoritative identity of ONE of this project's documents, or None.
+
+    STAGE 51K6. The route already proves the document is this project's
+    (`review_documents`); this read states the facts that proof is ABOUT:
+    the row's own page count, recorded content SHA-256 and revision label, plus
+    the drawings this project links to it. It is the value the reviewed workflow
+    hands to `resolve_production_connection`, so the stage binding's document id
+    can be checked against the document, drawing, project and source hash the
+    decision used.
+
+    The page count and hash are the DOCUMENT row's own values. A drawing's count is
+    never substituted, and a missing or malformed value is carried as None rather
+    than repaired. Nothing here writes, and no identifier can reach another
+    project's documents because every read is filtered by `project_id`.
+    """
+    from app.production_reviewed_source_identity import (
+        document_identity_from_documents,
+    )
+
+    if not isinstance(document_id, str) or not document_id.strip():
+        return None
+    store = repository
+    if store is None:
+        from app.engineering_data import repository as project_store
+
+        store = project_store
+
+    wanted = document_id.strip()
+    drawing_ids = []
+    for drawing_set in store.drawing_sets_for_project(project_id):
+        for drawing in store.drawings_for_drawing_set(drawing_set.get("id")):
+            if drawing.get("document_id") == wanted and drawing.get("id"):
+                drawing_ids.append(drawing.get("id"))
+    return document_identity_from_documents(
+        store.project_documents_for_project(project_id),
+        project_id=project_id,
+        document_id=wanted,
+        drawing_ids=drawing_ids,
+    )
+
+
 def _recorded_artifact_references(state) -> tuple[dict, ...]:
     """M67H — the durable references the recorded head actually carries.
 
@@ -636,6 +690,78 @@ def _recorded_artifact_references(state) -> tuple[dict, ...]:
         for item in state.snapshot.items
         if getattr(item, "durable_artifact_path", None) is not None
     )
+
+
+def _review_members(reconstructed, view, section_matcher=None) -> tuple[dict, ...]:
+    """The member context one review already holds, stated for the section-identity action.
+
+    N1. The rows are the reconstruction's OWN `_member_rows` — the first row per mark the
+    pipeline consolidates on — so the id a client sends back is exactly the row a
+    recorded decision is applied to. A duplicate mark is represented ONCE, as the selected
+    row: the sibling is never offered, because a decision for it would be refused and
+    offering it would invite a refusal.
+
+    Only the marks the review's connections actually reference are returned. A document-
+    scoped review must not dump every project member into its response, and a member its
+    connections never name is not part of this review's decisions.
+
+    `is_plate_family` is classified through the SAME matcher the pipeline uses when one
+    is supplied, so a row extracted before a catalogue row existed is not mislabelled by
+    its stale recorded family. The recorded `section_family` is carried separately and
+    unchanged. Classification only: it neither admits geometry nor decides a gate.
+
+    Read-only and pure over the composition it is handed. A reconstruction that refused
+    (or a view it did not render) states no members rather than an empty verdict.
+    """
+    if reconstructed is None or view is None:
+        return ()
+    workflow = getattr(reconstructed, "workflow", None)
+    member_rows = getattr(workflow, "_member_rows", None) or {}
+    if not isinstance(member_rows, Mapping):
+        return ()
+
+    referenced = set()
+    for item in (*view.review_items, *view.completed_items):
+        extracted = getattr(item, "extracted", None)
+        for mark in getattr(extracted, "member_references", ()) or ():
+            if isinstance(mark, str) and mark.strip():
+                referenced.add(mark)
+    if not referenced:
+        return ()
+
+    match = getattr(section_matcher, "match", None) if section_matcher is not None else None
+    members = []
+    for mark, row in member_rows.items():
+        if mark not in referenced or not isinstance(row, Mapping):
+            continue
+        recorded_family = row.get("section_family")
+        family = recorded_family
+        token = row.get("section_name") or row.get("section_name_raw")
+        if callable(match) and isinstance(token, str) and token.strip():
+            matched = match(token)
+            if isinstance(matched, Mapping) and matched.get("family"):
+                family = matched.get("family")
+        members.append({
+            # INTERNAL. The authenticated section-identity action addresses this row; a
+            # client display uses the mark and section, never this id.
+            "member_id": row.get("id"),
+            "mark": mark,
+            "section_name": row.get("section_name"),
+            "section_name_raw": row.get("section_name_raw"),
+            "section_family": recorded_family,
+            "section_resolution": row.get("section_resolution"),
+            "length_mm": row.get("length_mm"),
+            "grade": row.get("grade"),
+            "review_status": row.get("review_status"),
+            "source_drawing_id": row.get("source_drawing_id"),
+            "source_page": row.get("source_page"),
+            # Classification only, through the pipeline's own matcher when one is supplied.
+            "is_plate_family": family in PLATE_CATALOGUE_FAMILIES,
+            # The map is already the first-row-per-mark consolidation, so every entry is
+            # the row the reconstruction selects for its mark.
+            "selected_for_mark": True,
+        })
+    return tuple(members)
 
 
 def build_workflow_review(
@@ -674,12 +800,13 @@ def build_workflow_review(
     reconstructed: ReconstructedProjectWorkflow | None = None
     refusal_code = ""
     refusal_detail = ""
+    matcher = (
+        section_matcher if section_matcher is not None else section_matcher_for_review()
+    )
     try:
         reconstructed = reconstruct_project_workflow(
             project_id,
-            section_matcher=(
-                section_matcher if section_matcher is not None else section_matcher_for_review()
-            ),
+            section_matcher=matcher,
             repository=repository,
             # E2E-002G — the document this review is ABOUT, when the caller named one.
             # `None` is the pre-existing request and behaves exactly as it always has: a
@@ -755,6 +882,11 @@ def build_workflow_review(
             getattr(state.snapshot, "review_instance_id", None)
             if state.snapshot is not None else None),
         recorded_artifact_references=_recorded_artifact_references(state),
+        # N1 — the member context this review's own connections reference, from the
+        # reconstruction's selected rows. A refusal states none. The matcher is the SAME
+        # one the reconstruction used, so the plate-family hint cannot disagree with the
+        # pipeline's own classification.
+        members=_review_members(reconstructed, view, matcher),
     )
 
 

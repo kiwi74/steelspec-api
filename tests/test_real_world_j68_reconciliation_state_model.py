@@ -207,6 +207,8 @@ class TestTheStateVocabulary:
     def test_the_reused_vocabularies_are_the_existing_ones(self):
         assert rs.HUMAN_PROVENANCE_LABELS == (
             PROVENANCE_HUMAN_REVIEWED, PROVENANCE_HUMAN_SUPPLEMENTED,
+            # M62 — human-owned via reviewed attachment placements, by a distinct label.
+            "DERIVED_FROM_ATTACHMENT_PLACEMENTS",
         )
         assert PROVENANCE_AI_EXTRACTED not in rs.HUMAN_PROVENANCE_LABELS
         for label in rs.HUMAN_PROVENANCE_LABELS:

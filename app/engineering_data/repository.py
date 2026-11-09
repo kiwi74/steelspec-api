@@ -648,9 +648,9 @@ def member_decision_context_rows_for_project(project_id: str) -> list[dict]:
     return (
         supabase.table("steel_members")
         .select(
-            "id,project_id,mark,section_name,section_name_raw,section_family,length_mm,"
-            "quantity,grade,review_status,total_weight_kg,source_drawing_id,source_page,"
-            "created_at"
+            "id,project_id,mark,section_name,section_name_raw,section_family,"
+            "section_resolution,length_mm,quantity,grade,review_status,total_weight_kg,"
+            "source_drawing_id,source_page,created_at"
         )
         .eq("project_id", project_id)
         .order("created_at")

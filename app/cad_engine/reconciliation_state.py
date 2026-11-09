@@ -67,10 +67,13 @@ from dataclasses import dataclass
 from app.cad_engine.exception_resolution import (
     ANSWER_ACKNOWLEDGMENT,
     ANSWER_APPROVE_REVIEW,
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
     ANSWER_ATTACHMENTS_VALUE,
     ANSWER_AUTOMATION_CONFIRMATION,
     ANSWER_CONFIRMED_FIELDS,
     ANSWER_CONNECTION_IDENTITY,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_WELDED_JOINT_VALUE,
     ANSWER_FIELD_DECISION,
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
@@ -84,6 +87,7 @@ from app.cad_engine.exception_resolution import (
 )
 from app.cad_engine.review_contract import ENGINEERING_FIELDS
 from app.cad_engine.reviewed_connection_specification import (
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
     PROVENANCE_HUMAN_REVIEWED,
     PROVENANCE_HUMAN_SUPPLEMENTED,
 )
@@ -203,7 +207,13 @@ PROPOSING_ROLE_VOCABULARY = (
 # --------------------------------------------------------------------------------------
 # A provenance label that means a HUMAN owns this field's content. AI_EXTRACTED is
 # deliberately absent: an AI reading is not a human resolution, however it was obtained.
-HUMAN_PROVENANCE_LABELS = (PROVENANCE_HUMAN_REVIEWED, PROVENANCE_HUMAN_SUPPLEMENTED)
+HUMAN_PROVENANCE_LABELS = (
+    PROVENANCE_HUMAN_REVIEWED,
+    PROVENANCE_HUMAN_SUPPLEMENTED,
+    # M62 — human-owned via the reviewed attachment placements, but a distinct derivation
+    # label: it is not an independently supplied value.
+    PROVENANCE_DERIVED_FROM_ATTACHMENT_PLACEMENTS,
+)
 
 # The existing answer types that establish a HUMAN RESOLUTION of a field, taken from 7AC's
 # vocabulary. ANSWER_FIELD_DECISION is the existing field-decision shape (the
@@ -219,11 +229,14 @@ RESOLVING_ANSWER_TYPES = (
     ANSWER_FIELD_DECISION,
     ANSWER_CONFIRMED_FIELDS,
     ANSWER_MEMBER_SELECTION,
+    ANSWER_CONNECTION_TYPE_VALUE,
+    ANSWER_WELDED_JOINT_VALUE,
     ANSWER_POSITION_VALUE,
     ANSWER_PLATE_VALUE,
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
     ANSWER_ATTACHMENTS_VALUE,
+    ANSWER_ATTACHMENT_PLACEMENT_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
     ANSWER_CONNECTION_IDENTITY,

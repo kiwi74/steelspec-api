@@ -33,6 +33,8 @@ no artifact. The E2E-002 evidence project is never touched.
 from __future__ import annotations
 
 import ast
+import hashlib
+import os
 import pathlib
 import types
 
@@ -41,9 +43,20 @@ import pytest
 from app.production_connection_review import review_documents
 
 from tests import production_review_auth as auth
-from tests import test_real_world_j4_production_extraction_report_truth as j4
 
-production = j4.production
+
+@pytest.fixture(scope="module")
+def production():
+    """The application under SYNTHETIC configuration — no `.env`, no credential.
+
+    This file used to alias `j4.production`, which exists to read the LIVE steel_sections
+    catalogue and therefore loads the repository's real `.env` before importing anything.
+    Nothing here needs a catalogue, so nothing here needs a credential: the modules are
+    imported under a placeholder URL and a JWT-shaped non-secret instead.
+    """
+    with auth.synthetic_production() as namespace:
+        yield namespace
+
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MAIN_PATH = REPO / "app" / "main.py"
@@ -273,11 +286,38 @@ class _ReadOnlyClient:
         return _Query(self, name)
 
 
+class _EmptyFrameStore:
+    """The project's coordinate-frame store, with no rows in it.
+
+    E2E-001A's twin of this class, and here for the same reason: the read route reads the
+    frame in force beside the composition, and a project whose frame store is empty has
+    declared none. Doubling it through the production rule's own `client=` parameter means
+    the `NONE_DECLARED` state is derived rather than asserted, so this file's scope tests
+    cannot reach the live client and cannot disagree with the wire shape either.
+    """
+
+    def table(self, _name):
+        return self
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        return _Response([])
+
+
 @pytest.fixture
 def surface(production, monkeypatch):
     from fastapi.testclient import TestClient
 
     tokens = auth.install(monkeypatch, production)
+    # Deny first, double second (see tests/production_review_auth.py): the doubles below win,
+    # and every seam this fixture does NOT name refuses instead of reaching the live client.
+    auth.deny_live_io(monkeypatch)
+    auth.deny_live_clients(monkeypatch, production)
     monkeypatch.setattr(
         production.main, "supabase",
         _ReadOnlyClient({"projects": [
@@ -292,6 +332,13 @@ def surface(production, monkeypatch):
             {"document_id": DOC_B, "file_name": "b.pdf", "has_readings": True},
         ],
     )
+    # The per-page capture identity is a collaborator the route reads beside the composition.
+    # This file is about the document SCOPE, not the page captures, so it is doubled here and
+    # the response below is unchanged by it.
+    monkeypatch.setattr(
+        production.main, "page_identities_for_document",
+        lambda project_id, document_id: None,
+    )
     composed: list = []
 
     def _compose(project_id, *, document_id=None, **_kwargs):
@@ -303,6 +350,15 @@ def surface(production, monkeypatch):
             recorded_field_readings=(), limitations=(),
         )
 
+    # Stage 7X — the route resolves WHICH review instance the read is about, immediately
+    # after the document scope and before the composition. It is a collaborator of the route,
+    # so it is doubled here like the others: this file is about the document scope, not about
+    # the instance, and a request that reached the real registry would be a claim about a
+    # deployment rather than about a double.
+    monkeypatch.setattr(
+        production.main, "review_instance_for_read",
+        lambda project_id, *, document_id=None: (None if document_id is None else "instance-a"),
+    )
     monkeypatch.setattr(production.main, "build_workflow_review", _compose)
     monkeypatch.setattr(production.main, "workflow_wire", lambda review, **kw: {
         "project_id": review.project_id,
@@ -310,8 +366,24 @@ def surface(production, monkeypatch):
     })
     monkeypatch.setattr(production.main, "render_workflow_review", lambda review: "rendered")
 
+    # The frame in force, read beside the composition on every request. Doubled so the scope
+    # tests below cannot reach the live client through it — the read is not what this file
+    # is about, but a request that performed one silently would make every assertion here a
+    # claim about a live database rather than about a double.
+    frames_asked: list = []
+
+    def _frame(project_id, **_kwargs):
+        frames_asked.append(project_id)
+        from app.production_coordinate_frames import current_frame_wire
+
+        return current_frame_wire(project_id, client=_EmptyFrameStore())
+
+    monkeypatch.setattr(production.main, "current_frame_wire", _frame)
+
     return types.SimpleNamespace(
         composed=composed,
+        frames_asked=frames_asked,
+        production=production,
         read=f"/production/review/{PROJECT}/review",
         workflow=f"/production/review/{PROJECT}/workflow",
         http=TestClient(production.main.app, headers=tokens.headers(OWNER)),
@@ -357,8 +429,10 @@ class TestRouteScope:
     def test_an_unauthenticated_read_is_still_refused(self, surface):
         assert surface.bare.get(surface.read).status_code == 401
 
-    def test_a_non_owner_is_still_refused(self, surface):
-        assert surface.other.get(surface.read).status_code == 403
+    def test_a_workspace_member_who_does_not_own_the_project_may_read(self, surface):
+        """M1.1.1 — the scope is the project's, not the caller's: any authenticated
+        workspace member may read the review for the addressed document."""
+        assert surface.other.get(surface.read).status_code == 200
 
     def test_no_credential_appears_in_the_response(self, surface):
         body = surface.http.get(surface.read).text
@@ -381,3 +455,94 @@ class TestRouteSurface:
         assert "REVIEW_DOCUMENT_UNKNOWN" in body
         # It is a membership test over the project's own documents, not an inference.
         assert "known = {document.get(\"document_id\")" in body
+
+
+# ======================================================================================
+# THE SCOPE TESTS ABOVE READ A DOUBLE, NOT A DATABASE.
+#
+# The route reads the documents AND the frame in force. Only the documents were doubled, so
+# every assertion in this file was made over a request that also performed a live read of
+# `project_coordinate_frames` — silently, because that read turns any failure into
+# `UNREADABLE`. The scope behaviour was always correct; what was not correct was the claim
+# that the fixture was what made it correct.
+# ======================================================================================
+class TestIsolation:
+    def test_the_frame_seam_is_doubled_so_a_scope_test_cannot_go_live(self, surface):
+        from app.production_coordinate_frames import current_frame_wire as live_frame
+
+        assert surface.production.main.current_frame_wire is not live_frame
+
+    def test_a_scoped_request_still_reads_the_documents_it_always_did(self, surface):
+        """E2E-002G's own subject, re-asserted under the tightened fixture: naming a
+        document still reaches the composition with it, and the frame read still happens
+        (through its double) on the way."""
+        assert surface.http.get(f"{surface.read}?document_id={DOC_A}").status_code == 200
+        assert surface.composed == [DOC_A]
+        assert surface.frames_asked == [PROJECT]
+
+    def test_the_fixture_arms_the_network_guard(self, surface):
+        """Not that the guard works (E2E-001A proves that) — that THIS fixture installed
+        it, so no test in this file can reach the network while claiming to read a double."""
+        import socket
+
+        with pytest.raises(auth.NetworkAccessAttempted):
+            socket.create_connection(("127.0.0.1", 9), timeout=0.01)
+
+    def test_the_guard_refuses_a_live_database_read_in_this_file(
+        self, production, monkeypatch
+    ):
+        auth.deny_live_io(monkeypatch)
+        auth.deny_live_clients(monkeypatch, production)
+        with pytest.raises(auth.NetworkAccessAttempted):
+            production.repository.drawing_sets_for_project(PROJECT)
+
+
+# ======================================================================================
+# THE SCOPE TESTS LOAD NO PRODUCTION CREDENTIAL (7K-C5).
+#
+# Blocking connections stops a test USING the database. It does not stop the service-role
+# credential being LOADED, and importing the route module at all is what used to load it:
+# `app.config` reads its environment at import time and `app.supabase_client` builds a
+# client from what it finds. This file reads no catalogue, so it now imports the
+# application under a placeholder instead of the repository's real `.env`.
+# ======================================================================================
+class TestConfiguration:
+    def test_the_configured_url_is_the_synthetic_one(self, surface):
+        """A URL is not a credential, and this one is a published placeholder."""
+        assert surface.production.main.SUPABASE_URL == auth.PLACEHOLDER_URL
+
+    def test_the_configured_key_is_the_synthetic_one(self, surface):
+        """Compared by DIGEST, never by value.
+
+        `==` on the raw strings would prove the same thing today, but on the day this
+        regressed pytest would print the live service-role key into the terminal, into CI
+        logs and into any captured output. A SHA-256 digest proves equality and reveals
+        nothing usable, so the failure stays loud without the secret leaving the process.
+        """
+        configured = surface.production.config.SUPABASE_SERVICE_ROLE_KEY
+        assert hashlib.sha256(configured.encode("utf-8")).hexdigest() == hashlib.sha256(
+            auth.PLACEHOLDER_KEY.encode("utf-8")
+        ).hexdigest()
+
+    def test_the_overwrite_happens_before_the_application_reads_it(self, monkeypatch):
+        """Ordering, isolated rather than inferred: the ambient value is deliberately NOT
+        the placeholder, and the modules still end up configured from the placeholder."""
+        monkeypatch.setenv("SUPABASE_URL", "https://ambient-value-must-not-be-used.test")
+        monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "ambient-value-must-not-be-used")
+
+        with auth.synthetic_production() as namespace:
+            assert os.environ["SUPABASE_URL"] == auth.PLACEHOLDER_URL
+            assert namespace.main.SUPABASE_URL == auth.PLACEHOLDER_URL
+
+    def test_this_module_does_not_reference_the_dotenv_loader(self):
+        """The J4 fixture is not merely unused here — it is not imported, and no `.env`
+        loader is named or called. Without this the file could drift back to it silently.
+
+        The forbidden strings are assembled at runtime. Written whole they would appear in
+        this function's own source, and the check would find itself and always fail.
+        """
+        source = pathlib.Path(__file__).read_text(encoding="utf-8")
+        j4_fixture = "test_real_world_j4" + "_production_extraction_report_truth"
+        dotenv_loader = "_load_" + "repo_dotenv"
+        assert j4_fixture not in source
+        assert dotenv_loader not in source

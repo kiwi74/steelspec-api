@@ -200,7 +200,7 @@ def _reconstruct(
     project_id: str,
     review_revision: int,
     package_id: str,
-    reviewer_id: str,
+    reviewer_id: str | None,
     *,
     member_rows=None,
     member_placements=None,
@@ -212,6 +212,12 @@ def _reconstruct(
     Both public readers below use this exact call: there is no second verification path and
     no second repository. For SHS_PFC_TEE the same call receives the revision-bound context
     resolver; T_JOINT_90 never invokes it.
+
+    `reviewer_id` (M1.1.1) is OPTIONAL. When supplied, it binds the record to that exact
+    reviewer — used by callers/tests that want the historical strict identity check. The
+    production workspace read passes None, because any authenticated workspace member may
+    read evidence recorded by another member; the record's own reviewer id is still read,
+    returned verbatim and never inferred or re-labelled.
     """
     resolver = member_context_resolver or _production_member_context_resolver()
     try:
@@ -243,7 +249,7 @@ def read_welded_review_evidence(
     project_id: str,
     review_revision: int,
     package_id: str,
-    reviewer_id: str,
+    reviewer_id: str | None,
     *,
     member_rows=None,
     member_placements=None,
@@ -252,10 +258,12 @@ def read_welded_review_evidence(
 ) -> WeldedEvidenceReadOutcome:
     """Reconstruct one record and return its metadata response or its named refusal.
 
-    The caller has ALREADY authenticated the reviewer and authorized the project; this
-    function takes the reviewer id only to bind the record to that identity. It never
-    authorizes, never claims and never writes. SHS/PFC context is supplied by the same
-    revision-bound resolver as the artifact reader (or by the caller for an isolated test).
+    The caller has ALREADY authenticated the reviewer and authorized the project. Under
+    M1.1.1 the project authorization is workspace-wide, so `reviewer_id` is optional:
+    None means "do not bind the record to the caller" (the workspace read), while a value
+    keeps the historical strict binding. It never authorizes, never claims and never
+    writes. SHS/PFC context is supplied by the same revision-bound resolver as the
+    artifact reader (or by the caller for an isolated test).
     """
     reconstructed, refusal = _reconstruct(
         project_id, review_revision, package_id, reviewer_id,
@@ -273,7 +281,7 @@ def read_welded_review_evidence_artifact(
     project_id: str,
     review_revision: int,
     package_id: str,
-    reviewer_id: str,
+    reviewer_id: str | None,
     *,
     member_rows=None,
     member_placements=None,
@@ -286,7 +294,8 @@ def read_welded_review_evidence_artifact(
     produced only after the SHA/size/page, persisted-answer, geometry and drawing checks have
     all passed. Nothing here writes, uploads or serves a storage path. The metadata and
     artifact readers call the SAME `_reconstruct`, so the same revision-bound context and
-    verifier decision govern both.
+    verifier decision govern both. `reviewer_id` is optional under M1.1.1 for the same
+    workspace-read reason as the metadata reader.
     """
     reconstructed, refusal = _reconstruct(
         project_id, review_revision, package_id, reviewer_id,

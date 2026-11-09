@@ -68,13 +68,24 @@ REAL_TASK_COUNTS = {
     "COMPLETE_REVIEW": 52,
     "SELECT_POSITION": 52,
     "SELECT_ATTACHMENT": 52,
-    "CONFIRM_AI_VALUES": 52,
+    # M46 — the AI-extracted member set is now an EXPLICIT selection task for every
+    # candidate; the confirmation task no longer carries that field (47 candidates still
+    # carry another AI field to confirm).
+    "SELECT_MEMBER": 52,
+    # M47 — the reviewed connection/joint type is a required explicit task for every
+    # candidate; the captured generic descriptor is never a confirmation.
+    "SELECT_CONNECTION_TYPE": 52,
+    "CONFIRM_AI_VALUES": 47,
     "PROVIDE_PLATE": 50,
     "PROVIDE_HOLE_DIAMETER": 52,
     "PROVIDE_LOCATION": 52,
     "REVIEW_SPECIFICATION": 52,
     "REVIEW_VALIDATION": 52,
     "PROVIDE_CONNECTION_IDENTITY": 52,
+    # MVP member review: 50 of the 52 candidates carry it. The other two have no connected
+    # member the CAD adapter would refuse, so no member task is emitted for them — measured
+    # from the genuine baseline, not derived.
+    "REVIEW_MEMBER_VALUES": 50,
 }
 REAL_PAGE_COUNTS = {
     1: 1, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 1, 8: 2, 9: 3, 10: 1,
@@ -92,6 +103,17 @@ CODE_TO_TASK_TYPE = {
     "AUTOMATION_BLOCKER_ATTACHMENT": "SELECT_ATTACHMENT",
     "AUTOMATION_BLOCKER_SPECIFICATION": "REVIEW_SPECIFICATION",
     "AUTOMATION_BLOCKER_VALIDATION": "REVIEW_VALIDATION",
+}
+
+# M46 — a blocker code can now be addressed by more than one task type: the PROVENANCE
+# blocker is resolved by an explicit member SELECTION for the member field, or by confirming
+# the other AI-extracted fields. The workload map states which task it actually used.
+CODE_TO_TASK_TYPES = {
+    **{code: (task_type,) for code, task_type in CODE_TO_TASK_TYPE.items()},
+    "AUTOMATION_BLOCKER_PROVENANCE": ("CONFIRM_AI_VALUES", "SELECT_MEMBER"),
+    # M47 — a missing reviewed connection type is addressed by its dedicated task as well
+    # as by the general specification acknowledgment.
+    "AUTOMATION_BLOCKER_SPECIFICATION": ("REVIEW_SPECIFICATION", "SELECT_CONNECTION_TYPE"),
 }
 
 
@@ -177,17 +199,21 @@ class TestReal52CandidateWorkloadMap:
             assert group.candidate_ids == tuple(
                 row.candidate_id for row in wm.rows
                 if code in row.blocker_codes)
-            # one code always means the same resolution task
-            assert group.task_type == CODE_TO_TASK_TYPE[code]
+            # a code maps to the resolution task(s) that address it
+            assert group.task_type in CODE_TO_TASK_TYPES[code]
 
     def test_real_task_type_distribution(self):
         _, _, wm = _workload()
         groups = {g.task_type: g for g in wm.task_type_groups}
         assert {task_type: groups[task_type].count for task_type in groups} \
             == REAL_TASK_COUNTS
-        # everything is pending except the optional connection identity task
+        # everything is pending except the two OPTIONAL task types. "Pending" in this map
+        # means a REQUIRED task still open (see exception_workload: `task.required and not
+        # task.resolved`), and neither connection identity nor MVP member review addresses a
+        # 7Z blocker — so neither is ever pending, however many remain open.
+        optional_task_types = ("PROVIDE_CONNECTION_IDENTITY", "REVIEW_MEMBER_VALUES")
         for task_type, group in groups.items():
-            if task_type == "PROVIDE_CONNECTION_IDENTITY":
+            if task_type in optional_task_types:
                 assert group.pending_count == 0
                 assert group.pending_candidate_ids == ()
             else:
@@ -250,9 +276,9 @@ class TestReal52CandidateWorkloadMap:
         assert "task PROVIDE_CONNECTION_IDENTITY: 52 candidates (0 pending)" in summary
         assert "material missing: 6 candidates" in summary
         assert summary[-1] == "52 candidates require action"
-        # 1 header + 1 decision + 9 blockers + 10 tasks + 31 pages
+        # 1 header + 1 decision + 9 blockers + 13 tasks + 31 pages
         # + 2 materials + 1 action line
-        assert len(summary) == 55
+        assert len(summary) == 58
 
     def test_every_projected_value_is_verbatim_from_the_contract(self):
         _, contract, wm = _workload()

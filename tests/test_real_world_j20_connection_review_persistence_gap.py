@@ -720,7 +720,14 @@ API_ROUTES_NOT_DECLARED_HERE = frozenset({
     "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
 })
 
-#: Every declared route of the production application, frozen. J20 added none.
+#: Every declared route of the production application with the legacy review UI DISABLED —
+#: the DEFAULT, fail-closed state (`REVIEW_UI_ENABLED` absent/false). J20 added none.
+#:
+#: The `/review` mount is the ONE conditionally-declared entry: `app.main` mounts it only
+#: when `REVIEW_UI_ENABLED=true`, so it is held in `FROZEN_ROUTES_REVIEW_UI_ENABLED` below
+#: and `expected_routes()` chooses the exact set for the configuration the application was
+#: imported under. The equality guards compare against that chooser; they never weaken the
+#: assertion to tolerate a missing or extra route.
 FROZEN_ROUTES = (
     (("POST",), "/continue-extraction/{project_id}"),
     (("POST",), "/extract/{project_id}"),
@@ -731,13 +738,49 @@ FROZEN_ROUTES = (
     # recorded and adds no route that accepts, applies or records anything, so the
     # vocabulary rule below still holds and the route carries none of its ten words.
     (("GET",), "/production/review/{project_id}/annotations"),
-    # J47: the FIRST route that accepts a decision. It is why the vocabulary rule below
-    # now names it as its one declared exception rather than holding over every path:
+    # 7L-U: the SECOND route that accepts a decision about a MEMBER — which assembly
+    # a mark belongs to, by the source evidence. It writes one row of one
+    # append-only table, scoped by the project in its path, and it composes no
+    # schedule, draws no sheet and takes no gate decision.
+    (("POST",), "/production/review/{project_id}/assembly-memberships"),
+    # STAGE 8B: recording ONE reviewer decision about whether ONE document's review may
+    # exist BESIDE its project's legacy review chain. It is a coexistence decision, not a
+    # connection review: it resolves no connection, opens no review, records no revision,
+    # generates no artifact and takes no gate decision. Its path names "decisions", so the
+    # vocabulary guard below names it as its SECOND declared exception.
+    (("POST",), "/production/review/{project_id}/coexistence-decisions"),
+    # A007 COMPONENT DELIVERY: ONE read-only GET that serves one verified envelope-only
+    # component sheet (PL013/PL022/PL026/PL027) scoped to the project's own recorded A007
+    # source page. It accepts no decision, writes no row, uploads nothing, adds no member
+    # sheet to either shop-drawing ZIP and refuses PL038 (unsettled quantity). Its path
+    # carries none of the ten words the vocabulary rule names.
+    (("GET",),
+     "/production/review/{project_id}/component-drawings/{mark}"),
+    # J47: the FIRST route that accepts a decision. It is one of the two declared
+    # exceptions the vocabulary rule below names rather than holding over every path:
     # this route's job IS to record a human resolution against a connection, so its path
     # names a connection and a resolve, and a rule that could not say so would have to be
     # deleted instead of narrowed.
     (("POST",),
      "/production/review/{project_id}/connections/{package_id}/resolve"),
+    # M53: the READ-ONLY welded review-evidence retrieval. A GET that reconstructs one
+    # already-recorded revision through the existing reviewer/project authorization and the
+    # M51A evidence contract. It accepts no decision, takes no claim, records no revision,
+    # writes no pointer and produces no fabrication state. Its path names a connection and a
+    # package, so the vocabulary guard names it as its THIRD declared exception.
+    (("GET",),
+     "/production/review/{project_id}/connections/{package_id}/welded-evidence"),
+    # M54: the authenticated download of the EXACT verified PDF bytes for that same record.
+    # A GET that runs the same authorization and reconstruction first; it accepts no decision,
+    # takes no claim, records no revision, uploads nothing and writes no pointer.
+    (("GET",),
+     "/production/review/{project_id}/connections/{package_id}/welded-evidence/artifact"),
+    # J63E6: declaring the project's ONE coordinate frame, and invalidating the frame in force.
+    # Neither resolves a suffix fallback, creates a catalogue row, generates an artifact or
+    # takes a gate decision; the invalidation excludes placements rather than rewriting them.
+    # Both paths carry none of the ten words the vocabulary rule names and none of J29's three.
+    (("POST",), "/production/review/{project_id}/coordinate-frame-invalidations"),
+    (("POST",), "/production/review/{project_id}/coordinate-frames"),
     # J64: the FIRST route that records a fact about a SOURCE DOCUMENT rather than about
     # what a reading of one found. It writes one column of one `project_documents` row —
     # the role a human asserted — scoped by the project in its path, and it chooses no
@@ -752,12 +795,56 @@ FROZEN_ROUTES = (
     # ten words.
     (("POST",),
      "/production/review/{project_id}/documents/{document_id}/selected-drawing"),
+    # J63B: the READ-ONLY reviewer evidence surface. A GET that renders one project's
+    # members (with the catalogue answer, identity resolution and readiness diagnostic) and
+    # connection requirements. It accepts NO decision, takes no claim, records no revision,
+    # generates no artifact, applies no resolution and writes nothing — so the vocabulary
+    # rule below still holds and its path carries none of those ten words.
+    (("GET",), "/production/review/{project_id}/evidence"),
+    # M1.38: the READ-ONLY fabrication artifact access route. A GET that authenticates,
+    # authorises the project, resolves a RECORDED review item by revision/package and mints
+    # one short-lived signed URL for its already-verified PDF. It accepts no decision, takes
+    # no claim, records no revision, uploads nothing and writes no pointer. Its path carries
+    # none of the ten vocabulary words.
+    (("GET",), "/production/review/{project_id}/fabrication-artifact"),
     # J50: the baseline-opening operation. It records the project's OWN reconstructed
     # revision-0 review baseline and nothing else — no decision, no artifact, no claim, no
     # generation — so the vocabulary rule below still holds and its path carries none of
     # those ten words. It accepts no field at all: an opening request is empty.
+    # 7L-V: the mark IDENTITY decision — which of several captured spellings is one member. It
+    # writes one row of one append-only table, scoped by the project in its path, and it merges
+    # nothing itself: the assembly schedule applies the record only when a reviewer approved it.
+    (("POST",), "/production/review/{project_id}/mark-identities"),
     (("POST",), "/production/review/{project_id}/open"),
     (("POST",), "/production/review/{project_id}/pages/{page_number}/retry"),
+    # J63G2 (Stage 2B): recording a human PLATE HOLE DATUM decision for one plate. A POST that
+    # records one reviewer's decision about which end a plate's hole chain is measured from and
+    # how the source's competing dimensions are read. It places no hole, builds no geometry,
+    # imports no CAD, reads no free text as a geometry and takes no gate decision — a stored
+    # decision clears NO gate, and the offset/closure checks against source evidence belong to
+    # the later readiness stage. Its path carries none of the ten words the vocabulary rule names
+    # AND none of J29's three, so no guard is narrowed by it.
+    (("POST",), "/production/review/{project_id}/plate-hole-data"),
+    # J63G2 (Stage 3F): recording a PLATE-HOLE SOURCE OBSERVATION — one transcription of what a
+    # drawing page states about one plate's hole chain. A POST that records one reviewer's
+    # transcription: the chain, its competing dimensions and whether a datum end is stated. It
+    # decides no datum, builds no geometry, imports no CAD, places no hole and takes no gate
+    # decision — so it changes no gate outcome. Its path carries none of the ten words the
+    # vocabulary rule names AND none of J29's three, so no guard is narrowed by it.
+    (("POST",), "/production/review/{project_id}/plate-hole-source-evidence"),
+    # J63J1: recording a human PLATE JOINT decision for one plate. A POST that records one
+    # reviewer's OWN WORDS for how a plate is joined to its carrier, with an optional datum
+    # offset, evidence and a rationale. It places nothing, draws nothing, models no weld,
+    # imports no CAD, reads no free text as a geometry and takes no gate decision — so it
+    # changes no gate outcome. Its path carries none of the ten words the vocabulary rule names
+    # AND none of J29's three, so that guard is not narrowed by it.
+    (("POST",), "/production/review/{project_id}/plate-joints"),
+    # J63E2: recording a human MEMBER PLACEMENT decision. A POST that records one reviewer's
+    # placement for one member — a position in a frame the reviewer DECLARES, or an explicit
+    # statement that it could not be resolved. It infers no coordinate, builds no geometry,
+    # imports no CAD and takes no gate decision. Its path carries none of the ten words the
+    # vocabulary rule names AND none of J29's three, so no guard is narrowed by it.
+    (("POST",), "/production/review/{project_id}/positions"),
     # E2E-001A: the review READ contract. A GET that renders the composition the workflow
     # route already renders, as DATA rather than as a page — because every production route
     # authenticates from an Authorization header, which a browser form POST cannot carry,
@@ -765,6 +852,43 @@ FROZEN_ROUTES = (
     # no claim, records no revision, generates no artifact and reads no working directory,
     # so the vocabulary rule below still holds and its path carries none of those ten words.
     (("GET",), "/production/review/{project_id}/review"),
+    # J63E1: recording a human SECTION IDENTITY decision for one member. A POST that records
+    # one reviewer decision about one member's section identity — it resolves no suffix
+    # fallback, creates no catalogue row, generates no artifact and takes no gate decision,
+    # and it changes no gate outcome. Its path deliberately carries none of the ten words the
+    # vocabulary rule names AND none of J29's three, so that guard is not narrowed by it.
+    (("POST",), "/production/review/{project_id}/section-identities"),
+    # THE PRODUCTION PILOT SHOP-DRAWING PACKAGE. A GET that composes a project's recorded
+    # evidence into an assembly schedule, the single-part member sheets that evidence
+    # supports, and a deterministic manifest, then returns them as a ZIP. It accepts no
+    # decision, takes no claim, records no revision, writes no pointer or storage object and
+    # generates no connection drawing; every missing member is named as a blocker.
+    (("GET",), "/production/review/{project_id}/shop-drawings"),
+    # M1.40: the READ-ONLY source inventory. A GET that states, for every source document of
+    # the authorized project, its recorded identity, the lineage its readings came from, its
+    # page coverage and every AI connection candidate the existing 7Y/7X layers already
+    # report — per document, never merged across documents. It accepts no decision, takes no
+    # claim, records no revision, generates no artifact, applies no recorded decision and
+    # writes nothing, so the vocabulary rule below still holds.
+    (("GET",), "/production/review/{project_id}/source-inventory"),
+    # M1.41: the READ-ONLY evidence-cited reviewer task pack. The SAME inventory shape with
+    # one evidence block per candidate: exact J28 annotation addresses (drawing, page, run,
+    # extractor version, coordinates, source SHA), recorded J66 citations that name the same
+    # document, and the genuine 7AC task set. No write, no decision, no artifact.
+    (("GET",), "/production/review/{project_id}/source-inventory/evidence"),
+    # M1.42: the READ-ONLY coordinate-anchored evidence viewer. It resolves ONE recorded
+    # J28 occurrence (or the J66 citation naming it) and returns a bounded crop of the
+    # real source page, rendered by the existing region renderer. The caller names the
+    # occurrence's own primary key, never a document, path, bucket or output. No write.
+    (("GET",), "/production/review/{project_id}/source-inventory/evidence/crop"),
+    # M1.43: the READ-ONLY one-page evidence strip. It lists the selected page's
+    # authoritative J28 occurrences, each independently cropped from ONE source read and
+    # ONE temporary PDF. A refused item carries no crop. No write, no decision.
+    (("GET",), "/production/review/{project_id}/source-inventory/evidence/strip"),
+    # M57: recording an explicit source-issue applicability/supersession decision. A POST
+    # that records the reviewer's choice or an explicit UNRESOLVED; it changes no source
+    # document, extraction, inventory or package and does not itself make coverage VERIFIED.
+    (("POST",), "/production/review/{project_id}/source-issues"),
     # J25: the milestone that decided to bind. It is the READ-ONLY reconstruction
     # surface — it renders the queue and adds no route that accepts a decision, so the
     # vocabulary rule below still holds and the route carries none of its ten words.
@@ -778,12 +902,42 @@ FROZEN_ROUTES = (
     # renders still cannot resolve anything, and this route accepts no decision.
     (("POST",), "/projects/{project_id}/documents"),
     (("POST",), "/retry-extraction/{project_id}"),
-    ((), "/review"),
 )
 
-#: J47's decision-accepting route, named once so the guards below can make their one
-#: exception by IDENTITY rather than by a pattern that would let a second one in.
+#: The one conditional entry: `app.main` mounts the legacy review UI only when the
+#: deployment explicitly sets `REVIEW_UI_ENABLED=true`. Its path is the mount point, with
+#: no methods of its own, so it is compared as `((), "/review")` exactly as Starlette
+#: declares it.
+FROZEN_ROUTES_REVIEW_UI_ENABLED = FROZEN_ROUTES + (((), "/review"),)
+
+
+def expected_routes(*, review_ui_enabled: bool):
+    """The exact route set for the configuration the application was imported under."""
+    return FROZEN_ROUTES_REVIEW_UI_ENABLED if review_ui_enabled else FROZEN_ROUTES
+
+
+#: J47's decision-accepting route, named once so the guards below can make their
+#: exceptions by IDENTITY rather than by a pattern that would let a third one in.
 J47_RESOLUTION_ROUTE = "/production/review/{project_id}/connections/{package_id}/resolve"
+
+#: Stage 8B's coexistence-decision route. It is a decision route, but not a connection
+#: review; it is named separately so the vocabulary guard can stay exact.
+COEXISTENCE_DECISION_ROUTE = "/production/review/{project_id}/coexistence-decisions"
+
+#: M53's READ-ONLY welded-evidence route. It names a connection and a package because it
+#: addresses one recorded revision; it accepts no decision and writes nothing.
+WELDED_EVIDENCE_ROUTE = (
+    "/production/review/{project_id}/connections/{package_id}/welded-evidence")
+WELDED_EVIDENCE_ARTIFACT_ROUTE = (
+    "/production/review/{project_id}/connections/{package_id}/welded-evidence/artifact")
+
+#: The four paths the vocabulary guard deliberately admits. Any other is refused.
+DECLARED_VOCABULARY_EXCEPTIONS = (
+    J47_RESOLUTION_ROUTE,
+    COEXISTENCE_DECISION_ROUTE,
+    WELDED_EVIDENCE_ROUTE,
+    WELDED_EVIDENCE_ARTIFACT_ROUTE,
+)
 
 
 def _declared_routes(application):
@@ -801,30 +955,34 @@ class TestNoProductionBindingWasAdded:
     proofs exist so that "we added no binding" is a checked fact, not a claim."""
 
     def test_the_production_route_set_is_unchanged(self, production):
-        assert _declared_routes(production.main.app) == FROZEN_ROUTES
+        assert _declared_routes(production.main.app) == expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_no_route_touches_a_connection_review(self, production):
         """No path names a connection, a contract, a package, a decision, a
-        blocker, a task or a gate — with ONE declared exception.
+        blocker, a task or a gate — with FOUR declared, named exceptions.
 
-        J47 is the milestone that bound connection review, and it did it with exactly one
-        route, named here. The rule is narrowed to that identity rather than relaxed: a
-        SECOND path naming any of these words is still refused, which is what this guard
-        was always for."""
+        J47 is the milestone that bound connection review, Stage 8B adds the
+        coexistence-decision route, M53 adds the read-only welded-evidence metadata route,
+        and M54 adds its PDF download. All four are named by identity in
+        `DECLARED_VOCABULARY_EXCEPTIONS`; any FIFTH path naming one of these words is still
+        refused, which is what this guard was always for."""
         forbidden = ("connection", "contract", "package", "candidate", "decision",
                      "blocker", "task", "gate", "resolve", "review-items")
         for _, path in _declared_routes(production.main.app):
-            if path == J47_RESOLUTION_ROUTE:
+            if path in DECLARED_VOCABULARY_EXCEPTIONS:
                 continue
             lowered = path.lower()
             assert not [word for word in forbidden if word in lowered], path
 
-    def test_the_exception_is_exactly_one_route_and_it_is_j47s(self, production):
-        """The exception above is only as narrow as this: one path, and it is J47's."""
-        named = [path for _, path in _declared_routes(production.main.app)
-                 if path == J47_RESOLUTION_ROUTE]
-        assert named == [J47_RESOLUTION_ROUTE]
-        assert J47_RESOLUTION_ROUTE in [path for _, path in FROZEN_ROUTES]
+    def test_the_vocabulary_exceptions_are_exactly_the_four_named_routes(self, production):
+        """The exception set is only as narrow as this: these four paths, each once."""
+        paths = [path for _, path in _declared_routes(production.main.app)]
+        for route in DECLARED_VOCABULARY_EXCEPTIONS:
+            assert paths.count(route) == 1, route
+            assert any(route == path for _, path in FROZEN_ROUTES), route
+        assert len(DECLARED_VOCABULARY_EXCEPTIONS) == 4
 
     def test_the_production_review_package_does_not_import_the_contract(self):
         """No production module reads the 7AK contract or its view model — so
@@ -844,15 +1002,18 @@ class TestNoProductionBindingWasAdded:
             assert not [m for m in imported if "review_contract" in m or "review_view_model" in m], path.name
             assert "build_connection_review_contract" not in source, path.name
 
-    def test_the_j19_binding_still_holds_three_things_and_no_workflow(self):
-        """The J19 binding binds ONE project's page-exception record. It holds no
-        workflow, so there is no place a connection review could have been
-        smuggled in."""
+    def test_the_j19_binding_holds_the_established_values_and_no_workflow(self):
+        """The J19 binding binds ONE project's page-exception record. M1.1.1 adds the
+        project's RECORDED storage namespace beside the caller's identity — two
+        different things under workspace access — and nothing else. It holds no
+        workflow, so there is no place a connection review could have been smuggled in."""
         from app.production_review.binding import ProjectReviewBinding
         from app.production_review.project_read import ProjectReviewRecord
 
         fields = dataclasses.fields(ProjectReviewBinding)
-        assert [f.name for f in fields] == ["identity", "record", "decision"]
+        assert [f.name for f in fields] == [
+            "identity", "record", "decision", "storage_owner_id",
+        ]
         assert fields[1].type in (ProjectReviewRecord, "ProjectReviewRecord")
 
     def test_no_process_global_workflow_state_was_introduced(self):
@@ -928,6 +1089,52 @@ class TestNoProductionBindingWasAdded:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            "20261007000000_k1a_review_instances.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            # Stage 7V's, added by the same rule: it creates the review-instance registry's
+            # per-document key — the one fact a project reviewing TWO of its documents needs
+            # stated by the database rather than inferred by the application. It is ONE partial
+            # unique index: no table, column, key, trigger, function or privilege is touched, no
+            # instance is created, no row is backfilled and no document is assigned to any
+            # historical chain. It carries no owner, no role and no membership of its own.
+            "20261016000000_7v_review_instance_document_key.sql",
+            # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+            # two documents of one project no longer contend for one claim. It alters the claim
+            # table's key and replaces both claim functions; it carries no owner, no role and no
+            # membership of its own, and it rewrites no applied file.
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            # Stage 8B's, and it implements none of them either: a coexistence decision is not one
+            # of the four folded-away tables, which are still nowhere.
+            "20261018000000_8b_review_instance_coexistence.sql",
+            # Stage 8C.2 added one for the same reason: it replaces one function's return
+            # projection, and it implements none of the four either.
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+            "20261104000000_p4_document_supersession_integrity.sql",
+            "20261105000000_m1_clarification_foundation.sql",
+            "20261105010000_m1_1_1_workspace_project_read_access.sql",
+            "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+            "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         ], migrations
         for name in migrations:
             assert "j20" not in name.lower()
@@ -941,7 +1148,15 @@ class TestNoProductionBindingWasAdded:
         stays an exact set of those two files rather than a lower bound, so a third file
         naming either table has to be declared here rather than absorbed. J65 ratified that
         widening, and only that widening: it is a permission for the TWO migrations that
-        own the review tables to name them, not a general licence to name them anywhere."""
+        own the review tables to name them, not a general licence to name them anywhere.
+
+        K1B DECLARED ITSELF HERE, which is exactly what the paragraph above requires of it.
+        It is the third file to name the item table, and it names it because it ALTERS it:
+        the item table gains the instance column, every existing row is mapped to its own
+        project's instance, and its primary key and its foreign key to the snapshot are
+        replaced. It is not a general licence either — it is one structural change by one
+        migration — and the assertion is still an exact set of three rather than a lower
+        bound, so a FOURTH file naming either table has to be declared here in turn."""
         text = "\n".join(p.read_text() for p in (REPO / "supabase").rglob("*.sql")).lower()
         for absent in (
             "connection_review_findings", "connection_review_readings",
@@ -949,13 +1164,36 @@ class TestNoProductionBindingWasAdded:
             "connection_review_outputs",
         ):
             assert absent not in text, absent
-        appearing_in = [
+        # Sorted, so the assertion is about WHICH files and not about the order the
+        # filesystem hands them back in: `rglob` guarantees no order, and an unsorted
+        # comparison would have failed the moment a third file appeared in a position the
+        # directory walk happened to choose.
+        appearing_in = sorted(
             p.name for p in (REPO / "supabase").rglob("*.sql")
             if "connection_review_items" in p.read_text().lower()
-        ]
+        )
         assert appearing_in == [
             "20260925000000_j22_connection_review_persistence.sql",
             "20260929010000_j66_field_evidence_citations.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            # K2 replaces the snapshot writer's body, which inserts the item rows, so it
+            # names the item table by the same right K1C-1 does: it IS the writer.
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            # M51A names the item table because its welded-evidence table carries a
+            # composite foreign key to the item's own primary key. It adds no column to the
+            # item table and rewrites no snapshot; the assertion stays an exact set, so
+            # this file is recorded rather than absorbed. No migration was reordered,
+            # renamed or rewritten to satisfy this test.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            # M67H adds the two durable-artifact columns and re-emits the writer body
+            # with those columns in its item INSERT. It is the writer, by the same right
+            # K2 and K1C-1 name the table; recorded here, not absorbed.
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            # M67H1 moves the item key to the instance-qualified identity and re-points
+            # the child foreign keys; it names the item table as the keyed parent.
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
         ], appearing_in
 
     def test_the_read_only_entry_points_of_the_contract_still_require_a_workflow(self, production):

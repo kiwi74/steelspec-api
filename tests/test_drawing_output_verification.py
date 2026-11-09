@@ -521,16 +521,44 @@ def test_drawing_output_verification_module_imports_are_pure():
             imported.add(node.module)
 
     assert imported == {
-        "app.cad_engine.automation_pipeline",         # the reference-data identity type only (7AA)
+        "app.cad_engine.attachment_placement",
+        "app.cad_engine.attachment_placement_geometry",
+        "app.cad_engine.assembly_schedule",
+        "app.cad_engine.automation_pipeline",
+        "app.cad_engine.schedule_content_evidence",
+        "app.cad_engine.source_byte_identity",
+        # M7 — the SHARED pure component-sheet layout: the verifier maps the measured
+        # outline to the same page transform the generator uses. No reportlab/CAD import.
+        "app.cad_engine.component_layout",
+        "app.cad_engine.drawing_contracts",
+        "app.cad_engine.hole_layout",
         "app.cad_engine.drawing_dispatch",           # the genuine 7AF manifest types/statuses only
+        "app.cad_engine.hole_state",                 # the explicit reviewed NO_HOLES literal only
+        # MILESTONE 35 — the reviewed member-face projection is recomputed from the PLACED
+        # member solid (never from the artifact) and its measured circles are read out of the
+        # vector content stream.
+        "app.cad_engine.member_face_projection",
+        "app.cad_engine.member_hole_occlusion",      # measured hole visibility only
+        # M66F — the pure catalogue-binding digest is reused, not reimplemented: the
+        # freshness check must compare the same canonical row projection the decision
+        # recorded.
+        "app.cad_engine.member_section_identities",
         "app.cad_engine.multi_member_connection",    # the multi-member assembly type (7AV)
         "app.cad_engine.reviewed_connection_assembly",  # the genuine assembly type only
+        # M8B — the reviewed component-placement assembly: the verifier recomputes its
+        # occurrence rows and HLR outline. CadQuery-free; the solids are read, never rebuilt.
+        "app.cad_engine.reviewed_placement_assembly",
+        "app.cad_engine.solid_projection",           # true HLR outline recomputation
         "collections.abc",
         "dataclasses",
         "hashlib",                                   # SHA-256 artifact identity
+        "io",                                        # the schedule verifier reads delivered bytes
+        "json",                                      # the schedule manifest's canonical serialization
+        "math",                                      # circle-path geometry
         "pathlib",
         "pypdf",                                     # the real PDF parser
         "re",
+        "typing",                                    # annotations only
     }
     lowered = source.lower()
     for forbidden in ("supabase", "anthropic", "fastapi", "cadquery", "reportlab", "ezdxf"):

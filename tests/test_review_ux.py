@@ -205,7 +205,7 @@ class TestDetailPresentation:
         ]
         positions = [page.index(marker) for marker in order]
         assert positions == sorted(positions)
-        assert page.index("Resolve connection") < page.index("Evidence note (optional)")
+        assert page.index("Resolve connection") < page.index("Evidence note (required when supplying hole centres or a source binding)")
 
     def test_attention_banner_counts_and_blocker_content(self, sequence):
         states, out = sequence
@@ -294,14 +294,14 @@ class TestDetailPresentation:
         _bind(states[0], out)
         page = session_module.render_connection_page("RP-0001")
         view = _connection_view(states[0], "RP-0001")
-        assert len(view.tasks) == 8
+        assert len(view.tasks) == 9   # 8 before MVP member review, whose task is the 9th
         # Each task appears in the view's order (titles also occur inside
         # other tasks' descriptions, so ordering is pinned on the ids).
         positions = [page.index(f'id="task-{task.task_id}"') for task in view.tasks]
         assert positions == sorted(positions)
-        assert page.count('id="task-RP-0001-T0') == 8
+        assert page.count('id="task-RP-0001-T0') == 9
         # Completed state is the task's own resolved flag — all open at rev 0.
-        assert page.count(">unanswered</span>") == 8
+        assert page.count(">unanswered</span>") == 9
         assert page.count(">answered</span>") == 0
 
     def test_submit_area_has_one_primary_button_and_the_current_revision(self, sequence):
@@ -466,7 +466,7 @@ class TestRealArklesAcceptance:
         assert "Connection ID not yet supplied" in detail
         assert "M12" in detail and "Ø" not in detail
         assert f"source drawing {SOURCE_DRAWING_ID}; page 7" in detail
-        assert detail.count('id="task-RP-0001-T0') == 8
+        assert detail.count('id="task-RP-0001-T0') == 9
         for code in ARKLES_BLOCKER_CODES:
             assert code in detail
 
@@ -487,8 +487,8 @@ class TestRealArklesAcceptance:
         detail = session_module.render_connection_page("RP-0001")
         assert "Connection verified" in detail
         assert "CONN-ARKLES-001" in detail
-        assert detail.count(">answered</span>") == 8
-        assert detail.count('id="task-RP-0001-T0') == 8
+        assert detail.count(">answered</span>") == 9
+        assert detail.count('id="task-RP-0001-T0') == 9
         assert "Provenance" in detail
         # RP-0002 is untouched by the resolution — still a full review.
         rp2 = session_module.render_connection_page("RP-0002")

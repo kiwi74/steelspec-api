@@ -1273,7 +1273,8 @@ class _ComponentPlateGeometry:
 
 
 def build_component_plate_pdf(plate_bounds, holes, *, mark: str, section: str, length_mm: float,
-                              quantity: int = 1, material: str | None = None, revision: str = "A",
+                              quantity: int = 1, quantity_label: str | None = None,
+                              material: str | None = None, revision: str = "A",
                               date: _datetime.date | None = None,
                               drawing_number: str | None = None,
                               general_notes=(), general_notes_source: str | None = None,
@@ -1286,7 +1287,9 @@ def build_component_plate_pdf(plate_bounds, holes, *, mark: str, section: str, l
                               source_references: tuple[str, ...] | None = None,
                               source_document_sha256: str | None = None,
                               source_mass_kg: float | None = None,
-                              source_area_m2: float | None = None) -> bytes:
+                              source_area_m2: float | None = None,
+                              demonstrator_note: str | None = None,
+                              warning_banner: str | None = None) -> bytes:
     """One plate component's detail sheet, from MEASURED bounds and holes.
 
     `plate_bounds` is the plate solid's own bounding box and `holes` are hole records whose
@@ -1322,6 +1325,15 @@ def build_component_plate_pdf(plate_bounds, holes, *, mark: str, section: str, l
         raise DrawingValidationError(
             f"A component plate drawing requires a positive length (got {length_mm!r})."
         )
+    if quantity_label is not None and (
+            not isinstance(quantity_label, str) or not quantity_label.strip()):
+        raise DrawingValidationError(
+            f"quantity_label must be a non-empty string or absent (got {quantity_label!r}); "
+            "an unknown quantity is never silently defaulted in the title block.")
+    if warning_banner is not None and (
+            not isinstance(warning_banner, str) or not warning_banner.strip()):
+        raise DrawingValidationError(
+            f"warning_banner must be a non-empty string or absent (got {warning_banner!r}).")
     if detail_title is not None and (
             not isinstance(detail_title, str) or not detail_title.strip()):
         raise DrawingValidationError("detail_title must be a non-empty string or absent")
@@ -1392,9 +1404,17 @@ def build_component_plate_pdf(plate_bounds, holes, *, mark: str, section: str, l
     c = canvas.Canvas(buffer, pagesize=PAGE_SIZE, invariant=1)
     _draw_border(c)
 
-    c.setFont(*FONT_INFO_LABEL)
-    c.drawString(_pt(CONTENT_MARGIN_MM), _pt(PAGE_SIZE[1] / mm - CONTENT_MARGIN_MM - 4),
-                 COMPONENT_DEMONSTRATOR_NOTE)
+    if warning_banner is not None:
+        # A caller-requested safety warning is drawn in the bold view-title face rather than
+        # the small info face, so an incomplete component cannot be mistaken for a normal
+        # demonstrator.  Existing callers pass no warning_banner and keep the original note.
+        c.setFont(*FONT_VIEW_TITLE)
+        c.drawString(_pt(CONTENT_MARGIN_MM), _pt(PAGE_SIZE[1] / mm - CONTENT_MARGIN_MM - 4),
+                     warning_banner)
+    else:
+        c.setFont(*FONT_INFO_LABEL)
+        c.drawString(_pt(CONTENT_MARGIN_MM), _pt(PAGE_SIZE[1] / mm - CONTENT_MARGIN_MM - 4),
+                     demonstrator_note or COMPONENT_DEMONSTRATOR_NOTE)
 
     # The plate is fitted to the sheet from its OWN measured bounds, so a plate of any size is
     # drawn inside the usable region at a scale that keeps every chain, label and the
@@ -1415,7 +1435,7 @@ def build_component_plate_pdf(plate_bounds, holes, *, mark: str, section: str, l
     )
     _draw_title_block(
         c, _ComponentPlateGeometry(mark=mark, section_name=section, length_mm=float(length_mm)),
-        quantity, metadata, TITLE_BLOCK_ORIGIN_MM,
+        quantity, metadata, TITLE_BLOCK_ORIGIN_MM, quantity_label=quantity_label,
     )
 
     if notes:
@@ -1443,7 +1463,9 @@ def _fit_value_font(value: str, col_width_mm: float) -> tuple[str, float]:
 
 
 def _draw_tb_grid_row(c, ox: float, top_y: float, width_mm: float,
-                       cols: list[tuple[str, str]]) -> float:
+                       cols: list[tuple[str, str]],
+                       *,
+                       label_font: tuple[str, float] | None = None) -> float:
     """
     One title-block row: a label sub-line above a bold value sub-line,
     in `len(cols)` evenly-split columns, with vertical dividers
@@ -1452,7 +1474,8 @@ def _draw_tb_grid_row(c, ox: float, top_y: float, width_mm: float,
 
     Labels are bold small caps-weight; values are bold and fitted to their own cell so a long
     drawing number cannot cross into its neighbour. The cell heights and positions are
-    unchanged.
+    unchanged. `label_font` lets a caller state its own label size (the A007 demonstrator
+    raises it to its minimum note size); every other caller keeps the shared default.
     """
     label_h, value_h = 4.2, 6.3
     row_h = label_h + value_h
@@ -1464,7 +1487,7 @@ def _draw_tb_grid_row(c, ox: float, top_y: float, width_mm: float,
         if i > 0:
             c.setLineWidth(LW_TABLE_RULE)
             c.line(_pt(cx), _pt(bottom_y), _pt(cx), _pt(top_y))
-        c.setFont(*FONT_TB_LABEL)
+        c.setFont(*(label_font or FONT_TB_LABEL))
         c.drawString(_pt(cx + 2), _pt(top_y - label_h + 1), label)
         c.setFont(*_fit_value_font(value, col_w))
         c.drawString(_pt(cx + 2), _pt(bottom_y + 1.6), value)
@@ -1475,7 +1498,8 @@ def _draw_tb_grid_row(c, ox: float, top_y: float, width_mm: float,
 
 
 def _draw_title_block(c, geometry, quantity: int, metadata: DrawingMetadata,
-                       origin_mm: tuple[float, float]) -> None:
+                       origin_mm: tuple[float, float], *,
+                       quantity_label: str | None = None) -> None:
     """
     Structured title block: sheet title, drawing-admin row (number/
     rev/date), member row (mark/section/length/qty), the sheet status
@@ -1526,7 +1550,7 @@ def _draw_title_block(c, geometry, quantity: int, metadata: DrawingMetadata,
         ("MARK", geometry.mark),
         ("SECTION", geometry.section_name),
         ("LENGTH", f"{geometry.length_mm:g} mm"),
-        ("QTY", str(quantity)),
+        ("QTY", quantity_label if quantity_label is not None else str(quantity)),
     ])
     cursor = _draw_sheet_status_row(c, ox, cursor, width_mm, metadata)
     if has_source_row:
@@ -3513,6 +3537,7 @@ def build_pdf(
     date: _datetime.date | None = None,
     section_properties: Any = None,
     source_references: tuple[str, ...] | None = None,
+    source_document_sha256: str | None = None,
     pilot_marking: str | None = None,
 ) -> bytes:
     """
@@ -3537,6 +3562,10 @@ def build_pdf(
         status=status,
         material=material or "NOT SPECIFIED",
         source_references=source_references,
+        # STAGE 51K5 — the source document's recorded content hash, printed in the same
+        # title-block row the connection/component sheets already use. None draws no row;
+        # nothing is inferred.
+        source_document_sha256=source_document_sha256,
     )
 
     if pilot_marking is not None:

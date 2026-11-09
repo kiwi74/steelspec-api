@@ -65,6 +65,11 @@ EXPECTED_BY_CONSTANT = {
     "TASK_REVIEW_VALIDATION": None,
     "TASK_PROVIDE_CONNECTION_IDENTITY": None,
     "TASK_PROVIDE_MATERIAL_SPECIFICATION": "material",
+    # MVP member review. None, and it is not an oversight: the task's values are
+    # MEMBER-keyed (member_statuses / member_lengths), not connection-field-keyed, so it
+    # addresses no ENGINEERING_FIELD — the same honest statement the grouped and
+    # whole-connection tasks make one line above.
+    "TASK_REVIEW_MEMBER_VALUES": None,
     "TASK_CONFIRM_AUTOMATION": None,
 }
 EXPECTED_BY_TYPE = {getattr(ex, name): value for name, value in EXPECTED_BY_CONSTANT.items()}
@@ -344,8 +349,9 @@ class TestEveryConstructionSiteStatesItsField:
     than trusting them, so a call site that forgets, or that states a different field,
     reddens here."""
 
-    def test_there_are_fifteen_add_sites_in_the_review_task_set(self):
-        assert len(_task_calls(_tree(), "add")) == 15
+    def test_there_are_sixteen_add_sites_in_the_review_task_set(self):
+        """Fifteen before MVP member review; the sixteenth is its appended member task."""
+        assert len(_task_calls(_tree(), "add")) == 16
 
     def test_the_two_confirm_task_sites_are_make_task_calls(self):
         """`add`'s own forwarding call is excluded, so these are the two `_confirm_task`
@@ -413,7 +419,8 @@ class TestTheGenuineArklesFixture:
     def test_the_real_task_types_the_capture_exercises_are_the_ones_observed(self, arkles):
         assert sorted({t.task_type for _, t in _tasks_of(arkles)}) == [
             "COMPLETE_REVIEW", "PROVIDE_CONNECTION_IDENTITY", "PROVIDE_HOLE_DIAMETER",
-            "PROVIDE_LOCATION", "PROVIDE_PLATE", "REVIEW_SPECIFICATION", "REVIEW_VALIDATION",
+            "PROVIDE_LOCATION", "PROVIDE_PLATE", "REVIEW_MEMBER_VALUES",
+            "REVIEW_SPECIFICATION", "REVIEW_VALIDATION",
             "SELECT_MEMBER_POSITION_ATTACHMENT",
         ]
 
@@ -879,15 +886,37 @@ class TestR3IsStillUnwired:
         it: the word may appear in exactly the three modules J66 touched, and nowhere else.
         A comment is enough to trip it — which is the point of the fence, and it is why
         J79's explanation of the identity binding is written without it."""
+        # DECLARED EXCEPTIONS, each narrow and each CHECKED. Both modules below reach the
+        # word as ORDINARY ENGLISH, unrelated to the vocabulary this fence protects:
+        #
+        #   * `app/accuracy/sarsfield_regions.py` — a dataclass field naming the page image,
+        #     the rectangle and the annotation the accuracy scorecard cites;
+        #   * `app/production_assembly_schedule.py` — the word inside one prose comment.
+        #
+        # THE POLICY IS UNCHANGED: the word remains confined to the three J66 modules plus
+        # these two named exceptions, and the loop below asserts each exception names NONE of
+        # the J66 vocabulary — so an exception cannot become somewhere the vocabulary lives.
+        declared_unrelated = (
+            "app/accuracy/sarsfield_regions.py",
+            "app/production_assembly_schedule.py",
+        )
+        j66_citation_vocabulary = (
+            "CITATION_", "ReviewFieldCitation", "citation_from_row",
+        )
         naming = sorted(
             str(path.relative_to(APP.parent)) for path in APP.rglob("*.py")
             if "citation" in path.read_text(encoding="utf-8").lower()
+            and str(path.relative_to(APP.parent)) not in declared_unrelated
         )
         assert naming == [
             "app/cad_engine/connection_review_snapshot.py",
             "app/cad_engine/review_contract.py",
             "app/engineering_data/connection_review_repository.py",
         ], naming
+        for declared in declared_unrelated:
+            text = (APP.parent / declared).read_text(encoding="utf-8")
+            for symbol in j66_citation_vocabulary:
+                assert symbol not in text, (declared, symbol)
 
     def test_the_exception_module_still_writes_nothing(self):
         """A task now states an engineering field. It still opens no connection, reads no

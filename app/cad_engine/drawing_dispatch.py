@@ -803,10 +803,22 @@ def dispatch_fabrication_drawing(
                     notes = ("REVIEWED MEMBER-FACE HOLES — see source line.",)
                     member_refs = tuple(getattr(validated, "source_refs", ()) or ())
                     refs = [dict(ref) for ref in member_refs if isinstance(ref, Mapping)]
-                    if group.source_document_sha256 is not None:
+                    # STAGE 51K5 — the group's own document hash wins when the review
+                    # stated one. Otherwise the collection's server-recorded source hash is
+                    # used, exactly as the plate/part branches do, so the reviewed member-
+                    # face sheet is bound to the same source document as its connection.
+                    group_identity = dict(single_part_source_identity or {})
+                    member_face_hash = (
+                        group.source_document_sha256
+                        or group_identity.get("document_sha256")
+                        or kwargs.get("source_document_sha256"))
+                    if member_face_hash is not None:
                         refs.append({
-                            "page": group.source_page,
-                            "document_sha256": group.source_document_sha256,
+                            "page": (
+                                group.source_page
+                                if group.source_page is not None
+                                else group_identity.get("page")),
+                            "document_sha256": member_face_hash,
                         })
                     source_refs = tuple(refs)
                     source_references = source_references_from_refs(source_refs)
@@ -1199,12 +1211,34 @@ def dispatch_fabrication_drawing(
                     from app.drawing_generator.interface import (
                         generate_placed_member_fabrication_drawing_pdf,
                     )
+                    # STAGE 51K5 — a reviewed part sheet prints the SAME source identity
+                    # the connection sheet does, so 7AQ can bind it to the server-recorded
+                    # source document hash. Only a hash the review actually holds is
+                    # supplied; with none, the member's own preserved refs stay unchanged.
+                    identity = dict(single_part_source_identity or {})
+                    generic_hash = (
+                        identity.get("document_sha256")
+                        or kwargs.get("source_document_sha256"))
+                    generic_refs = None
+                    if generic_hash is not None:
+                        generic_refs = ({
+                            "drawing_id": (
+                                identity.get("drawing_id")
+                                or kwargs.get("source_drawing_id")),
+                            "drawing_number": identity.get("drawing_number"),
+                            "revision": (
+                                identity.get("revision")
+                                or kwargs.get("revision")),
+                            "page": identity.get("page"),
+                            "document_sha256": generic_hash,
+                        },)
                     generate_placed_member_fabrication_drawing_pdf(
                         member,
                         part_path,
                         material=kwargs.get("material"),
                         revision=kwargs.get("revision", "A"),
                         date=kwargs.get("date"),
+                        source_refs=generic_refs,
                     )
             except Exception as error:  # noqa: BLE001 — recorded per member, never invented
                 errors.append(f"{mark}: {type(error).__name__}: {error}")

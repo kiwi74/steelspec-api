@@ -1091,8 +1091,14 @@ def resolve_project_connection(
         pdf_kwargs["source_document_sha256"] = source_issue.document_sha256
         pdf_kwargs["revision"] = (
             source_issue.revision if source_issue.revision is not None else "NOT RECORDED")
-    elif isinstance(extraction_revision, str) and extraction_revision.strip():
-        pdf_kwargs["revision"] = extraction_revision.strip()
+    else:
+        if isinstance(extraction_revision, str) and extraction_revision.strip():
+            pdf_kwargs["revision"] = extraction_revision.strip()
+        # STAGE 51K5 — the collection's source-document hash is printed whenever the
+        # server recorded one, even when the extraction states no revision. The reviewed
+        # drawing must carry the source identity it is bound to; a revision is not a
+        # prerequisite for stating which document the sheet came from. A missing hash
+        # stays missing (nothing is inferred).
         if collection_hash is not None:
             pdf_kwargs["source_document_sha256"] = collection_hash
 

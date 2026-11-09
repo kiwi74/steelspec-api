@@ -65,6 +65,7 @@ from app.engineering_data.section_catalogue import (
     CATALOGUE_VERSION,
     CatalogueMatcher,
 )
+from app.accuracy.selby_sheet_005 import SOURCE_DOCUMENT_SHA256
 from tests.test_real_world_material_extraction import (
     SELBY_JOURNEY_PROJECT_ID,
     SELBY_JOURNEY_SOURCE_DRAWING_ID,
@@ -104,6 +105,7 @@ def _page1_journey_catalogue(output_dir):
         [page1], project_id=SELBY_JOURNEY_PROJECT_ID,
         source_drawing_id=SELBY_JOURNEY_SOURCE_DRAWING_ID,
         known_member_marks=marks, drawing_set_page_count=SELBY_PAGE_COUNT,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     initial = evaluate_project_for_automation(intake.collection, intake=intake)
     built = build_exception_resolution_package(
@@ -131,10 +133,12 @@ def _bb_journey_catalogue(output_dir):
         [page5], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
         drawing_set_page_count=SELBY_PAGE_COUNT,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     scoped_collection = create_project_connection_collection(
         [_view_b_b_entry(page5)], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     intake = dataclasses.replace(full_intake, collection=scoped_collection)
     initial = evaluate_project_for_automation(scoped_collection, intake=intake)
@@ -169,10 +173,12 @@ def _aa_journey_catalogue(output_dir):
         [page5], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
         drawing_set_page_count=SELBY_PAGE_COUNT,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     scoped_collection = create_project_connection_collection(
         [_view_a_a_entry(page5)], project_id=JOURNEY_PROJECT_ID,
         source_drawing_id=JOURNEY_SOURCE_DRAWING_ID, known_member_marks=marks,
+        source_document_sha256=SOURCE_DOCUMENT_SHA256,
     )
     intake = dataclasses.replace(full_intake, collection=scoped_collection)
     rows = dict(JOURNEY_MEMBER_ROWS)

@@ -217,7 +217,19 @@ class TestRequestValidity:
 
     def test_no_status_approved_or_decision_parameter(self):
         signature = inspect.signature(build_fabrication_package)
-        assert set(signature.parameters) == {"acceptance", "output_dir", "expected_revision"}
+        assert set(signature.parameters) == {
+            "acceptance", "output_dir", "expected_revision", "views", "required_views",
+            # M8A — an optional list of REVIEWED records, not a status/approval/decision.
+            # It is recorded in the manifest and never sets a package outcome.
+            "reviewed_placements",
+            # M8B — the validated placement projection. It can BLOCK an incomplete
+            # package but never sets an approval/status/decision.
+            "placement_projection",
+            # M8F — per-included-connection placement reviews; never an approval/status.
+            "placement_reviews",
+        }
+        for forbidden in ("status", "approved", "decision"):
+            assert forbidden not in signature.parameters
 
 
 # ---------------------------------------------------------------------------
@@ -375,16 +387,20 @@ class TestRealArklesPackage:
             }
             evidence = audit["drawing_evidence"]
             assert evidence["source_drawing_id"] == SOURCE_DRAWING_ID
-            assert evidence["drawing_number"] is None
+            # Milestone 15: the candidate keeps the SOURCE PAGE's own drawing number,
+            # rather than inheriting page 1's (which is None in this capture).
+            assert evidence["drawing_number"] == "41"
             decisions = audit["human_decisions"]
-            assert len(decisions) == 8
+            # The nine tasks this fixture records (including the M47 reviewed connection
+            # type), plus MVP member review — the tenth genuine human decision.
+            assert len(decisions) == 10
             for decision in decisions:
                 assert decision["applied"] is True
                 assert decision["task_id"]
             # the three approval tasks (COMPLETE_REVIEW, REVIEW_SPECIFICATION,
             # REVIEW_VALIDATION) are recorded with answer None by design;
             # every engineering question carries its supplied answer
-            assert sum(1 for d in decisions if d["answer"] is not None) == 5
+            assert sum(1 for d in decisions if d["answer"] is not None) == 7
             labels = {entry[1] for entry in audit["field_provenance"]}
             assert labels and labels <= set(EXISTING_PROVENANCE)
             assert audit["ai_observations"]["member_references"]
@@ -659,12 +675,13 @@ class TestModulePurity:
         tree = ast.parse(MODULE_SOURCE)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                assert all(alias.name.split(".")[0] in {"dataclasses", "hashlib", "json", "re", "io", "pathlib"}
+                assert all(alias.name.split(".")[0] in {
+                    "collections", "dataclasses", "hashlib", "json", "re", "io", "pathlib"}
                            for alias in node.names), node.names
             elif isinstance(node, ast.ImportFrom):
                 root = node.module.split(".")[0]
-                assert root in {"app", "pypdf", "dataclasses", "hashlib", "json",
-                                "re", "io", "pathlib"}, node.module
+                assert root in {"app", "pypdf", "collections", "dataclasses", "hashlib",
+                                "json", "re", "io", "pathlib"}, node.module
 
     def test_scope_statement_and_reason_are_honest(self, genuine):
         manifest = _read_manifest(genuine.package)

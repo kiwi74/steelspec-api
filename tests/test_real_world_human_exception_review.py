@@ -45,6 +45,7 @@ BRIEF ITEM MAP:
 import copy
 import dataclasses
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -60,6 +61,7 @@ from app.cad_engine.exception_resolution import (
     ANSWER_LOCATION_VALUE,
     ANSWER_MATERIAL_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_MEMBER_SELECTION,
     ANSWER_PLATE_VALUE,
     ANSWER_POSITION_VALUE,
@@ -70,6 +72,7 @@ from app.cad_engine.exception_resolution import (
     TASK_PROVIDE_LOCATION,
     TASK_PROVIDE_PLATE,
     TASK_SELECT_ATTACHMENT,
+    TASK_SELECT_MEMBER,
 )
 from app.cad_engine.exception_workload import build_exception_workload_map
 from app.cad_engine.placement import MemberPlacement
@@ -89,7 +92,7 @@ from app.cad_engine.review_view_model import render_project_view
 from app.review_ui import render as render_module
 from app.review_ui import session as ui_session
 from tests.test_real_world_exception_workload import (
-    CODE_TO_TASK_TYPE,
+    CODE_TO_TASK_TYPES,
     EXPECTED_IDS,
     REAL_BLOCKER_COUNTS,
     REAL_PAGE_COUNTS,
@@ -105,7 +108,12 @@ from tests.test_real_world_multi_member_connection import (
     JOURNEY_ANSWERS_BY_TASK_TYPE,
     JOURNEY_CONNECTION_ID,
 )
-from tests.test_real_world_production_coverage import _resolutions_for
+from tests.test_real_world_production_coverage import (
+    UI_MEMBER_LENGTH_MM,
+    _resolutions_for,
+    member_review_answer,
+    member_selection_answer,
+)
 from tests.test_real_world_review_intake_provenance import (
     PINNED_SHA256,
     _accumulated,
@@ -127,24 +135,31 @@ EVIDENCE_7B3 = (
 MISSING_MATERIAL_IDS = ("RP-0033", "RP-0034", "RP-0038", "RP-0040",
                         "RP-0041", "RP-0049")
 
-# The exact provenance split after the full RP-0009 resolution: the two
-# AI-extracted fields the human CONFIRMED stay HUMAN_REVIEWED (the AI's own
-# values, accepted — not replaced), the five fields the human SUPPLIED are
+# The exact provenance split after the full RP-0009 resolution: the material
+# value the human CONFIRMED stays HUMAN_REVIEWED, the member set the human
+# explicitly SELECTED and the five fields the human SUPPLIED are
 # HUMAN_SUPPLEMENTED, and every other AI reading keeps no human label at all.
 RP0009_RESOLVED_PROVENANCE = {
-    ("connected_member_marks", "HUMAN_REVIEWED"),
+    ("connected_member_marks", "HUMAN_SUPPLEMENTED"),
+    ("connection_type", "HUMAN_SUPPLEMENTED"),
     ("position", "HUMAN_SUPPLEMENTED"),
     ("plate", "HUMAN_SUPPLEMENTED"),
     ("holes", "HUMAN_SUPPLEMENTED"),
     ("location", "HUMAN_SUPPLEMENTED"),
     ("attachments", "HUMAN_SUPPLEMENTED"),
     ("material", "HUMAN_REVIEWED"),
+    # The reviewed plate identity and the explicit reviewed hole centres are
+    # human-supplied values, recorded through the same answers as the fields
+    # above. They are not AI readings and carry no AI provenance.
+    ("plate_mark", "HUMAN_SUPPLEMENTED"),
+    ("hole_pattern_owner_mark", "HUMAN_SUPPLEMENTED"),
+    ("plate_hole_centres", "HUMAN_SUPPLEMENTED"),
 }
 
 # The genuine artifact's byte size as produced by the real generator in this
 # environment (pinned from two independent runs; not an engineering property).
 RP0009_PDF_NAME = f"{JOURNEY_CONNECTION_ID}-fabrication.pdf"
-RP0009_PDF_SIZE = 3981
+RP0009_PDF_SIZE = 4926
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +185,32 @@ def _item(workflow, package_id):
                 if i.package_id == package_id)
 
 
+def _located_hole_answer(group, answer):
+    """The shared fixture's hole answer, bound to THIS candidate's recorded address.
+
+    The workload-wide fixture deliberately reuses ONE reviewed geometry across candidates. Its
+    SOURCE BINDING is the one part that is not reusable: a located hole feature may only name
+    the drawing page and VIEW it is applied to. A candidate that records no view cannot carry a
+    located feature at all, so the feature is withheld there rather than claimed against an
+    unknown source.
+    """
+    if not isinstance(answer, dict) or "source_binding" not in answer:
+        return answer
+    page, reference = group.source_page, group.detail_reference
+    if isinstance(page, bool) or not isinstance(page, int) \
+            or not isinstance(reference, str) or not reference.strip():
+        return {key: value for key, value in answer.items()
+                if key not in ("centres", "source_binding")}
+    binding = dict(answer["source_binding"])
+    binding["page_number"] = page
+    binding["detail_reference"] = reference
+    # The shared fixture's drawing number/revision belong to its own sheet; a candidate is
+    # bound by its recorded drawing id, page and view, which are rewritten here.
+    binding.pop("drawing_number", None)
+    binding.pop("revision", None)
+    return {**answer, "source_binding": binding}
+
+
 def _resolve_full_rp0009(workflow, output_dir):
     """The complete human resolution of the real page-5 VIEW B-B candidate."""
     group = _group(workflow, "RP-0009")
@@ -182,13 +223,31 @@ def _resolve_full_rp0009(workflow, output_dir):
 
 
 def _resolutions_except(group, skip_task_types, evidence=EVIDENCE_7B3):
-    """All genuine B-B answers except the named task types left unanswered."""
-    return [
-        HumanResolution(task.task_id, task.task_type, task.answer_type,
-                        copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[task.task_type]),
-                        evidence=evidence)
-        for task in group.tasks if task.task_type not in skip_task_types
-    ]
+    """All genuine B-B answers except the named task types left unanswered.
+
+    MVP member review is answered from the task itself, like every other task: its payload
+    is MEMBER-KEYED, so the shared B-B map cannot carry it for candidates whose members
+    differ from the B-B group's."""
+    skip = set(skip_task_types)
+    resolutions = []
+    for task in group.tasks:
+        if task.task_type in skip:
+            continue
+        if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+            answer = member_review_answer(task)
+        elif task.answer_type == ANSWER_MEMBER_SELECTION:
+            answer = member_selection_answer(task)
+            if len(answer) < 2:
+                # An explicit selection needs at least two members; leave it open rather
+                # than manufacture a set the connection cannot use.
+                continue
+        else:
+            answer = copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[task.task_type])
+            if task.answer_type == ANSWER_HOLES_VALUE:
+                answer = _located_hole_answer(group, answer)
+        resolutions.append(HumanResolution(
+            task.task_id, task.task_type, task.answer_type, answer, evidence=evidence))
+    return resolutions
 
 
 def _record(workflow, package_id):
@@ -250,10 +309,53 @@ def _isolated_ui_session():
 # as the UI's own inputs expect (the 7AN encode pattern, applied to real data).
 # ---------------------------------------------------------------------------
 
-def _encode_task(task):
+# --------------------------------------------------------------------------------------
+# STAGE 7J-C — the ONE project coordinate frame in force for these tests. A reviewed location
+# is bound to the frame in force and the page carries that identity back in the form. The frame
+# read is stubbed: no database and no live frame store is touched.
+# --------------------------------------------------------------------------------------
+LOCATION_FRAME_ID = "Stage7J-C-F1"
+
+
+def _declared_frame_row(project_id):
+    return {
+        "id": LOCATION_FRAME_ID, "project_id": project_id, "frame_revision": 1,
+        "name": "Site grid frame", "origin_description": "grid A/1 at finished floor",
+        "x_axis_description": "east", "y_axis_description": "north",
+        "z_axis_description": "up", "units": "mm", "rotation_units": "degrees",
+        "handedness": "RIGHT_HANDED", "rationale": "site datum", "declared_by": "reviewer",
+        "current": True, "recorded_at": "2026-10-13",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _one_declared_project_frame(monkeypatch):
+    from app.cad_engine import connection_locations
+    monkeypatch.setattr(
+        connection_locations, "current_frame_rows_for_project",
+        lambda project_id, *, client=None: (_declared_frame_row(project_id),),
+    )
+
+
+def _encode_task(task, group):
     """One contract task -> {form field: text} using the UI's own naming."""
     names = render_module.task_input_names(task)
-    value = copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[task.task_type])
+    if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+        # MVP member review, encoded exactly as the UI's own parser reads it:
+        # `member_mark|length_mm`, one per line. The marks are the ones the task itself
+        # OFFERED (its allowed_options) — never a mark the connection does not join — and
+        # the length is explicit test data. A form must be complete for these tests to
+        # reach the staleness/refusal behaviour they assert, so this field is filled
+        # rather than skipped.
+        return {names[0]: "\n".join(
+            f"{mark}|{UI_MEMBER_LENGTH_MM:g}" for mark in task.allowed_options)}
+    value = (
+        member_selection_answer(task)
+        if task.answer_type == ANSWER_MEMBER_SELECTION
+        else copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE[task.task_type])
+    )
+    if task.answer_type == ANSWER_HOLES_VALUE:
+        value = _located_hole_answer(group, value)
     if task.answer_type == ANSWER_MEMBER_POSITION_ATTACHMENTS:
         marks, position, attachments = value
         return {
@@ -262,8 +364,16 @@ def _encode_task(task):
             names[2]: "\n".join(
                 f"{a['member_mark']}|{a['surface_reference']}" for a in attachments),
         }
-    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE, ANSWER_LOCATION_VALUE):
-        return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items())}
+    if task.answer_type == ANSWER_LOCATION_VALUE:
+        # STAGE 7J-C: the page shows the frame in force and carries its identity back.
+        return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items()),
+                render_module.location_frame_input_name(task): LOCATION_FRAME_ID}
+    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE):
+        # Nested values (the located feature's source binding) must survive the form as JSON:
+        # the UI's own parser reads each value with `json.loads`.
+        return {names[0]: "\n".join(
+            f"{key}: {json.dumps(v) if isinstance(v, (dict, list)) else v}"
+            for key, v in value.items())}
     if task.answer_type in (ANSWER_APPROVE_REVIEW, ANSWER_ACKNOWLEDGMENT):
         return {names[0]: ""}
     if task.answer_type in (ANSWER_MEMBER_SELECTION, ANSWER_CONFIRMED_FIELDS):
@@ -281,8 +391,9 @@ def _form_for(workflow, package_id, **overrides):
         ui_session.REVISION_FIELD: str(workflow.revision),
         ui_session.EVIDENCE_FIELD: EVIDENCE_7B3,
     }
+    group = _group(workflow, package_id)
     for task in contract.tasks:
-        form.update(_encode_task(task))
+        form.update(_encode_task(task, group))
     form.update(overrides)
     return form
 
@@ -326,12 +437,17 @@ class TestRealCandidateCaseA:
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)
         provenance = _item(advanced, "RP-0009").provenance
         assert {(p.field, p.provenance) for p in provenance} == RP0009_RESOLVED_PROVENANCE
-        # Exactly the two fields the human CONFIRMED (accepted the AI's own
-        # values) are HUMAN_REVIEWED — confirmed, not rewritten.
+        # Only the field the human CONFIRMED (accepted the AI's own value) is
+        # HUMAN_REVIEWED. The member set is an explicit SELECTION, so it is
+        # HUMAN_SUPPLEMENTED like the other human-supplied fields — never a confirmation.
         reviewed = {p.field for p in provenance if p.provenance == "HUMAN_REVIEWED"}
-        assert reviewed == {"connected_member_marks", "material"}
+        assert reviewed == {"material"}
         supplied = {p.field for p in provenance if p.provenance == "HUMAN_SUPPLEMENTED"}
-        assert supplied == {"position", "plate", "holes", "location", "attachments"}
+        assert supplied == {
+            "connected_member_marks", "connection_type", "position", "plate", "holes",
+            "location", "attachments", "plate_mark", "hole_pattern_owner_mark",
+            "plate_hole_centres",
+        }
 
     def test_ai_values_stay_verbatim(self, tmp_path):
         before = _item(_fresh(), "RP-0009")
@@ -347,11 +463,11 @@ class TestRealCandidateCaseA:
     def test_unconfirmed_ai_fields_gain_no_human_label(self, tmp_path):
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)
         fields = {p.field for p in _item(advanced, "RP-0009").provenance}
-        # Weld readings, bolt readings, connection type and confidence were
-        # NOT part of any human answer — they must not silently gain human
-        # provenance just because a resolution happened.
-        assert not fields & {"bolt_readings", "weld_readings",
-                             "connection_type", "confidence"}
+        # Weld readings, bolt readings and confidence were NOT part of any human answer —
+        # they must not silently gain human provenance just because a resolution happened.
+        # The connection type IS a reviewed field (an explicit SELECT_CONNECTION_TYPE
+        # answer), so it is deliberately excluded from this untouched set.
+        assert not fields & {"bolt_readings", "weld_readings", "confidence"}
 
     def test_source_identity_unchanged_through_resolution(self, tmp_path):
         before = _item(_fresh(), "RP-0009").evidence
@@ -405,7 +521,13 @@ class TestRealCandidateCaseB:
         tasks = _item(advanced, "RP-0001").tasks
         plate = next(t for t in tasks if t.task_type == TASK_PROVIDE_PLATE)
         assert plate.resolved is False
-        assert all(t.resolved for t in tasks if t.task_type != TASK_PROVIDE_PLATE)
+        # M46 — this candidate's AI member candidates ('001', 'PL028') are not among the
+        # validated project choices, so the explicit selection task cannot be answered with
+        # them and deliberately stays open. Every other task is resolved.
+        selection = next(t for t in tasks if t.task_type == TASK_SELECT_MEMBER)
+        assert selection.resolved is False
+        assert all(t.resolved for t in tasks
+                   if t.task_type not in (TASK_PROVIDE_PLATE, TASK_SELECT_MEMBER))
 
     def test_blockers_name_the_missing_field(self, incomplete):
         _, advanced, _ = incomplete
@@ -632,16 +754,24 @@ class TestEndToEndProductionProof:
         _, acceptance = resolved_and_accepted
         row = next(c for c in acceptance.connections if c.package_id == "RP-0009")
         decisions = row.trace.human_decisions
-        assert len(decisions) == 10
+        # M46/M47 added the explicit member selection and the reviewed connection type.
+        assert len(decisions) == 12
         assert all(d.applied and d.refusal_reason is None for d in decisions)
         by_type = {d.task_type: d for d in decisions}
         expected = copy.deepcopy(JOURNEY_ANSWERS_BY_TASK_TYPE)
         assert by_type["COMPLETE_REVIEW"].answer is None
+        assert by_type["SELECT_MEMBER"].answer == tuple(expected["SELECT_MEMBER"])
+        assert by_type["SELECT_CONNECTION_TYPE"].answer == expected["SELECT_CONNECTION_TYPE"]
         assert by_type["SELECT_POSITION"].answer == expected["SELECT_POSITION"]
         assert by_type["SELECT_ATTACHMENT"].answer == tuple(expected["SELECT_ATTACHMENT"])
         assert by_type["CONFIRM_AI_VALUES"].answer == expected["CONFIRM_AI_VALUES"]
         assert by_type["PROVIDE_PLATE"].answer == expected["PROVIDE_PLATE"]
-        assert by_type["PROVIDE_HOLE_DIAMETER"].answer == expected["PROVIDE_HOLE_DIAMETER"]
+        # 7AC normalises a centres payload to a tuple of float pairs (the same
+        # normalisation it applies to every other structured answer); the
+        # reviewed values themselves are unchanged.
+        hole_answer = dict(expected["PROVIDE_HOLE_DIAMETER"])
+        hole_answer["centres"] = tuple(tuple(pair) for pair in hole_answer["centres"])
+        assert by_type["PROVIDE_HOLE_DIAMETER"].answer == hole_answer
         assert by_type["PROVIDE_LOCATION"].answer == expected["PROVIDE_LOCATION"]
         assert by_type["REVIEW_SPECIFICATION"].answer is None
         assert by_type["REVIEW_VALIDATION"].answer is None
@@ -699,9 +829,11 @@ class TestReviewUIVerticalSlice:
             "Where is this connection located in the project space?",
         ):
             assert question in body
-        # The AI's own values, verbatim — never rewritten.
-        assert ("Current AI value: (('connected_member_marks', "
-                "['005', 'PL018', 'PL032', 'PL025']), ('material', '300'))") in body
+        # The AI's own values, verbatim — never rewritten. The member candidates are shown on
+        # the explicit SELECT_MEMBER task; the confirmation task carries only what it still
+        # confirms (material here).
+        assert "Current AI value: ['005', 'PL018', 'PL032', 'PL025']" in body
+        assert "Current AI value: (('material', '300'),)" in body
         # Unverified at revision 0: no verified banner, ever.
         assert "&#10003; Connection verified" not in body
 
@@ -786,7 +918,9 @@ class TestReviewUIVerticalSlice:
         # RP-0033's AI section must not carry a material value the AI never
         # read; the CONFIRM question lists only what the AI actually saw.
         assert "('material', '300')" not in body
-        assert "'connected_member_marks', 'plate'" in body
+        # M46 — the member candidates have their own SELECT_MEMBER task; the confirmation
+        # task carries only the plate reading the AI actually saw.
+        assert "'plate'" in body
 
 
 # =============================================================================
@@ -874,14 +1008,15 @@ class TestNegativeProofs7B3:
         after_human = {p.field for p in after.provenance
                        if p.provenance in ("HUMAN_REVIEWED", "HUMAN_SUPPLEMENTED")}
         # Only fields named by a human answer may gain a human label.
-        answered = {"connected_member_marks", "material", "position",
-                    "plate", "holes", "location", "attachments"}
+        answered = {"connected_member_marks", "connection_type", "material", "position",
+                    "plate", "holes", "location", "attachments",
+                    "plate_mark", "hole_pattern_owner_mark", "plate_hole_centres"}
         assert after_human <= answered
         # AI readings the human never touched keep their AI provenance...
         untouched = before_fields - after_human
         assert untouched <= {
             "connected_member_marks", "material", "weld_readings",
-            "bolt_readings", "connection_type", "confidence"}
+            "bolt_readings", "confidence"}
 
     # N7 — provenance is never fabricated: only the existing vocabulary.
     def test_n7_provenance_vocabulary_only(self, tmp_path):
@@ -916,7 +1051,7 @@ class TestNegativeProofs7B3:
     def test_n9_source_drawing_cannot_change(self, tmp_path):
         advanced = _resolve_full_rp0009(_fresh(), tmp_path)
         assert _item(advanced, "RP-0009").evidence.source_drawing_id == "SELBY-C1136"
-        assert _item(advanced, "RP-0009").evidence.drawing_number == "001"
+        assert _item(advanced, "RP-0009").evidence.drawing_number == "005"
 
     # N10 — candidate identity cannot change through resolution.
     def test_n10_candidate_id_cannot_change(self, tmp_path):
@@ -1021,7 +1156,7 @@ class TestReal52CandidateRegression:
         assert task_counts == REAL_TASK_COUNTS
         page_counts = {g.source_page: g.count for g in workload.page_groups}
         assert page_counts == REAL_PAGE_COUNTS
-        assert all(g.task_type == CODE_TO_TASK_TYPE[g.blocker_code]
+        assert all(g.task_type in CODE_TO_TASK_TYPES[g.blocker_code]
                    for g in workload.blocker_code_groups)
 
     def test_rp0009_canonical_state_untouched(self):

@@ -879,17 +879,17 @@ class TestTheExistingRefusalsAreUnchanged:
             )
 
     def test_an_unsupported_family_is_still_refused_the_same_way(self, make_real_matcher):
-        # 200UC46.2 is carried by the real catalogue; UC has no CAD builder.
+        # CHS is carried by the real catalogue; it still has no CAD builder.
         # The family refusal must still be the family refusal — the identity
         # rule must not have taken its place.
         matcher = make_real_matcher([{
-            "name": "200UC46.2", "family": "UC", "weight_per_metre": 46.2,
+            "name": "219.1x8.0CHS", "family": "CHS", "weight_per_metre": 41.7,
             "depth": None, "flange_width": None, "flange_thickness": None,
-            "web_thickness": None, "leg_size": None, "thickness": None,
-            "width": None, "outside_diameter": None,
+            "web_thickness": None, "leg_size": None, "thickness": 8.0,
+            "width": None, "outside_diameter": 219.1,
         }])
         with pytest.raises(GeometryValidationError, match="no supported CAD profile builder"):
-            real_member_to_validated_member(_member_row("200UC46.2"), matcher)
+            real_member_to_validated_member(_member_row("219.1x8.0CHS"), matcher)
 
     def test_review_required_is_still_refused_first(self, make_real_matcher):
         with pytest.raises(GeometryValidationError, match="review_required"):

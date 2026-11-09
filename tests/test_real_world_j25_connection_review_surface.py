@@ -227,7 +227,8 @@ def _no_history(drawing_id):
     return []
 
 
-def _surface(production, monkeypatch, *, store, projects, owner, recorded=None, user_id=None):
+def _surface(production, monkeypatch, *, store, projects, owner, recorded=None, user_id=None,
+             documents=None):
     """The real application, the real route, and one authenticated client.
 
     The HTTP layer's own read is answered by a client that refuses every table but
@@ -241,11 +242,51 @@ def _surface(production, monkeypatch, *, store, projects, owner, recorded=None, 
     answers that read with the empty history. The recordings above already hold no review
     items, so nothing in this file's own expectations moves: the seam exists so the SURFACE
     stays offline, not so any band is answered differently.
+
+    STAGE 8D.3 added a fifth, and it closes a HOLE rather than adding a convenience. The read
+    entry's `review_documents()` reads a project's source documents through
+    `project_documents_for_project`, which is NOT one of `ALLOWED_READS` — so it ran the real
+    function against `app.engineering_data.repository`'s module-level client and opened a LIVE
+    query with the caller's project id. It is answered here from `documents`, a mapping of
+    project id to rows that defaults to none — the state every existing fixture is already in,
+    so no caller's expectations move — and the read can no longer leave the process.
     """
     client = _ProjectsClient(projects)
     monkeypatch.setattr(production.main, "supabase", client)
     for name in j24a.ALLOWED_READS:
         monkeypatch.setattr(production.repository, name, getattr(store, name))
+    declared_documents = dict(documents or {})
+    monkeypatch.setattr(
+        production.repository, "project_documents_for_project",
+        lambda project_id: list(declared_documents.get(project_id, ())),
+    )
+    # STAGE 8D.3, the remaining un-doubled reads — found by arming `deny_live_clients` and
+    # letting it NAME the seam, one call path at a time, rather than by reading harder.
+    #
+    # The reconstruction reaches each of these with `getattr(store, name, None)`, and each has a
+    # DOCUMENTED behaviour for a store that does not expose it: "a double that does not expose
+    # this read states no decision, which is the pre-J63E1 behaviour" (repository.py:622). They
+    # are not in `ALLOWED_READS`, so without this they ran the REAL functions, which delegate to
+    # the decision stores and reach the shared client lazily.
+    #
+    # REMOVING the attribute is what that seam was designed for. Answering with a shape of our
+    # own invention would be a different statement about the store, and a wrong one.
+    for not_exposed in (
+        "member_section_decisions_for_project",
+        "member_position_decisions_for_project",
+        "current_project_coordinate_frame",
+        "read_plate_joint_decisions",
+        # M66F's decision-context reader was added after this fixture, which is why an
+        # undoubled call opened a live read. Removing it selects the module's documented
+        # fallback (`member_rows_for_project`, already doubled through ALLOWED_READS).
+        "member_decision_context_rows_for_project",
+    ):
+        monkeypatch.delattr(production.repository, not_exposed, raising=False)
+    # The reconstruction also resolves a drawing's source document. Its own docstring gives the
+    # absent answer — "`None` is the honest answer for a drawing created before J61 or by the DXF
+    # path, and it is the absence of a document rather than a blank one" — and it is not in
+    # `ALLOWED_READS`, so it too ran the real function against the shared client.
+    monkeypatch.setattr(production.repository, "document_for_drawing", lambda drawing_id: None)
     monkeypatch.setattr(
         workflow_review, "section_matcher_for_review", lambda: j24a._StubMatcher(),
     )
@@ -401,11 +442,13 @@ class TestTheBoundary:
         assert response.status_code == 401, response.text
         assert selby.client.tables_read == []
 
-    def test_an_authenticated_non_owner_is_forbidden(self, selby):
+    def test_an_authenticated_workspace_member_is_allowed(self, selby):
+        """M1.1.1 — workspace access, not ownership, is the rule: a member who does
+        not own the project may read it, and the project's own record is read."""
         response = selby.other.get(selby.url())
-        assert response.status_code == 403, response.text
-        assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
-        assert selby.store.calls == [], selby.store.calls
+        assert response.status_code == 200, response.text
+        assert SELBY_PROJECT in response.text
+        assert selby.store.calls, selby.store.calls
 
     def test_an_unknown_project_is_not_found(self, selby):
         response = selby.http.get("/production/review/no-such-project/workflow")
@@ -416,13 +459,18 @@ class TestTheBoundary:
         "?user_id=" + SELBY_OWNER, "?owner=" + SELBY_OWNER, "?role=service_role",
         "?sub=" + SELBY_OWNER, "?project_id=" + SELBY_PROJECT, "?authorized=true",
     ])
-    def test_no_client_supplied_field_can_grant_access(self, selby, query):
+    def test_no_client_supplied_field_changes_which_project_is_read(self, selby, query):
+        """M1.1.1 — access is already workspace-wide, so a query field cannot grant
+        anything it did not already have. What it also cannot do is change WHICH
+        project the path addresses; the response still names the path's project."""
         response = selby.other.get(selby.url() + query)
-        assert response.status_code == 403, (query, response.text)
+        assert response.status_code == 200, (query, response.text)
+        assert SELBY_PROJECT in response.text
 
-    def test_one_projects_credential_cannot_read_another_project(self, production, monkeypatch):
-        """Two projects, two owners, one client serving both by id. The refusal is the
-        rule's, and the reads that DID happen are the requested project's own."""
+    def test_one_projects_credential_reads_each_addressed_project(self, production, monkeypatch):
+        """Two projects, two owners, one client serving both by id. A workspace
+        member may read both, and each response is built from the addressed
+        project's own record — never from the caller's own project."""
         selby_store = j24a._selby_store()
         arkles_store = j24a._arkles_store()
 
@@ -445,13 +493,15 @@ class TestTheBoundary:
         mine = surface.http.get(surface.url(SELBY_PROJECT))
         theirs = surface.http.get(surface.url(ARKLES_PROJECT))
         assert mine.status_code == 200, mine.text
-        assert theirs.status_code == 403, theirs.text
-        assert SELBY_PROJECT in mine.text and SELBY_PROJECT not in theirs.text
+        assert theirs.status_code == 200, theirs.text
+        assert SELBY_PROJECT in mine.text and ARKLES_PROJECT not in mine.text
+        assert ARKLES_PROJECT in theirs.text and SELBY_PROJECT not in theirs.text
 
-    def test_a_project_the_token_owner_does_not_own_is_never_reconstructed(self, selby):
-        """A refusal reads nothing: the producer's store saw no call at all."""
-        assert selby.other.get(selby.url()).status_code == 403
-        assert selby.store.calls == []
+    def test_a_project_another_member_owns_is_reconstructed(self, selby):
+        """M1.1.1 — the project's own record is read for any authenticated workspace
+        member; there is no owner-only short circuit left to prove."""
+        assert selby.other.get(selby.url()).status_code == 200
+        assert selby.store.calls
 
 
 # ===========================================================================
@@ -494,11 +544,32 @@ class TestTheEvidence:
 
     def test_the_reconstruction_reads_no_engineering_row(self, selby):
         """The reads a reconstruction must never make exist on the double and record
-        themselves, so this is asserted over a call that could have happened."""
+        themselves, so this is asserted over a call that could have happened.
+
+        K0 narrowed the second assertion, and the direction it was written in WAS the
+        defect. It required EVERY allowed read to be made, which held only because the
+        reconstruction looked a document's selected lineage up unconditionally — including,
+        when no document was named, with `None` as the id, which the production store
+        answers with a malformed-input fault rather than with "nothing has been selected".
+        `ALLOWED_READS` is an ALLOWANCE; the property it exists to state is the subset one.
+        The reads that must always happen are still required, so this is not vacuous, and
+        the read that needs a named document is asserted ABSENT rather than assumed.
+        """
         _composition(selby)
         made = {call[0] for call in selby.store.calls}
         assert not (made & set(j24a.FORBIDDEN_READS)), sorted(made & set(j24a.FORBIDDEN_READS))
-        assert set(j24a.ALLOWED_READS) <= made
+        assert made <= set(j24a.ALLOWED_READS), sorted(made - set(j24a.ALLOWED_READS))
+        assert made >= {
+            "get_project",
+            "drawing_sets_for_project",
+            "drawings_for_drawing_set",
+            "page_extraction_captures_for_drawing",
+            "member_rows_for_project",
+        }, sorted(made)
+        assert "selected_drawing_id_for_document" not in made, (
+            "the composition named no document, so there is no document whose selection "
+            "could be read"
+        )
 
     def test_the_repeated_selby_marks_keep_one_persisted_identity_each(self, selby):
         """The capture genuinely names some marks in more than one window — asserted here so
@@ -570,11 +641,40 @@ class TestReadOnly:
             # J29: the annotation evidence viewer. A GET that renders the occurrences J28
             # recorded; it accepts no decision and no parameter beyond which page to show.
             "/production/review/{project_id}/annotations",
+            # 7L-U: recording a human ASSEMBLY MEMBERSHIP decision — which assembly a mark
+            # belongs to, by the source evidence. It accepts a decision about a MEMBER and
+            # not about a connection, composes no schedule and draws nothing. Named here so
+            # the list stays exact: the read surface this milestone renders still cannot
+            # resolve anything.
+            "/production/review/{project_id}/assembly-memberships",
+            # Stage 8B: recording ONE reviewer coexistence decision about a source
+            # document's review. It accepts no decision about a connection and writes no
+            # artifact; named here so the list stays exact.
+            "/production/review/{project_id}/coexistence-decisions",
+            # A007 COMPONENT DELIVERY: a READ-ONLY GET that serves ONE verified envelope
+            # component sheet scoped to the project's own recorded A007 source page. It
+            # accepts no decision, records no revision, generates no connection and adds
+            # nothing to either shop-drawing package; named here so the list stays exact.
+            "/production/review/{project_id}/component-drawings/{mark}",
             # J47: the one route that DOES accept a decision, named here so the list stays
             # exact rather than filtered into silence. Every other path in this list is
             # still a GET or a retry, and this test's own claim is now about them: the
             # read surface this milestone renders remains a surface that cannot resolve.
             j20.J47_RESOLUTION_ROUTE,
+            # M53: the READ-ONLY welded review-evidence retrieval. It reconstructs one
+            # already-recorded revision for an authorized reviewer and accepts no decision,
+            # takes no claim, records no revision and writes no fabrication state. Named
+            # here so the list stays exact: the read surface still cannot resolve anything.
+            j20.WELDED_EVIDENCE_ROUTE,
+            # M54: the authenticated download of the exact verified PDF bytes for that same
+            # record. It accepts no decision, takes no claim, records no revision and writes
+            # no fabrication state; named here so the list stays exact.
+            j20.WELDED_EVIDENCE_ARTIFACT_ROUTE,
+            # J63E6: declaring the project's ONE coordinate frame and invalidating the frame in
+            # force. Neither takes a decision about a connection — named here so the list stays
+            # exact: the read surface this milestone renders still cannot resolve anything.
+            "/production/review/{project_id}/coordinate-frame-invalidations",
+            "/production/review/{project_id}/coordinate-frames",
             # J64: the document-role assertion. It accepts no decision about a connection,
             # a reading or a member — it records the role a human asserts for one of the
             # project's own source documents, which is a fact about a document rather than
@@ -586,23 +686,69 @@ class TestReadOnly:
             # connection — named here so the list stays exact rather than filtered into
             # silence: the read surface this milestone renders still cannot resolve.
             "/production/review/{project_id}/documents/{document_id}/selected-drawing",
+            # J63B: the reviewer evidence viewer. A GET that renders the members and
+            # connection requirements beside the catalogue answer and the readiness
+            # diagnostic. It accepts no decision, takes no claim and writes nothing —
+            # named here so the list stays exact: the read surface this milestone renders
+            # still cannot resolve anything.
+            "/production/review/{project_id}/evidence",
             # J50: the baseline-opening operation. It accepts NO decision — an opening
             # request carries no fields at all — and records only the project's own
             # reconstructed revision-0 baseline. Named here so the list stays exact: the
             # read surface this milestone renders still cannot resolve anything.
+            # 7L-V: recording which of several captured SPELLINGS is one member. It accepts a
+            # decision about a member and not about a connection, merges nothing and draws
+            # nothing. Named here so the list stays exact.
+            "/production/review/{project_id}/mark-identities",
             "/production/review/{project_id}/open",
             "/production/review/{project_id}/pages/{page_number}/retry",
+            # J63G2 (Stage 2B): recording a human plate hole datum decision for one plate. It
+            # records which end a plate's hole chain is measured from and how the source's
+            # competing dimensions are read, and takes no decision about a connection — named
+            # here so the list stays exact: the read surface this milestone renders still
+            # cannot resolve anything, and a stored datum clears no gate.
+            "/production/review/{project_id}/plate-hole-data",
+            # J63G2 (Stage 3F): recording a plate-hole SOURCE OBSERVATION. It transcribes what a
+            # drawing page states about one plate's hole chain — the chain, its competing dimensions
+            # and whether a datum end is stated — and accepts no decision about a connection. Named
+            # here so the list stays exact.
+            "/production/review/{project_id}/plate-hole-source-evidence",
+            # J63J1: recording a human plate joint decision for one plate. It records the
+            # reviewer's own words for how a plate is joined to its carrier and takes no
+            # decision about a connection — named here so the list stays exact: the read
+            # surface this milestone renders still cannot resolve anything.
+            "/production/review/{project_id}/plate-joints",
+            # J63E2: recording a human member placement decision. It records a reviewer's
+            # placement for one member in a frame they declare, and takes no decision about a
+            # connection — named here so the list stays exact: the read surface this milestone
+            # renders still cannot resolve anything.
+            "/production/review/{project_id}/positions",
             # E2E-001A: the review READ contract. A GET that returns the same composition
             # the workflow route renders, as data instead of as a page, because a browser
             # form POST cannot carry the Authorization header every production route
             # authenticates from. It accepts no decision and no body at all — it reads and
             # renders — so the claim this milestone makes still holds over it.
             "/production/review/{project_id}/review",
+            # J63E1: recording a human section-identity decision for one member. It records a
+            # reviewer's decision about one member's section identity and takes no decision
+            # about a connection — named here so the list stays exact: the read surface this
+            # milestone renders still cannot resolve anything.
+            "/production/review/{project_id}/section-identities",
+            # THE PRODUCTION PILOT SHOP-DRAWING PACKAGE. A GET that composes the recorded
+            # schedule and the member sheets that evidence supports into a ZIP; it accepts
+            # no decision about a connection. Named here so the list stays exact.
+            "/production/review/{project_id}/shop-drawings",
+            # M57: recording an explicit source-issue applicability/supersession decision.
+            # It records a decision about a DRAWING's source issue, not about a connection,
+            # and changes no source document or package. Named here so the list stays exact.
+            "/production/review/{project_id}/source-issues",
             WORKFLOW_ROUTE,
         ], review_paths
 
     def test_the_route_is_the_only_one_this_milestone_added(self, production):
-        assert j20._declared_routes(production.main.app) == j20.FROZEN_ROUTES
+        assert j20._declared_routes(production.main.app) == j20.expected_routes(
+            review_ui_enabled=production.main.REVIEW_UI_ENABLED,
+        )
 
     def test_the_workflow_route_declares_get_only(self, production):
         methods = [
@@ -721,7 +867,13 @@ class TestTheRecordedBand:
 
     def test_the_recorded_state_reaches_the_page_verbatim(self, selby, monkeypatch):
         state = _recorded(selby, SELBY_PROJECT)
-        monkeypatch.setattr(workflow_review, "recorded_review_state", lambda project_id: state)
+        # Stage 7X — the read now also carries WHICH review instance it is about, so the
+        # double takes it. The fixture states the scope as `None`, which is the
+        # project-scoped read this file has always exercised.
+        monkeypatch.setattr(
+            workflow_review, "recorded_review_state",
+            lambda project_id, *, review_instance_id=None: state,
+        )
         text = selby.http.get(selby.url()).text
         assert review_store.REVIEW_STATE_RECORDED in text
         assert f"Recorded revision {state.snapshot.review_revision}" in text
@@ -921,7 +1073,19 @@ class TestTheSource:
         # property is unchanged: the composition is given the project and the scope the
         # caller stated, and nothing else the caller could have supplied. The call is named
         # exactly, so a further argument still has to be declared here.
-        assert "build_workflow_review(project_id, document_id=document_id)" in source
+        #
+        # Stage 7X — the composition also carries WHICH review instance the read is about,
+        # resolved from that same document by the route's own helper and from nothing a
+        # caller could supply. Both arguments are named exactly, so a third still has to be
+        # declared here, and the resolution is pinned to follow the ownership check rather
+        # than precede it: a document is verified as this project's BEFORE it becomes an
+        # instance.
+        assert (
+            "build_workflow_review(\n            project_id, document_id=document_id, "
+            "review_instance_id=review_instance_id\n        )" in source
+        )
+        assert source.index("_review_document_scope") < source.index("_review_instance_scope")
+        assert source.index("_authorized_project") < source.index("_review_instance_scope")
 
 
 # ===========================================================================

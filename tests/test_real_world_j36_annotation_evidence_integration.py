@@ -906,11 +906,12 @@ class TestTheWiringIsExactlyThisMuch:
         for path in (EXTRACTOR_PATH, STORAGE_PATH):
             assert path.exists(), path
 
-    def test_the_migration_is_still_exactly_the_eight_that_existed(self):
-        """J36 edits no migration and applies none. The eight are the six J36 found plus
-        J44's and J61's, each added by its own milestone and naming itself here so that a
-        ninth cannot appear unremarked. J61's gives a source document an identity; it
-        touches neither the extractor nor the annotation storage J36 wired in."""
+    def test_the_migration_list_is_exactly_the_frozen_registry(self):
+        """J36 edits no migration and applies none. The list is the whole frozen
+        registry, kept in step by each migration-adding milestone recording its own
+        filename here, so that a migration appearing unremarked fails this file rather
+        than passing quietly. J61's gives a source document an identity; it touches
+        neither the extractor nor the annotation storage J36 wired in."""
         names = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
         assert names == [
             "20260924000000_j5_section_resolution_truth.sql",
@@ -923,6 +924,29 @@ class TestTheWiringIsExactlyThisMuch:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            "20261007000000_k1a_review_instances.sql",
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            "20261016000000_7v_review_instance_document_key.sql",
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            "20261018000000_8b_review_instance_coexistence.sql",
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
         ]
         sql = J28_MIGRATION.read_text(encoding="utf-8")
         assert "pdf_annotation_occurrences" in sql

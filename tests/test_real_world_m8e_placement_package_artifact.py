@@ -37,6 +37,10 @@ from app.production_fabrication_artifact import (
     ArtifactRefused,
     upload_verified_artifact,
 )
+from tests.m8g_synthetic_schedule import (
+    schedule_provider,
+    synthetic_schedule,
+)
 from tests.test_real_world_m8d_placement_production_acceptance import (
     ASSEMBLY_ID,
     INSTANCE,
@@ -141,6 +145,10 @@ def test_a_recorded_placement_artifact_is_reused_byte_for_byte(
     monkeypatch.setattr(
         resolution, "download_connection_artifact",
         lambda **kwargs: (local, _sha(stored)))
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     resolved = SimpleNamespace(connection_records=(
         SimpleNamespace(recorded_stage_evidence={
             "placement_artifact": entry}),))
@@ -164,6 +172,10 @@ def test_a_tampered_recorded_artifact_is_not_reused(monkeypatch, tmp_path):
     monkeypatch.setattr(
         resolution, "download_connection_artifact",
         lambda **kwargs: (local, entry["sha256"]))
+    monkeypatch.setattr(
+        resolution, "assembly_schedule_for_project",
+        schedule_provider({ASSEMBLY_ID: synthetic_schedule(
+            ASSEMBLY_ID, ("M1", "P1"))}))
     resolved = SimpleNamespace(connection_records=(
         SimpleNamespace(recorded_stage_evidence={
             "placement_artifact": entry}),))

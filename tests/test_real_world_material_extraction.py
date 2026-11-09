@@ -61,6 +61,7 @@ from pypdf import PdfReader
 
 import app.cad_engine.fabricator_acceptance as fa
 import app.cad_engine.project_workflow as workflow_module
+from app.accuracy.selby_sheet_005 import SOURCE_DOCUMENT_SHA256, find_source_document
 from app.cad_engine.automation_gate import (
     AUTOMATION_DECISION_AUTO,
     AUTOMATION_DECISION_REVIEW,
@@ -112,7 +113,29 @@ from tests.test_project_workflow import _pdf_text, _sha256
 from tests.test_real_member_adapter import FakeSectionMatcher, make_real_member_row
 
 REPO = Path(__file__).resolve().parent.parent
-REAL_PDF = Path("/Users/chad/Downloads/FABs.pdf")
+
+
+def _canonical_source_pdf():
+    """The canonical Selby source PDF, or None.
+
+    Identity is BYTES, never a path: `find_source_document()` hashes every candidate and
+    returns only the file whose SHA-256 is `SOURCE_DOCUMENT_SHA256`. A file at a
+    developer-specific location with different (or unreadable) bytes is not the source.
+    """
+    try:
+        return find_source_document()
+    except OSError:
+        # A candidate that exists but cannot be read cannot establish the byte identity.
+        # It is NOT accepted as the source; the byte-dependent tests below skip explicitly.
+        return None
+
+
+_CANONICAL_SOURCE_PDF = _canonical_source_pdf()
+
+# Kept as a Path for callers that only name/read it. When the canonical source is absent
+# this is a sentinel that exists nowhere; every test that reads its bytes is guarded by
+# `needs_real_pdf` and skips EXPLICITLY rather than passing on unverified bytes.
+REAL_PDF = _CANONICAL_SOURCE_PDF or Path("<canonical Selby source PDF is absent>")
 CAPTURE_PATH = REPO / "tests" / "data" / "selby_square_page_extractions.json"
 
 # Source evidence — verbatim from the page-1 text layer of the real drawing
@@ -132,8 +155,12 @@ SELBY_PAGE_COUNT = 32
 SELBY_CAPTURE_PAGES = 5                              # pages 1-5 analysed at capture
 
 needs_real_pdf = pytest.mark.skipif(
-    not REAL_PDF.exists(),
-    reason=f"the real Selby Square fabrication PDF is not present at {REAL_PDF}",
+    _CANONICAL_SOURCE_PDF is None,
+    reason=(
+        "the canonical Selby source PDF is not present or not readable; its bytes must "
+        f"hash to {SOURCE_DOCUMENT_SHA256} (set STEELSPEC_SELBY_SOURCE_PDF or place a "
+        "verified copy at a known candidate path)"
+    ),
 )
 needs_selby_capture = pytest.mark.skipif(
     not CAPTURE_PATH.exists(),
@@ -203,6 +230,7 @@ class TestRealCaptureIntegrity:
         assert data[0]["parse_failed"] is False
 
     @needs_selby_capture
+    @needs_real_pdf
     def test_captured_material_traces_back_to_the_source_page_text(self):
         # Every material value the vision reported must appear verbatim on the
         # very page it read it from: no downstream value may exist that the
@@ -581,11 +609,18 @@ class TestRealMaterialJourney:
         assert "NOT SPECIFIED" not in text
         assert "300PLUS" not in text
 
-    def test_no_300plus_anywhere_unless_the_source_states_it(self, selby_journey):
+    @needs_real_pdf
+    def test_the_source_page_never_states_300plus(self):
+        # The source BYTES are the anchor for this half: it genuinely needs the canonical
+        # PDF and skips explicitly (never passes) when that source is absent.
         source_page = _collapsed(_page_text(1)).upper()
-        assert "300PLUS" not in source_page     # the source never states it, so...
-        assert "300PLUS" not in json.dumps(selby_journey.page1).upper()  # the capture must not,
-        assert "300PLUS" not in selby_journey.pdf_text.upper()          # nor the drawing.
+        assert "300PLUS" not in source_page
+
+    def test_no_300plus_anywhere_unless_the_source_states_it(self, selby_journey):
+        # The source never states it, so the capture must not and neither may the drawing.
+        # Both anchors are committed/generated and need no source PDF.
+        assert "300PLUS" not in json.dumps(selby_journey.page1).upper()
+        assert "300PLUS" not in selby_journey.pdf_text.upper()
 
     def test_7aq_accepts_the_production_job(self, selby_journey):
         acceptance = selby_journey.acceptance

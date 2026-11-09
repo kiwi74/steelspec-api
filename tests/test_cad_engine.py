@@ -238,13 +238,15 @@ def test_review_required_member_cannot_generate_geometry():
 
 
 # === 7. Unsupported section family fails clearly rather than guessing ===
-# NOTE: this used "UB" as the unsupported-family example until milestone 3
-# added real UB support (see the UB Test 11 / CHS-based equivalent further
-# down) — switched to "UC" here since that family still has no builder.
+# NOTE: this used "UB", then "UC", as the unsupported-family example; both are
+# now admitted (M66 added the UC I-profile). CHS still has no builder.
 def test_unsupported_section_family_fails_clearly():
-    uc_section = {"name": "200UC46.2", "family": "UC", "depth": 203.0, "weight_per_metre": 46.2}
-    with pytest.raises(UnsupportedSectionFamilyError, match="UC"):
-        generate_geometry(make_member(section="200UC46.2", section_properties=uc_section))
+    chs_section = {"name": "219.1x8.0CHS", "family": "CHS",
+                   "outside_diameter": 219.1, "thickness": 8.0,
+                   "weight_per_metre": 41.7}
+    with pytest.raises(UnsupportedSectionFamilyError, match="CHS"):
+        generate_geometry(make_member(section="219.1x8.0CHS",
+                                      section_properties=chs_section))
 
 
 # === Extra: connections attached also blocks generation (no connection geometry yet) ===

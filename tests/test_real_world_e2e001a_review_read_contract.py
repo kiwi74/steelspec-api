@@ -23,7 +23,9 @@ WHAT IS REAL, AND WHAT IS DOUBLED
               view model dataclasses the wire form is built from, and the answer-type
               constants the payload description is keyed by.
 
-    DOUBLED   the database (one project row, read-only), and the workflow COMPOSITION —
+    DOUBLED   the database (one project row, read-only, and an empty frame store), the two
+              readers the route calls BESIDE the composition — `review_documents` and
+              `current_frame_wire` (section F) — and the workflow COMPOSITION —
               `build_workflow_review` is replaced at the route's own seam with a real
               `WorkflowReview` built from real view-model values. The composition itself
               is already proven by J19/J25/J47/J50; what is proven HERE is what this
@@ -38,7 +40,10 @@ is never read or set. No Anthropic API is called.
 from __future__ import annotations
 
 import ast
+import hashlib
+import os
 import pathlib
+import sys
 import types
 
 import pytest
@@ -60,11 +65,22 @@ from app.cad_engine.review_view_model import (
 from app.production_connection_review import WorkflowReview
 
 from tests import production_review_auth as auth
-from tests import test_real_world_j4_production_extraction_report_truth as j4
 
-#: J4's own module-scoped fixture, aliased so this file takes it as a parameter exactly
-#: as J19/J47/J50's files do. Nothing at import time may touch `production.main`.
-production = j4.production
+
+@pytest.fixture(scope="module")
+def production():
+    """The application under SYNTHETIC configuration — no `.env`, no credential.
+
+    This file used to alias `j4.production`, which exists to read the LIVE steel_sections
+    catalogue and therefore loads the repository's real `.env` before importing anything.
+    Nothing here needs a catalogue, so nothing here needs a credential: the modules are
+    imported under a placeholder URL and a JWT-shaped non-secret instead.
+
+    Nothing at import time may touch `production.main`; it is imported inside this
+    fixture, under the synthetic configuration, and never at collection.
+    """
+    with auth.synthetic_production() as namespace:
+        yield namespace
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MAIN_PATH = REPO / "app" / "main.py"
@@ -146,6 +162,34 @@ class _ServiceClient:
 
     def table(self, name):
         return _Query(self, name)
+
+
+class _EmptyFrameStore:
+    """The project's coordinate-frame store, with no rows in it.
+
+    The route reads the frame in force so a client can build a valid location answer, and
+    that read is doubled here rather than left to the live client. It is doubled by
+    composing the PRODUCTION rule with the `client=` parameter that function already
+    exposes, so the state the route is handed is the one the real rule derives from an
+    empty store. A hand-built block could drift from the wire shape; this cannot, and it
+    imports no private helper to build one.
+
+    An empty store is exactly what this fixture's database is, so `NONE_DECLARED` is the
+    honest answer here and not a convenient one. `NOT_READ` would be a lie: the route did
+    ask.
+    """
+
+    def table(self, _name):
+        return self
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, *_args, **_kwargs):
+        return self
+
+    def execute(self):
+        return _Response([])
 
 
 # ======================================================================================
@@ -281,6 +325,11 @@ def surface(production, monkeypatch):
     from fastapi.testclient import TestClient
 
     tokens = auth.install(monkeypatch, production)
+    # Deny first, double second: every seam NOT named below refuses rather than reaching
+    # the live client, and the doubles installed afterwards win. This is what makes the
+    # fixture's isolation a guarantee instead of a list somebody has to keep complete.
+    auth.deny_live_io(monkeypatch)
+    auth.deny_live_clients(monkeypatch, production)
 
     rows = {
         "projects": [
@@ -305,11 +354,41 @@ def surface(production, monkeypatch):
         composed.append(project_id)
         return _review(view=_view())
 
+    # Stage 7X — the route resolves WHICH review instance the read is about, immediately
+    # after the document scope and before the composition. It is a collaborator of the route,
+    # so it is doubled here like the others: this file is about the document scope, not about
+    # the instance, and a request that reached the real registry would be a claim about a
+    # deployment rather than about a double.
+    monkeypatch.setattr(
+        production.main, "review_instance_for_read",
+        lambda project_id, *, document_id=None: (None if document_id is None else "instance-a"),
+    )
     monkeypatch.setattr(production.main, "build_workflow_review", _compose)
+
+    # The two readers the route calls BESIDE the composition. Both are doubled explicitly
+    # and both record that they were asked, so "the route went through the double" is
+    # asserted over a call that could have happened rather than assumed to have.
+    documents_asked: list = []
+    frames_asked: list = []
+
+    def _documents(project_id):
+        documents_asked.append(project_id)
+        return []
+
+    def _frame(project_id, **_kwargs):
+        frames_asked.append(project_id)
+        from app.production_coordinate_frames import current_frame_wire
+
+        return current_frame_wire(project_id, client=_EmptyFrameStore())
+
+    monkeypatch.setattr(production.main, "review_documents", _documents)
+    monkeypatch.setattr(production.main, "current_frame_wire", _frame)
 
     return types.SimpleNamespace(
         client=client,
         composed=composed,
+        documents_asked=documents_asked,
+        frames_asked=frames_asked,
         url=f"/production/review/{PROJECT}/review",
         other_url=f"/production/review/{OTHER_PROJECT}/review",
         http=TestClient(production.main.app, headers=tokens.headers(OWNER)),
@@ -337,21 +416,28 @@ class TestIdentity:
         response = surface.foreign.get(surface.url)
         assert response.status_code == 401
 
-    def test_a_reviewer_who_does_not_own_the_project_is_refused(self, surface):
+    def test_a_workspace_member_who_does_not_own_the_project_may_read_it(self, surface):
+        """M1.1.1 — the workspace, not the project owner, is the access boundary."""
         response = surface.other.get(surface.url)
-        assert response.status_code == 403
+        assert response.status_code == 200, response.text
+        assert surface.composed == [PROJECT]
 
     def test_an_unknown_project_is_refused(self, surface):
         response = surface.http.get("/production/review/22222222-3333-4444-8555-666666666666/review")
         assert response.status_code == 404
 
-    def test_a_refused_read_never_reaches_the_composition(self, surface):
+    def test_an_admitted_read_reaches_the_composition_for_the_path_project(self, surface):
+        """M1.1.1 — the caller need not own the project. What the composition is asked
+        for is the PATH's project, never a project named by the caller's identity."""
         surface.other.get(surface.url)
-        assert surface.composed == []
+        assert surface.composed == [PROJECT]
 
     def test_the_owner_reads_their_own_projects_review(self, surface):
         response = surface.http.get(surface.url)
         assert response.status_code == 200
+        # N1 — the member block is additive and always present. The double composes no
+        # members, so the honest value is an empty list, not a missing key.
+        assert response.json()["members"] == []
 
     def test_the_owner_may_read_a_second_project_they_own(self, surface):
         response = surface.http.get(surface.other_url)
@@ -525,7 +611,7 @@ class TestPayloadDescription:
 
         assert self._shapes()[contract.ANSWER_PLATE_VALUE] == (
             "mapping",
-            ("type", "thickness_mm", "width_mm", "depth_mm"),
+            ("type", "thickness_mm", "width_mm", "depth_mm", "plate_orientation"),
         )
         assert self._shapes()[contract.ANSWER_APPROVE_REVIEW] == ("none", ())
 
@@ -594,3 +680,188 @@ class TestNoSecondAuthority:
         path = REPO / "app" / "cad_engine" / "exception_resolution.py"
         source = path.read_text()
         assert "ANSWER_CONNECTION_IDENTITY" in source
+
+
+# ======================================================================================
+# F. THE READ CANNOT REACH A LIVE SERVICE
+#
+# The route calls two readers BESIDE the composition — the project's documents and the
+# frame in force — and for a while neither was doubled here, so a request under this
+# fixture read the live database through `app.engineering_data.repository` and through the
+# lazily imported client, with the real service-role configuration present. Nothing
+# reported it: the frame read swallows any `Exception` into UNREADABLE, so a live call that
+# failed looked exactly like a project that had declared no frame.
+#
+# Section B proves the read writes nothing. This section proves the narrower and more
+# basic thing the file's docstring claims — that its "DOUBLED — the database" is the whole
+# database, and that a live call is not merely absent from the list of doubles but
+# impossible.
+# ======================================================================================
+class TestIsolation:
+    def test_every_read_a_request_makes_goes_through_a_double(self, surface):
+        assert surface.http.get(surface.url).status_code == 200
+        assert surface.documents_asked == [PROJECT]
+        assert surface.frames_asked == [PROJECT]
+
+    def test_both_route_seams_are_replaced_rather_than_left_live(self, surface):
+        """The fixture's doubles are what the route holds, not the production readers."""
+        from app.production_connection_review import review_documents as live_documents
+        from app.production_coordinate_frames import current_frame_wire as live_frame
+
+        assert surface.production.main.review_documents is not live_documents
+        assert surface.production.main.current_frame_wire is not live_frame
+
+    def test_the_frame_the_route_is_given_is_the_rules_own_none_declared(self, surface):
+        """The double composes the production rule rather than inventing a block, so the
+        state a client is told is the one an empty frame store really produces."""
+        from app.cad_engine.project_coordinate_frames import FRAME_STATE_NONE_DECLARED
+
+        frame = surface.production.main.current_frame_wire(PROJECT)
+        assert frame["state"] == FRAME_STATE_NONE_DECLARED
+        assert frame["frame_id"] is None
+
+    def test_the_fixture_arms_the_network_guard(self, surface):
+        """Not that the guard works — that THIS fixture installed it. A fixture that
+        forgot to would leave every later test here free to reach the network."""
+        import socket
+
+        # `create_connection` IS the refusal under the fixture, so this raises before a
+        # socket is opened, before a name is resolved and before a packet leaves the
+        # process: this test cannot itself become the live call it guards against.
+        with pytest.raises(auth.NetworkAccessAttempted):
+            socket.create_connection(("127.0.0.1", 9), timeout=0.01)
+
+    def test_the_guard_refuses_a_raw_socket_connect(self, monkeypatch):
+        import socket
+
+        auth.deny_live_io(monkeypatch)
+        with pytest.raises(auth.NetworkAccessAttempted):
+            socket.socket().connect(("127.0.0.1", 9))
+
+    def test_the_guard_is_not_an_exception_the_read_path_can_swallow(
+        self, production, monkeypatch
+    ):
+        """`current_frame_wire` answers UNREADABLE for ANY `Exception`, so an Exception-based
+        guard would be absorbed and the live call reported as an absence. It must escape."""
+        from app.production_coordinate_frames import current_frame_wire
+
+        auth.deny_live_io(monkeypatch)
+        auth.deny_live_clients(monkeypatch, production)
+        with pytest.raises(auth.NetworkAccessAttempted):
+            current_frame_wire(PROJECT)
+
+    def test_the_sentinel_is_not_an_exception_the_document_reader_can_swallow(
+        self, production, monkeypatch
+    ):
+        """The other leak path: a live read through the project store. Asserted at the
+        store itself, because that is where the live client used to be reached."""
+        auth.deny_live_io(monkeypatch)
+        auth.deny_live_clients(monkeypatch, production)
+        with pytest.raises(auth.NetworkAccessAttempted):
+            production.repository.drawing_sets_for_project(PROJECT)
+
+
+# ======================================================================================
+# G. NO PRODUCTION CREDENTIAL IS LOADED (7K-C5)
+#
+# Section F stops a test USING a service. This section is about a different failure: the
+# service-role credential being LOADED at all. `app.config` reads its environment at
+# import time and `app.supabase_client` builds a client from what it finds, so importing
+# the route module — which this file must do — is itself what used to pull the repository's
+# real `.env` in through J4's fixture. Nothing here reads a catalogue, so nothing here
+# needs a credential, and the fixture supplies a placeholder instead.
+# ======================================================================================
+class _SimulatedFailure(RuntimeError):
+    """Its own type, so nothing else can be mistaken for it and a real import failure
+    cannot be silently absorbed by a `pytest.raises` that was aiming at something else."""
+
+
+class TestConfiguration:
+    def test_the_configured_url_is_the_synthetic_one(self, production):
+        """A URL is not a credential, and this one is a published placeholder."""
+        assert production.main.SUPABASE_URL == auth.PLACEHOLDER_URL
+
+    def test_the_configured_key_is_the_synthetic_one(self, production):
+        """Compared by DIGEST, never by value.
+
+        `==` on the raw strings would prove the same thing today, but on the day this
+        regressed pytest would print the live service-role key into the terminal, into CI
+        logs and into any captured output. A SHA-256 digest proves equality and reveals
+        nothing usable, so the failure stays loud without the secret leaving the process.
+        """
+        configured = production.config.SUPABASE_SERVICE_ROLE_KEY
+        assert hashlib.sha256(configured.encode("utf-8")).hexdigest() == hashlib.sha256(
+            auth.PLACEHOLDER_KEY.encode("utf-8")
+        ).hexdigest()
+
+    def test_the_overwrite_happens_before_the_application_reads_it(self, monkeypatch):
+        """Ordering, isolated rather than inferred.
+
+        The ambient value is deliberately NOT the placeholder. A module that read the
+        environment before the fixture overwrote it would end up configured from the
+        ambient value, or would fail outright; it ends up configured from the placeholder
+        instead, so the overwrite demonstrably happened first. The eviction is what makes
+        this a real observation rather than a cache hit.
+        """
+        monkeypatch.setenv("SUPABASE_URL", "https://ambient-value-must-not-be-used.test")
+        monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "ambient-value-must-not-be-used")
+
+        with auth.synthetic_production() as namespace:
+            assert os.environ["SUPABASE_URL"] == auth.PLACEHOLDER_URL
+            assert namespace.config.SUPABASE_URL == auth.PLACEHOLDER_URL
+            assert namespace.main.SUPABASE_URL == auth.PLACEHOLDER_URL
+
+    def test_this_module_does_not_reference_the_dotenv_loader(self):
+        """The source-level half of the claim: the J4 fixture is not merely unused here,
+        it is not imported, and no `.env` loader is named or called.
+
+        The forbidden strings are assembled at runtime. Written whole they would appear in
+        this function's own source, and the check would find itself and always fail.
+        """
+        source = pathlib.Path(__file__).read_text(encoding="utf-8")
+        j4_fixture = "test_real_world_j4" + "_production_extraction_report_truth"
+        dotenv_loader = "_load_" + "repo_dotenv"
+        assert j4_fixture not in source
+        assert dotenv_loader not in source
+
+    def test_an_exception_inside_the_context_still_restores_the_environment(self):
+        """The `finally` path, exercised: env restored, modules restored, nothing leaked."""
+        before_env = {key: os.environ.get(key) for key in auth._REQUIRED_ENV}
+        before_modules = {n: m for n, m in sys.modules.items()
+                          if n == "app" or n.startswith("app.")}
+
+        with pytest.raises(_SimulatedFailure):
+            with auth.synthetic_production():
+                assert os.environ["SUPABASE_URL"] == auth.PLACEHOLDER_URL
+                raise _SimulatedFailure
+
+        assert {key: os.environ.get(key) for key in auth._REQUIRED_ENV} == before_env
+        assert {n: m for n, m in sys.modules.items()
+                if n == "app" or n.startswith("app.")} == before_modules
+
+    def test_a_failed_application_import_still_restores_the_environment(self, monkeypatch):
+        """A failure DURING the import, not merely inside the block.
+
+        `app.supabase_client` calls `create_client` as it is imported, so making that call
+        raise reproduces a genuine import failure at the exact point where the credential
+        would have been handled. The eviction and the overwrite have both already happened
+        by then, so this is the case where a missing `finally` would be unrecoverable.
+        """
+        import supabase
+
+        before_env = {key: os.environ.get(key) for key in auth._REQUIRED_ENV}
+        before_modules = {n: m for n, m in sys.modules.items()
+                          if n == "app" or n.startswith("app.")}
+
+        def _refuse(*_args, **_kwargs):
+            raise _SimulatedFailure
+
+        monkeypatch.setattr(supabase, "create_client", _refuse)
+
+        with pytest.raises(_SimulatedFailure):
+            with auth.synthetic_production():
+                pass  # pragma: no cover — the import above raises first
+
+        assert {key: os.environ.get(key) for key in auth._REQUIRED_ENV} == before_env
+        assert {n: m for n, m in sys.modules.items()
+                if n == "app" or n.startswith("app.")} == before_modules

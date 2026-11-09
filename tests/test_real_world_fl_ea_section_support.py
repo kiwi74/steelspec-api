@@ -123,9 +123,9 @@ class TestModuleSurface:
         assert PROFILE_BUILDERS["EA"] is build_ea_profile
         assert PROFILE_BUILDERS["EA"] is not build_plate_profile
 
-    def test_supported_families_are_exactly_the_seven(self):
+    def test_supported_families_are_exactly_the_eight(self):
         assert sorted(PROFILE_BUILDERS) == [
-            "EA", "FL", "PFC", "PL", "RHS", "SHS", "UB",
+            "EA", "FL", "PFC", "PL", "RHS", "SHS", "UB", "UC",
         ]
 
     def test_the_ea_builder_has_no_nonzero_numeric_literals(self):
@@ -321,14 +321,14 @@ class TestUnsupportedFamiliesRemainRefused:
                                           "family": family, "depth": 200.0}
         return Matcher()
 
-    @pytest.mark.parametrize("family", ["UC", "CHS", "UA"])
+    @pytest.mark.parametrize("family", ["CHS", "UA"])
     def test_the_adapter_refuses_the_family(self, family):
         with pytest.raises(GeometryValidationError,
                            match="no supported CAD profile builder"):
             real_member_to_validated_member(self._row(family),
                                             self._matcher(family))
 
-    @pytest.mark.parametrize("family", ["UC", "CHS", "UA"])
+    @pytest.mark.parametrize("family", ["CHS", "UA"])
     def test_generate_geometry_refuses_the_family(self, family):
         member = ValidatedSteelMember(
             mark="M-1", section=f"TEST-{family}", length_mm=1000.0,

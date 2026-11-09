@@ -150,6 +150,86 @@ EXISTING_MIGRATIONS = (
     # milestone is about is still exactly `projects.user_id`.
     "20260929010000_j66_field_evidence_citations.sql",
     "20261006000000_l19_selected_extraction_lineage.sql",
+    # K1A's, added by K1A by the same rule: it creates one registry table and backfills one
+    # instance per recorded review chain, from the snapshots that are already recorded. It
+    # carries no owner, no role and no membership of its own — an instance names a project
+    # and the evidence picture its review belongs to, and it is reached through the
+    # project's own rows — so the authorization relationship this milestone is about is
+    # still exactly `projects.user_id`.
+    "20261007000000_k1a_review_instances.sql",
+    # K1B's, added by K1B by the same rule: it puts the review tables under the instance
+    # registry K1A created, mapping every existing row to its own project's instance. It
+    # carries no owner, no role and no membership of its own — the instance is reached
+    # through the project the row already names — so the authorization relationship this
+    # milestone is about is still exactly `projects.user_id`.
+    "20261007010000_k1b_review_instance_qualification.sql",
+    # K1C-1's, added by K1C-1 by the same rule: it adds the instance column to the three
+    # review tables and replaces both writers with versions that take an OPTIONAL instance.
+    # No key moves and no reader changes. It carries no owner, no role and no membership of
+    # its own, so the authorization relationship this milestone is about is still exactly
+    # `projects.user_id`.
+    "20261007020000_k1c1_review_instance_expand.sql",
+    "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+    # K2's, added by K2 by the same rule: the snapshot writer creates a new project's first
+    # instance atomically with its revision 0. No key moves, and it carries no owner, no
+    # role and no membership, so the authorization relationship is still `projects.user_id`.
+    "20261008000000_k2_atomic_first_review_instance.sql",
+    "20261009000000_j63e1_member_section_decisions.sql",
+    "20261009010000_j63e2_member_positions.sql",
+    "20261011000000_j63j1_plate_joint_decisions.sql",
+    # J63G2 (Stage 1)'s, added by J63G2 by the same rule: it records a human's plate hole datum
+    # decision. It carries no owner, no role and no membership, and the authorization
+    # relationship this milestone is about is still exactly `projects.user_id`.
+    "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+    # J63G2 (Stage 3C)'s, added by the same rule: it records a plate's hole source evidence in
+    # one new append-only table. It carries no owner, no role and no membership of its own.
+    "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+    # 7L-T's, added by the same rule: it records a human-approved fabrication MARK identity in
+    # one new append-only table. It carries no owner, no role and no membership of its own.
+    "20261014000000_7lt_member_mark_identity_decisions.sql",
+    # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+    "20261015000000_7lu_member_assembly_membership_decisions.sql",
+    # Stage 7V's, added by the same rule: it creates the review-instance registry's
+    # per-document key — the one fact a project reviewing TWO of its documents needs
+    # stated by the database rather than inferred by the application. It is ONE partial
+    # unique index: no table, column, key, trigger, function or privilege is touched, no
+    # instance is created, no row is backfilled and no document is assigned to any
+    # historical chain. It carries no owner, no role and no membership of its own.
+    "20261016000000_7v_review_instance_document_key.sql",
+    # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+    # two documents of one project no longer contend for one claim. It alters the claim
+    # table's key and replaces both claim functions; it carries no owner, no role and no
+    # membership of its own, and it rewrites no applied file.
+    "20261017000000_7w_instance_scoped_review_claims.sql",
+    # Stage 8B's, added by the same rule: it records a coexistence decision. The authorization
+    # relationship is still exactly `projects.user_id` — the new table carries no owner, no role
+    # and no membership — and the scan below passes over it unchanged.
+    "20261018000000_8b_review_instance_coexistence.sql",
+    # Stage 8C.2's, added by the same rule: it replaces that one function's return projection,
+    # creating nothing, granting nothing and revoking nothing, and the scan below passes over it
+    # too.
+    "20261019000000_8c2_coexistence_rationale_in_return.sql",
+    # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+    # reads none of them; they are recorded here so the exact inventory matches the
+    # migrations that actually exist. No migration history was edited.
+    "20261020000000_m51a_welded_review_evidence.sql",
+    "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+    "20261021000000_m57_source_issue_decisions.sql",
+    "20261022000000_m65_welded_evidence_topology.sql",
+    "20261023000000_m66f_member_section_decision_lifecycle.sql",
+    "20261024000000_m67h_durable_artifact_reference.sql",
+    "20261024010000_m67h1_instance_scoped_review_keys.sql",
+    # P4's document-supersession integrity migration, recorded by the same rule: it adds
+    # integrity to an existing lineage and carries no owner, role or membership.
+    "20261104000000_p4_document_supersession_integrity.sql",
+    # M1.0.1's clarification foundation (authored, not applied) and M1.1.1's
+    # workspace read-access migration (also authored, not applied). The first adds
+    # six service-role-only tables; the second replaces the owner SELECT policies
+    # with workspace-wide authenticated SELECT policies. Neither is applied here.
+    "20261105000000_m1_clarification_foundation.sql",
+    "20261105010000_m1_1_1_workspace_project_read_access.sql",
+    "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+    "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
 )
 
 
@@ -788,50 +868,75 @@ class TestAuthorization:
         assert response.status_code == 200
         assert doc.project_id in response.text
 
-    def test_another_accounts_project_is_refused_and_its_record_is_not_read(
+    def test_another_authenticated_workspace_member_reaches_the_project(
         self, project, production, monkeypatch, tokens,
     ):
-        """3. An authenticated reviewer cannot reach another account's project.
+        """M1.1.1 — 1. Authenticated user A can reach user B's project.
 
-        The row is loaded — the rule compares the row's owner against the token's
-        subject, so there is nothing to compare without it — and NOTHING else is:
-        the drawing set the record lives in is never read."""
+        Project ownership is not an access barrier in one workspace. The project
+        row is still loaded first (existence is checked here, because the server
+        bypasses RLS), and then the record is read exactly as it is for the owner.
+        """
         doc = _three_failures(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, doc, tokens, user_id="another-account")
         doc.repository.reads.clear()
 
         response = surface.http.get(surface.url)
 
-        assert response.status_code == 403
-        detail = response.json()["detail"]
-        assert detail["refusal"] == "ACCESS_NOT_OWNER"
-        assert doc.owner not in detail["reason"]
+        assert response.status_code == 200
+        assert doc.project_id in response.text
+        # Access is workspace-wide, so the project's own record was read.
+        assert "drawing_sets_for_project" in doc.repository.reads
         assert surface.client.tables_read == ["projects"]
-        assert doc.repository.reads == []
 
-    def test_the_refusal_is_the_same_for_a_retry(self, project, production, monkeypatch, tokens):
+    def test_both_workspace_members_reach_the_same_project(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """2. Authenticated user B can reach the same project as user A."""
+        doc = _three_failures(project, monkeypatch, production)
+        surface = _surface(production, monkeypatch, doc, tokens)
+
+        as_owner = surface.http.get(surface.url)
+        as_colleague = surface.other.get(surface.url)
+
+        for response in (as_owner, as_colleague):
+            assert response.status_code == 200, response.text
+            assert doc.project_id in response.text
+
+    def test_a_workspace_member_can_retry_another_members_page(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """The retry is project-scoped, not owner-scoped: a workspace member who may
+        read the project may request its records be read again. The page is the one
+        the record names and the project is the path's, exactly as before."""
         doc = _three_failures(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, doc, tokens, user_id="another-account")
         before = _persisted(doc)
 
         response = surface.http.post(surface.retry(37))
 
-        assert response.status_code == 403
-        assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
-        assert surface.dispatched == []
+        assert response.status_code == 200
+        assert len(surface.dispatched) == 1
+        assert surface.dispatched[0][0] == doc.project_id
+        assert surface.dispatched[0][4] == 37
+        # The doubled task does nothing, so the persisted record is untouched.
         assert _persisted(doc) == before
 
-    def test_an_unowned_project_is_not_an_owned_one(self, project, production, monkeypatch, tokens):
-        """An unrecorded owner is not an ownerless project: with nothing to compare,
-        the rule refuses rather than admits."""
+    def test_an_unowned_project_is_still_a_readable_project(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """M1.1.1 — the owner is no longer an access predicate. A project row that
+        records no owner is still an existing project, and a workspace member may
+        read it. (Writes that need the project's storage namespace refuse separately:
+        the caller's id is never substituted for a missing owner.)"""
         doc = _three_failures(project, monkeypatch, production)
         doc.repository.projects[doc.project_id]["user_id"] = None
         surface = _surface(production, monkeypatch, doc, tokens, user_id="some-reviewer")
 
         response = surface.http.get(surface.url)
 
-        assert response.status_code == 403
-        assert response.json()["detail"]["refusal"] == "ACCESS_PROJECT_OWNER_UNKNOWN"
+        assert response.status_code == 200
+        assert doc.project_id in response.text
 
     def test_an_unknown_project_is_a_404(self, project, production, monkeypatch, tokens):
         doc = _three_failures(project, monkeypatch, production)
@@ -842,11 +947,12 @@ class TestAuthorization:
         assert response.status_code == 404
         assert response.json()["detail"] == "Project not found"
 
-    def test_a_client_supplied_role_cannot_grant_access(
+    def test_a_client_supplied_role_cannot_change_the_identity_or_the_project(
         self, project, production, monkeypatch, tokens,
     ):
-        """10. No client-supplied role grants access. A token may claim anything it
-        likes about itself; the rule reads the PROJECT's owner, not the token."""
+        """6. A token may claim anything it likes about itself; the workspace rule
+        reads the token's SUBJECT (to establish an identity) and the PATH's project.
+        It reads no claimed role, plan or owner, and there is no role to elevate."""
         doc = _three_failures(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, doc, tokens, user_id="another-account")
         forger = tokens.token(
@@ -860,12 +966,15 @@ class TestAuthorization:
 
         response = surface.http.get(surface.url, headers={"Authorization": f"Bearer {forger}"})
 
-        assert response.status_code == 403
-        assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
+        assert response.status_code == 200
+        assert doc.project_id in response.text
 
-    def test_no_query_parameter_can_grant_access(self, project, production, monkeypatch, tokens):
-        """A project id in the query string does not change WHICH project is read:
-        the path is the subject and the rule is applied to the loaded row."""
+    def test_no_query_parameter_can_change_the_identity_or_the_project(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """6. A project id or user id in the query string does not change WHICH
+        project is read: the path is the subject and the rule is applied to the
+        loaded row."""
         doc = _three_failures(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, doc, tokens, user_id="another-account")
 
@@ -875,12 +984,15 @@ class TestAuthorization:
                     "owner": doc.owner, "role": "owner", "authenticated": "true"},
         )
 
-        assert response.status_code == 403
-        assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
+        assert response.status_code == 200
+        assert doc.project_id in response.text
+        assert surface.client.tables_read == ["projects"]
 
-    def test_no_form_field_can_grant_access(self, project, production, monkeypatch, tokens):
-        """11. No hidden field grants access, and no field is read at all: the retry
-        route takes its project from the path and its page from the path."""
+    def test_no_form_field_can_change_the_identity_or_the_page(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """6/11. No hidden field changes the identity or the page: the retry route
+        takes its project and page from the path and nothing else."""
         doc = _three_failures(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, doc, tokens, user_id="another-account")
 
@@ -890,27 +1002,32 @@ class TestAuthorization:
                   "reviewer": doc.owner, "page_number": "37", "role": "owner"},
         )
 
-        assert response.status_code == 403
-        assert surface.dispatched == []
+        assert response.status_code == 200
+        assert len(surface.dispatched) == 1
+        assert surface.dispatched[0][0] == doc.project_id
+        assert surface.dispatched[0][4] == 37
 
-    def test_the_rule_is_the_projects_own_user_id(self, project, production, monkeypatch, tokens):
-        """The rule is `auth.uid() = projects.user_id`. A token whose subject IS the
-        owner is admitted with no claim beyond Supabase's own; a token that merely
-        CLAIMS the owner while being someone else is refused."""
+    def test_the_token_subject_is_established_and_the_owner_is_not_compared(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """M1.1.1 — the rule still needs an established subject, but it no longer
+        compares that subject to `projects.user_id`. The owner's token and a
+        colleague's token both name the same project, and each decision's
+        project_id is that project's own id."""
+        import app.production_review.authorization as rules
+
         doc = _three_failures(project, monkeypatch, production, owner="the-real-owner")
-        surface = _surface(production, monkeypatch, doc, tokens)
+        row = doc.repository.projects[doc.project_id]
 
-        allowed = surface.http.get(surface.url)
-        refused = surface.http.get(
-            surface.url,
-            headers={
-                "Authorization": f"Bearer {tokens.token('someone-else', owner='the-real-owner')}"
-            },
-        )
+        as_owner = rules.authorize_project(_identity(tokens, "the-real-owner"), row)
+        as_colleague = rules.authorize_project(_identity(tokens, "someone-else"), row)
 
-        assert allowed.status_code == 200
-        assert refused.status_code == 403
-        assert refused.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
+        assert as_owner.allowed is True
+        assert as_owner.code == rules.ACCESS_ALLOWED
+        assert as_owner.project_id == doc.project_id
+        assert as_colleague.allowed is True
+        assert as_colleague.code == rules.ACCESS_ALLOWED
+        assert as_colleague.project_id == doc.project_id
 
 
 # ===========================================================================
@@ -984,19 +1101,23 @@ class TestProjectBinding:
     def test_the_binding_refuses_a_record_no_decision_allowed(
         self, project, production, monkeypatch, tokens,
     ):
-        """A binding is proof-carrying: an unauthorized caller has nothing to bind,
-        so calling the binder directly does not produce one either."""
+        """A binding is proof-carrying: a decision that did not allow the project
+        has nothing to bind, so calling the binder directly does not produce one."""
         import app.production_review.authorization as rules
         import app.production_review.binding as binding_module
 
         doc = _three_failures(project, monkeypatch, production)
-        row = doc.repository.projects[doc.project_id]
         identity = _identity(tokens, "another-account")
+        refused_decision = rules.AccessDecision(
+            allowed=False,
+            code=rules.ACCESS_PROJECT_UNKNOWN,
+            detail="no project was loaded.",
+            project_id=None,
+        )
 
         with pytest.raises(binding_module.BindingRefused) as refused:
             binding_module.bind_project_review(
-                identity=identity, record=_read_model(doc),
-                decision=rules.authorize_project(identity, row),
+                identity=identity, record=_read_model(doc), decision=refused_decision,
             )
 
         assert refused.value.code == "BINDING_NOT_AUTHORIZED"
@@ -1275,11 +1396,12 @@ class TestTheRetryHandoff:
         assert response.status_code == 400
         assert surface.dispatched == []
 
-    def test_the_retry_of_another_projects_page_cannot_be_reached(
+    def test_the_retry_addresses_the_path_projects_page(
         self, project, production, monkeypatch, tokens,
     ):
-        """8. A project id cannot be substituted in the retry request to escape
-        authorization: the path's project is authorized again on this request."""
+        """8. Under M1.1.1 a workspace member may retry any project, but the PATH's
+        project is the one addressed: a second project id selects that project, and
+        nothing in the request can move the retry back to the first one."""
         first = _three_failures(
             project, monkeypatch, production, project_id="j19-first", owner="j19-owner-a",
             id_space=1000,
@@ -1292,9 +1414,10 @@ class TestTheRetryHandoff:
 
         response = surface.http.post(surface.path(second, 37))
 
-        assert response.status_code == 403
-        assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
-        assert surface.dispatched == []
+        assert response.status_code == 200
+        assert len(surface.dispatched) == 1
+        assert surface.dispatched[0][0] == second.project_id
+        assert surface.dispatched[0][4] == 37
 
     def test_a_resolved_retry_leaves_the_other_two_pages_unread(
         self, project, production, monkeypatch, tokens,
@@ -1409,18 +1532,22 @@ class TestIsolation:
             ),
         )
 
-    def test_a_project_id_cannot_be_substituted_to_escape_authorization(
+    def test_a_project_id_selects_that_project_and_not_the_callers(
         self, project, production, monkeypatch, tokens,
     ):
+        """The path names the subject. Under workspace access any authenticated
+        member may read it, but the response is built from THAT project's record,
+        never from the caller's own project."""
         first, second = self._pair(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, [first, second], tokens)
         second.repository.reads.clear()
 
-        refused = surface.http.get(surface.get(second))
+        response = surface.http.get(surface.get(second))
 
-        assert refused.status_code == 403
-        assert refused.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
-        assert second.repository.reads == []
+        assert response.status_code == 200
+        assert second.project_id in response.text
+        assert first.project_id not in response.text
+        assert "drawing_sets_for_project" in second.repository.reads
 
     def test_each_reviewer_sees_their_own_project(
         self, project, production, monkeypatch, tokens,
@@ -1483,14 +1610,18 @@ class TestIsolation:
             "document_for_drawing", "drawing_sets_for_project", "drawings_for_drawing_set",
         ]
 
-    def test_a_third_reviewer_sees_neither_project(self, project, production, monkeypatch, tokens):
+    def test_a_third_workspace_member_sees_both_projects(
+        self, project, production, monkeypatch, tokens,
+    ):
+        """M1.1.1 — a workspace member who owns neither project may read both,
+        and each response is built from the project its own path names."""
         first, second = self._pair(project, monkeypatch, production)
         surface = _surface(production, monkeypatch, [first, second], tokens)
 
         for doc in (first, second):
             response = surface.other.get(surface.get(doc))
-            assert response.status_code == 403
-            assert response.json()["detail"]["refusal"] == "ACCESS_NOT_OWNER"
+            assert response.status_code == 200
+            assert doc.project_id in response.text
 
 
 # ===========================================================================

@@ -35,6 +35,7 @@ from app.cad_engine.exception_resolution import (
     ANSWER_HOLES_VALUE,
     ANSWER_LOCATION_VALUE,
     ANSWER_MEMBER_POSITION_ATTACHMENTS,
+    ANSWER_MEMBER_REVIEW_VALUES,
     ANSWER_PLATE_VALUE,
     TASK_PROVIDE_CONNECTION_IDENTITY,
 )
@@ -117,6 +118,35 @@ def failures(tmp_path_factory):
 # Form plumbing shared with the slice: the SAME human-supplied answers the
 # 7AI/7AJ proofs use, encoded exactly as the UI's inputs expect.
 # =============================================================================
+# --------------------------------------------------------------------------------------
+# STAGE 7J-C — the ONE project coordinate frame in force for these tests.
+#
+# A reviewed location is bound to the frame in force, so a location answer names it. The frame
+# read is stubbed here: no database and no live frame store is touched.
+# --------------------------------------------------------------------------------------
+LOCATION_FRAME_ID = "Stage7J-C-F1"
+
+
+def _declared_frame_row(project_id):
+    return {
+        "id": LOCATION_FRAME_ID, "project_id": project_id, "frame_revision": 1,
+        "name": "Site grid frame", "origin_description": "grid A/1 at finished floor",
+        "x_axis_description": "east", "y_axis_description": "north",
+        "z_axis_description": "up", "units": "mm", "rotation_units": "degrees",
+        "handedness": "RIGHT_HANDED", "rationale": "site datum", "declared_by": "reviewer",
+        "current": True, "recorded_at": "2026-10-13",
+    }
+
+
+@pytest.fixture(autouse=True)
+def _one_declared_project_frame(monkeypatch):
+    from app.cad_engine import connection_locations
+    monkeypatch.setattr(
+        connection_locations, "current_frame_rows_for_project",
+        lambda project_id, *, client=None: (_declared_frame_row(project_id),),
+    )
+
+
 def _encode_task(task, package_id):
     """One contract task -> {form field: text} using the UI's own naming."""
     names = render_module.task_input_names(task)
@@ -132,13 +162,23 @@ def _encode_task(task, package_id):
                 f"{a['member_mark']}|{a['surface_reference']}" for a in attachments
             ),
         }
-    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE, ANSWER_LOCATION_VALUE):
+    if task.answer_type == ANSWER_LOCATION_VALUE:
+        # STAGE 7J-C: the page shows the frame in force and carries its identity back.
+        return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items()),
+                render_module.location_frame_input_name(task): LOCATION_FRAME_ID}
+    if task.answer_type in (ANSWER_PLATE_VALUE, ANSWER_HOLES_VALUE):
         return {names[0]: "\n".join(f"{key}: {v}" for key, v in value.items())}
     if task.answer_type in (ANSWER_APPROVE_REVIEW, ANSWER_ACKNOWLEDGMENT):
         return {names[0]: ""}
     if task.answer_type == ANSWER_ATTACHMENTS_VALUE:
         return {names[0]: "\n".join(
             f"{a['member_mark']}|{a['surface_reference']}" for a in value
+        )}
+    if task.answer_type == ANSWER_MEMBER_REVIEW_VALUES:
+        # The UI gathers this as one member per line, `member_mark|length_mm`. The status
+        # is not typed: `confirmed` is the only status the answer records.
+        return {names[0]: "\n".join(
+            f"{mark}|{entry['length_mm']}" for mark, entry in value.items()
         )}
     return {names[0]: value}
 
@@ -207,7 +247,8 @@ class TestReviewUI:
         for code in ARKLES_BLOCKER_CODES:
             assert code in page
         # Evidence exactly as the capture has it — nothing manufactured.
-        assert f"source drawing {SOURCE_DRAWING_ID}; page 7" in page
+        # The capture states its drawing number too; the evidence prints it verbatim.
+        assert f"source drawing {SOURCE_DRAWING_ID}; drawing number 41; page 7" in page
         # AI values byte-exact: no decoration, no unit inference, no Ø.
         assert "'M12'" in page and "Ø" not in page and "M12 bolt" not in page
         # Provenance: none invented at rev 0.
@@ -473,6 +514,10 @@ class TestReviewUI:
             expected = HUMAN_SUPPLIED_ANSWERS_BY_TASK_TYPE[task.task_type]
             if task.task_type == TASK_PROVIDE_CONNECTION_IDENTITY:
                 expected = CONNECTION_IDENTITIES["RP-0001"]
+            if task.answer_type == ANSWER_LOCATION_VALUE:
+                # STAGE 7J-C: the round-trip is the coordinates PLUS the frame identity the page
+                # carried back — the coordinates themselves are unchanged.
+                expected = {**expected, "frame_id": LOCATION_FRAME_ID}
             assert parsed == expected, task.task_type
 
     def test_malformed_inputs_are_refused_before_the_workflow_runs(self, sequence):
@@ -592,6 +637,10 @@ SESSION_EXPECTED_IMPORTS = {
     # retry contract is injected, so this layer cannot contain a retry algorithm.
     "app.cad_engine.page_exception_contract", "app.cad_engine.page_exception_view_model",
     "app.validation.page_coverage", "app.validation.parse_failures",
+    # STAGE 7J-C: the location frame binding read at the submission boundary.
+    "app.cad_engine.connection_locations",
+    # The located-hole source-binding contract: shape validation at the submission boundary.
+    "app.cad_engine.hole_feature_binding",
 }
 WEB_EXPECTED_IMPORTS = {"fastapi", "fastapi.responses", "app.review_ui"}
 
@@ -650,6 +699,7 @@ def test_render_layer_import_purity():
     allowed = {
         "render_project_page", "render_connection_detail_page", "render_message_page",
         "render_unbound_page", "task_input_names", "unsupported_tasks",
+        "location_frame_input_name",
         "_task_inputs", "_task_sections", "_blocker_items", "_connection_card",
         "_extracted_items", "_output_section", "_chip", "_stat",
         "_project_action_controls", "_labelled", "_text_input", "_textarea",
@@ -664,7 +714,14 @@ def test_render_layer_import_purity():
         # J19's back link: it names the surface's own root, which is "/" unless a
         # mounted production surface is the one rendering.
         "_backlink",
-        "isinstance", "len", "str", "tuple", "frozenset",
+        # The reviewer-evidence sections added with the schedule/decision visibility and
+        # the reviewed connection-type work: they are local atoms of this same renderer.
+        "_assembly_schedule_section", "_coordinate_frame_section", "_frame_cell",
+        "_member_evidence_rows", "_recorded_decisions_section",
+        "_recorded_mark_identity_decisions_section", "_recorded_membership_decisions_section",
+        "_recorded_positions_section", "_requirement_evidence_rows",
+        "_source_statements_cell", "_schedule_value",
+        "getattr", "isinstance", "len", "str", "tuple", "frozenset",
     }
     outside = _called_names(path) - allowed
     assert outside == set(), outside

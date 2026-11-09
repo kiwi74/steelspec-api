@@ -396,6 +396,11 @@ class _RecordingRepository:
             if row["id"] == document_id:
                 row["page_count"] = page_count
 
+    def project_documents_for_project(self, project_id):
+        """The project's own document rows, as the production read returns them."""
+        return [dict(row) for row in self.documents
+                if row["project_id"] == project_id]
+
     # --- drawing set / drawing / analysis run -----------------------------
     def create_drawing_set(self, project_id, name):
         return {"id": f"ds-{next(self._ids)}", "project_id": project_id, "name": name}

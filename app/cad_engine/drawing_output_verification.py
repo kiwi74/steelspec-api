@@ -82,15 +82,34 @@ generated PDF, not assumed):
 """
 import dataclasses
 import hashlib
+import io
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pypdf import PdfReader
 
 from app.cad_engine.automation_pipeline import ReferenceDataIdentity
+from app.cad_engine.assembly_schedule import assembly_schedule
+from app.cad_engine.schedule_content_evidence import (
+    ScheduleContentBlockError,
+    content_fingerprint,
+    parse_schedule_content_block,
+    project_wide_projection,
+    schedule_cell,
+    scope_evidence_fingerprint,
+)
+from app.cad_engine.source_byte_identity import (
+    SOURCE_BYTE_MALFORMED,
+    SOURCE_BYTE_MATCH,
+    SOURCE_BYTE_MISMATCH,
+    SOURCE_BYTE_UNAVAILABLE,
+    validate_source_byte_identity_block,
+)
 from app.cad_engine.hole_state import HOLE_STATE_NO_HOLES
 from app.cad_engine.attachment_placement import (
     ATTACHMENT_PLACEMENT_TOLERANCE_MM,
@@ -2587,3 +2606,886 @@ def verify_reviewed_placement_drawing(
     return _artifact_result(
         dispatch_result, status, path, file_size, sha256, page_count,
         tuple(checks), recorded_count)
+
+
+# ======================================================================================
+# THE ASSEMBLY-SCHEDULE ARTIFACT VERIFIER — a SEPARATE, narrower claim than 7AG.
+#
+# It proves artifact integrity and manifest-to-server-scope correspondence only. It does
+# not read the source document bytes, does not recompute their hash, and does not perform
+# engineering or dimensional verification. Its status vocabulary is deliberately distinct
+# from 7AG's VERIFIED, which means correspondence to a reviewed connection assembly.
+# ======================================================================================
+SCHEDULE_ARTIFACT_STATUS_INTEGRITY_VERIFIED = "INTEGRITY_VERIFIED"
+SCHEDULE_ARTIFACT_STATUS_FAILED = "FAILED"
+SCHEDULE_ARTIFACT_STATUS_NOT_VERIFIABLE = "NOT_VERIFIABLE"
+SCHEDULE_SOURCE_AUTHENTICITY_NOT_VERIFIED = "SOURCE_AUTHENTICITY_NOT_VERIFIED"
+SCHEDULE_ENGINEERING_VERIFICATION_NOT_PERFORMED = "ENGINEERING_VERIFICATION_NOT_PERFORMED"
+SCHEDULE_SEVEN_AG_NOT_APPLIED = "7AG_NOT_APPLIED"
+SCHEDULE_ARTIFACT_VERIFICATION_STATUSES = (
+    SCHEDULE_ARTIFACT_STATUS_INTEGRITY_VERIFIED,
+    SCHEDULE_ARTIFACT_STATUS_FAILED,
+    SCHEDULE_ARTIFACT_STATUS_NOT_VERIFIABLE,
+)
+
+SCHEDULE_MANIFEST_SERIALIZATION = "SCHEDULE_MANIFEST_SERIALIZATION"
+SCHEDULE_MANIFEST_SCHEMA = "SCHEDULE_MANIFEST_SCHEMA"
+SCHEDULE_ARTIFACT_RECORDED = "SCHEDULE_ARTIFACT_RECORDED"
+SCHEDULE_ARTIFACT_HASH = "SCHEDULE_ARTIFACT_HASH"
+SCHEDULE_ARTIFACT_NONEMPTY = "SCHEDULE_ARTIFACT_NONEMPTY"
+SCHEDULE_FORMAT_READABLE = "SCHEDULE_FORMAT_READABLE"
+SCHEDULE_FORMAT_STRUCTURE_VALID = "SCHEDULE_FORMAT_STRUCTURE_VALID"
+SCHEDULE_PAGE_COUNT_VALID = "SCHEDULE_PAGE_COUNT_VALID"
+SCHEDULE_ASSEMBLY_MARKER = "SCHEDULE_ASSEMBLY_MARKER"
+SCHEDULE_SCOPE_MARKER = "SCHEDULE_SCOPE_MARKER"
+SCHEDULE_ROW_MARKERS = "SCHEDULE_ROW_MARKERS"
+SCHEDULE_MANIFEST_ARTIFACT_CONSISTENCY = "SCHEDULE_MANIFEST_ARTIFACT_CONSISTENCY"
+SCHEDULE_SOURCE_IDENTITY_AGREEMENT = "SCHEDULE_SOURCE_IDENTITY_AGREEMENT"
+SCHEDULE_ARTIFACT_LEDGER = "SCHEDULE_ARTIFACT_LEDGER"
+SCHEDULE_CONTENT_BLOCK = "SCHEDULE_CONTENT_BLOCK"
+SCHEDULE_CONTENT_ROWS = "SCHEDULE_CONTENT_ROWS"
+SCHEDULE_CONTENT_TOTAL = "SCHEDULE_CONTENT_TOTAL"
+SCHEDULE_CONTENT_FINGERPRINT = "SCHEDULE_CONTENT_FINGERPRINT"
+SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT = "SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT"
+SCHEDULE_PROJECT_WIDE_DISCLOSURE = "SCHEDULE_PROJECT_WIDE_DISCLOSURE"
+SCHEDULE_CLAIM_BOUNDARY = "SCHEDULE_CLAIM_BOUNDARY"
+SCHEDULE_EXPECTED_SCOPE_COMPLETE = "SCHEDULE_EXPECTED_SCOPE_COMPLETE"
+SCHEDULE_SOURCE_BYTE_IDENTITY = "SCHEDULE_SOURCE_BYTE_IDENTITY"
+SCHEDULE_VERIFICATION_CHECK_CODES = (
+    SCHEDULE_MANIFEST_SERIALIZATION,
+    SCHEDULE_MANIFEST_SCHEMA,
+    SCHEDULE_ARTIFACT_RECORDED,
+    SCHEDULE_ARTIFACT_HASH,
+    SCHEDULE_ARTIFACT_NONEMPTY,
+    SCHEDULE_FORMAT_READABLE,
+    SCHEDULE_FORMAT_STRUCTURE_VALID,
+    SCHEDULE_PAGE_COUNT_VALID,
+    SCHEDULE_ASSEMBLY_MARKER,
+    SCHEDULE_SCOPE_MARKER,
+    SCHEDULE_ROW_MARKERS,
+    SCHEDULE_MANIFEST_ARTIFACT_CONSISTENCY,
+    SCHEDULE_SOURCE_IDENTITY_AGREEMENT,
+    SCHEDULE_ARTIFACT_LEDGER,
+    SCHEDULE_CONTENT_BLOCK,
+    SCHEDULE_CONTENT_ROWS,
+    SCHEDULE_CONTENT_TOTAL,
+    SCHEDULE_CONTENT_FINGERPRINT,
+    SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT,
+    SCHEDULE_PROJECT_WIDE_DISCLOSURE,
+    SCHEDULE_CLAIM_BOUNDARY,
+    SCHEDULE_EXPECTED_SCOPE_COMPLETE,
+    SCHEDULE_SOURCE_BYTE_IDENTITY,
+)
+
+_SCHEDULE_SHA256 = re.compile(r"[0-9a-f]{64}")
+_SCHEDULE_UNQUALIFIED_COMPLETE = re.compile(r"SCHEDULE STATE COMPLETE(?! \(SCOPE-LOCAL ONLY\))")
+
+
+@dataclass(frozen=True)
+class ScheduleArtifactVerificationResult:
+    verification_status: str
+    artifact_filename: str | None
+    artifact_sha256: str | None
+    manifest_sha256: str | None
+    artifact_size_bytes: int | None
+    page_count: int | None
+    checks: tuple[ArtifactCheck, ...]
+    failures: tuple[ArtifactCheck, ...]
+    source_authenticity: str
+    engineering_verification: str
+    seven_ag_status: str
+    summary: tuple[str, ...]
+    artifact_integrity: str = CHECK_NOT_VERIFIABLE_FROM_ARTIFACT
+    content_consistency: str = CHECK_NOT_VERIFIABLE_FROM_ARTIFACT
+    source_evidence_consistency: str = CHECK_NOT_VERIFIABLE_FROM_ARTIFACT
+    fabrication_ready: bool = False
+    project_wide_acceptance: bool = False
+    engineering_approval: str = "NOT_GRANTED"
+    artifact_origin: str = "NOT_VERIFIED"
+    expected_scope_provenance: str = "NOT_VERIFIED_BY_VERIFIER"
+    source_byte_identity: str = CHECK_NOT_VERIFIABLE_FROM_ARTIFACT
+    source_byte_identity_status: str | None = None
+    source_byte_identity_provenance: str = "NOT_VERIFIED"
+
+
+def _normalised_schedule_text(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def verify_assembly_schedule_artifact(
+    *,
+    schedule_pdf_bytes: bytes,
+    manifest: Mapping[str, Any],
+    manifest_bytes: bytes,
+    schedule_pdf_filename: str | None = None,
+    expected_assembly_reference: str | None = None,
+    expected_scope: Mapping[str, Any] | None = None,
+    expected_pages: Sequence[Mapping[str, Any]] | None = None,
+    source_document_bytes: bytes | None = None,
+    delivered_artifact_bytes: Mapping[str, bytes] | None = None,
+) -> ScheduleArtifactVerificationResult:
+    """Verify a delivered schedule sheet against its manifest and declared source scope.
+
+    The manifest is NOT trusted as its own proof: every check re-derives what it can from
+    the delivered bytes, and the scoped checks require `expected_scope`, which the caller
+    must obtain from the SERVER-RESOLVED scope. With no expected scope a scoped artifact
+    is NOT_VERIFIABLE, never INTEGRITY_VERIFIED.
+    """
+    if not isinstance(schedule_pdf_bytes, bytes):
+        raise TypeError("schedule_pdf_bytes must be bytes.")
+    if not isinstance(manifest_bytes, bytes):
+        raise TypeError("manifest_bytes must be bytes.")
+    if not isinstance(manifest, Mapping):
+        raise TypeError("manifest must be a mapping.")
+    if expected_scope is not None and not isinstance(expected_scope, Mapping):
+        raise TypeError("expected_scope must be a mapping or None.")
+    if expected_pages is not None and (
+            isinstance(expected_pages, (str, bytes))
+            or not isinstance(expected_pages, Sequence)):
+        raise TypeError("expected_pages must be a sequence of page mappings or None.")
+    if source_document_bytes is not None and not isinstance(source_document_bytes, bytes):
+        raise TypeError("source_document_bytes must be bytes or None.")
+    if delivered_artifact_bytes is not None and not isinstance(
+            delivered_artifact_bytes, Mapping):
+        raise TypeError("delivered_artifact_bytes must be a mapping or None.")
+
+    checks: list[ArtifactCheck] = []
+
+    def add(code: str, status: str, detail: str) -> None:
+        checks.append(ArtifactCheck(code=code, status=status, detail=detail))
+
+    # 1. The manifest bytes are the canonical serialization of the manifest object.
+    canonical = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if manifest_bytes == canonical:
+        add(SCHEDULE_MANIFEST_SERIALIZATION, CHECK_PASSED,
+            "the delivered manifest bytes are the canonical serialization.")
+    else:
+        add(SCHEDULE_MANIFEST_SERIALIZATION, CHECK_FAILED,
+            "the delivered manifest bytes are not the canonical serialization of the "
+            "manifest object.")
+
+    # 2. Schema and status. READY is never a schedule status.
+    scoped = manifest.get("schedule_scope") is not None
+    schema = manifest.get("schema")
+    expected_schema = (
+        "steelspec-production-shop-drawing-package-4" if scoped
+        else "steelspec-production-shop-drawing-package-1")
+    status = manifest.get("status")
+    if schema == expected_schema and status in ("PILOT", "INCOMPLETE"):
+        add(SCHEDULE_MANIFEST_SCHEMA, CHECK_PASSED,
+            f"schema {schema!r} and status {status!r} are a schedule package's.")
+    else:
+        add(SCHEDULE_MANIFEST_SCHEMA, CHECK_FAILED,
+            f"schema {schema!r} (expected {expected_schema!r}) or status {status!r} is "
+            "not a schedule package's; READY is never a schedule status.")
+
+    # 3. Exactly one schedule artifact, named and hashed in the manifest.
+    artifacts = [entry for entry in manifest.get("artifacts") or ()
+                 if isinstance(entry, Mapping)
+                 and entry.get("artifact_kind") == "ASSEMBLY_SCHEDULE"]
+    assembly = manifest.get("assembly") or {}
+    assembly_reference = (
+        expected_assembly_reference
+        or (assembly.get("assembly_reference") if isinstance(assembly, Mapping) else None)
+    )
+    fallback_name = (
+        f"{assembly_reference}-schedule.pdf" if assembly_reference else None)
+    artifact_entry = artifacts[0] if len(artifacts) == 1 else None
+    recorded_name = artifact_entry.get("filename") if artifact_entry else None
+    recorded_sha = artifact_entry.get("sha256") if artifact_entry else None
+    expected_name = schedule_pdf_filename or fallback_name
+    if (artifact_entry is not None
+            and isinstance(recorded_sha, str)
+            and bool(_SCHEDULE_SHA256.fullmatch(recorded_sha))
+            and (expected_name is None or recorded_name == expected_name)):
+        add(SCHEDULE_ARTIFACT_RECORDED, CHECK_PASSED,
+            f"one ASSEMBLY_SCHEDULE artifact {recorded_name!r} is recorded with a "
+            "lowercase SHA-256.")
+    else:
+        add(SCHEDULE_ARTIFACT_RECORDED, CHECK_FAILED,
+            "the manifest must record exactly ONE ASSEMBLY_SCHEDULE artifact with its "
+            "filename and a lowercase 64-character SHA-256.")
+
+    # 4. Artifact bytes against the recorded hash.
+    actual_sha = hashlib.sha256(schedule_pdf_bytes).hexdigest()
+    if artifact_entry is not None and actual_sha == recorded_sha:
+        add(SCHEDULE_ARTIFACT_HASH, CHECK_PASSED,
+            f"delivered bytes hash to the recorded SHA-256 {actual_sha}.")
+    else:
+        add(SCHEDULE_ARTIFACT_HASH, CHECK_FAILED,
+            f"delivered bytes hash to {actual_sha}, not the manifest's recorded hash.")
+
+    if schedule_pdf_bytes:
+        add(SCHEDULE_ARTIFACT_NONEMPTY, CHECK_PASSED,
+            f"the artifact is {len(schedule_pdf_bytes)} bytes.")
+    else:
+        add(SCHEDULE_ARTIFACT_NONEMPTY, CHECK_FAILED, "the artifact is empty.")
+
+    # 5-8. PDF readability, structure, page count.
+    page_texts: list[str] = []
+    raw_page_texts: list[str] = []
+    reader = None
+    if schedule_pdf_bytes:
+        try:
+            reader = PdfReader(io.BytesIO(schedule_pdf_bytes))
+            raw_page_texts = [page.extract_text() or "" for page in reader.pages]
+            page_texts = [
+                _normalised_schedule_text(text) for text in raw_page_texts
+            ]
+            add(SCHEDULE_FORMAT_READABLE, CHECK_PASSED,
+                f"the artifact is a readable PDF with {len(reader.pages)} page(s).")
+        except Exception as error:  # noqa: BLE001 — an unreadable PDF is a failed check
+            add(SCHEDULE_FORMAT_READABLE, CHECK_FAILED,
+                f"the artifact is not a readable PDF: {type(error).__name__}.")
+    else:
+        add(SCHEDULE_FORMAT_READABLE, CHECK_FAILED,
+            "an empty artifact cannot be a readable PDF.")
+
+    header_ok = schedule_pdf_bytes.startswith(b"%PDF-")
+    trailer_ok = b"%%EOF" in schedule_pdf_bytes[-2048:]
+    if header_ok and trailer_ok:
+        add(SCHEDULE_FORMAT_STRUCTURE_VALID, CHECK_PASSED,
+            "the artifact carries a %PDF- header and a %%EOF trailer.")
+    else:
+        add(SCHEDULE_FORMAT_STRUCTURE_VALID, CHECK_FAILED,
+            "the artifact is missing its %PDF- header or %%EOF trailer.")
+
+    if page_texts:
+        add(SCHEDULE_PAGE_COUNT_VALID, CHECK_PASSED,
+            f"the artifact has {len(page_texts)} page(s).")
+    else:
+        add(SCHEDULE_PAGE_COUNT_VALID, CHECK_FAILED,
+            "the artifact exposes no page text.")
+
+    # 9. Assembly and pilot markers on EVERY page.
+    marker = (
+        f"{assembly_reference} — ASSEMBLY SCHEDULE — PILOT REVIEW"
+        if assembly_reference else None)
+    if marker and page_texts and all(
+            marker in text and "NOT A FABRICATION-READY DRAWING" in text
+            for text in page_texts):
+        add(SCHEDULE_ASSEMBLY_MARKER, CHECK_PASSED,
+            f"every page carries the {assembly_reference!r} pilot schedule masthead.")
+    else:
+        add(SCHEDULE_ASSEMBLY_MARKER, CHECK_FAILED,
+            "a page is missing the assembly/pilot schedule masthead.")
+
+    # 10. Scope markers. A scoped sheet must never print an unqualified COMPLETE.
+    scope_block = manifest.get("schedule_scope")
+    if scoped and isinstance(scope_block, Mapping):
+        project_wide = scope_block.get("project_wide") or {}
+        project_state = project_wide.get("schedule_state")
+        required = (
+            "SOURCE SCOPE",
+            "(SCOPE-LOCAL ONLY)",
+            f"PROJECT-WIDE EVIDENCE: {project_state}",
+            "PROJECT-WIDE ACCEPTANCE: NOT GRANTED",
+        )
+        pages_ok = bool(page_texts) and all(
+            all(fragment in text for fragment in required) for text in page_texts)
+        combined = " ".join(page_texts)
+        block_ok = (
+            "COMPLETE ONLY WITHIN THIS DECLARED SOURCE SCOPE" in combined
+            and not _SCHEDULE_UNQUALIFIED_COMPLETE.search(combined)
+        )
+        if pages_ok and block_ok:
+            add(SCHEDULE_SCOPE_MARKER, CHECK_PASSED,
+                "every page carries the declared scope identity and the project-wide "
+                "state; no unqualified COMPLETE is printed.")
+        else:
+            add(SCHEDULE_SCOPE_MARKER, CHECK_FAILED,
+                "the scoped sheet is missing its scope/project-wide lines or prints an "
+                "unqualified COMPLETE.")
+    elif scoped:
+        add(SCHEDULE_SCOPE_MARKER, CHECK_FAILED,
+            "the manifest declares a scope block that is not a mapping.")
+    else:
+        combined = " ".join(page_texts)
+        leaked = (
+            "(SCOPE-LOCAL ONLY)" in combined
+            or "SOURCE SCOPE — DECLARED" in combined
+            or "PROJECT-WIDE ACCEPTANCE" in combined
+        )
+        if leaked:
+            add(SCHEDULE_SCOPE_MARKER, CHECK_FAILED,
+                "an unscoped schedule prints source-scope markers.")
+        else:
+            add(SCHEDULE_SCOPE_MARKER, CHECK_PASSED,
+                "the unscoped schedule prints no source-scope markers.")
+
+    # 11. Every scheduled row is printed; the scoped row set is the schedule's own.
+    row_marks = [
+        row.get("mark") for row in manifest.get("schedule_rows") or ()
+        if isinstance(row, Mapping) and isinstance(row.get("mark"), str)
+    ]
+    combined_text = " ".join(page_texts)
+    rows_ok = bool(row_marks) and all(mark in combined_text for mark in row_marks)
+    scoped_rows_ok = True
+    if scoped and isinstance(scope_block, Mapping):
+        scoped_rows_ok = list(scope_block.get("scoped_rows") or ()) == row_marks
+        quantities = [
+            row.get("quantity") for row in manifest.get("schedule_rows") or ()
+            if isinstance(row, Mapping)
+        ]
+        scoped_rows_ok = scoped_rows_ok and all(
+            isinstance(quantity, int) and not isinstance(quantity, bool)
+            for quantity in quantities)
+        scoped_rows_ok = scoped_rows_ok and (
+            scope_block.get("scoped_total_occurrences") == sum(quantities))
+    if rows_ok and scoped_rows_ok:
+        add(SCHEDULE_ROW_MARKERS, CHECK_PASSED,
+            "every scheduled row mark is printed and the scoped row set matches the "
+            "manifest.")
+    else:
+        add(SCHEDULE_ROW_MARKERS, CHECK_FAILED,
+            "a scheduled row mark is missing, or the scoped row set/total disagrees with "
+            "the manifest.")
+
+    # 12. Manifest consistency: no release/verification claim, and paired states present.
+    consistency_failures: list[str] = []
+    if status == "READY":
+        consistency_failures.append("status is READY")
+    if scoped and isinstance(scope_block, Mapping):
+        flags = scope_block.get("status_flags") or {}
+        project_wide = scope_block.get("project_wide") or {}
+        if manifest.get("project_wide_acceptance") is not False:
+            consistency_failures.append("project_wide_acceptance is not false")
+        if flags.get("project_wide_acceptance") is not False:
+            consistency_failures.append("scope status_flags project_wide_acceptance")
+        if flags.get("release_qualified") is not False:
+            consistency_failures.append("scope status_flags release_qualified")
+        if flags.get("seven_ag_verified") is not False:
+            consistency_failures.append("scope status_flags seven_ag_verified")
+        if flags.get("engineering_verification_performed") is not False:
+            consistency_failures.append("scope status_flags engineering verification")
+        if flags.get("fabrication_ready") is not False:
+            consistency_failures.append("scope status_flags fabrication_ready")
+        if not isinstance(project_wide.get("schedule_state"), str):
+            consistency_failures.append("project-wide schedule state is missing")
+        if (scope_block.get("scoped_schedule_state") == "COMPLETE"
+                and project_wide.get("schedule_state") != "COMPLETE"):
+            blocked_codes = {
+                item.get("code") for item in manifest.get("blocked_items") or ()
+                if isinstance(item, Mapping)
+            }
+            if "PROJECT_WIDE_SCHEDULE_CONFLICTED" not in blocked_codes:
+                consistency_failures.append(
+                    "scoped COMPLETE without the project-wide conflict blocker")
+        if (assembly.get("schedule_state")
+                != scope_block.get("scoped_schedule_state")):
+            consistency_failures.append(
+                "assembly.schedule_state disagrees with the scoped state")
+    if consistency_failures:
+        add(SCHEDULE_MANIFEST_ARTIFACT_CONSISTENCY, CHECK_FAILED,
+            "; ".join(consistency_failures))
+    else:
+        add(SCHEDULE_MANIFEST_ARTIFACT_CONSISTENCY, CHECK_PASSED,
+            "the manifest carries no release claim and its paired states are consistent.")
+
+    # 13. Source identity agreement against the SERVER-RESOLVED expected scope.
+    if not scoped:
+        add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT, CHECK_PASSED,
+            "an unscoped schedule declares no source identity to verify.")
+    elif not isinstance(scope_block, Mapping):
+        add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT, CHECK_FAILED,
+            "the scoped manifest has no source block.")
+    else:
+        source = scope_block.get("source") or {}
+        identity_failures: list[str] = []
+        for field in (
+                "document_id", "content_sha256", "drawing_number", "revision",
+                "page_number"):
+            if source.get(field) in (None, ""):
+                identity_failures.append(f"missing {field}")
+        if not (isinstance(source.get("content_sha256"), str)
+                and _SCHEDULE_SHA256.fullmatch(source.get("content_sha256"))):
+            identity_failures.append("content_sha256 is not lowercase 64-hex")
+        if expected_scope is None:
+            if identity_failures:
+                add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT, CHECK_FAILED,
+                    "; ".join(identity_failures))
+            else:
+                add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT,
+                    CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                    "no server-resolved expected scope was supplied; the manifest's source "
+                    "identity cannot be checked against the server records.")
+        else:
+            for field in (
+                    "document_id", "content_sha256", "drawing_number", "revision",
+                    "page_number"):
+                if expected_scope.get(field) != source.get(field):
+                    identity_failures.append(
+                        f"{field} disagrees with the server-resolved scope")
+            if identity_failures:
+                add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT, CHECK_FAILED,
+                    "; ".join(identity_failures))
+            else:
+                add(SCHEDULE_SOURCE_IDENTITY_AGREEMENT, CHECK_PASSED,
+                    "the manifest source identity equals the server-resolved scope.")
+
+    # 14. Any other delivered artifact follows its recorded hash when bytes are supplied.
+    other_entries = [
+        entry for entry in manifest.get("artifacts") or ()
+        if isinstance(entry, Mapping)
+        and entry.get("artifact_kind") != "ASSEMBLY_SCHEDULE"
+    ]
+    if not other_entries:
+        add(SCHEDULE_ARTIFACT_LEDGER, CHECK_PASSED,
+            "the package carries no other artifacts.")
+    elif delivered_artifact_bytes is None:
+        add(SCHEDULE_ARTIFACT_LEDGER, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "other artifacts are recorded but their delivered bytes were not supplied.")
+    else:
+        ledger_failures = []
+        for entry in other_entries:
+            name = entry.get("filename")
+            delivered = delivered_artifact_bytes.get(name)
+            if not isinstance(delivered, bytes):
+                ledger_failures.append(f"{name}: no delivered bytes")
+            elif hashlib.sha256(delivered).hexdigest() != entry.get("sha256"):
+                ledger_failures.append(f"{name}: hash mismatch")
+        if ledger_failures:
+            add(SCHEDULE_ARTIFACT_LEDGER, CHECK_FAILED,
+                "; ".join(ledger_failures))
+        else:
+            add(SCHEDULE_ARTIFACT_LEDGER, CHECK_PASSED,
+                "every delivered artifact matches its recorded SHA-256.")
+
+    # ==================================================================================
+    # CONTENT-EVIDENCE CHECKS — the PDF, manifest and expected server scope agree.
+    # ==================================================================================
+    evidence = manifest.get("schedule_evidence")
+    scope_source = (
+        (scope_block.get("source") or {})
+        if isinstance(scope_block, Mapping) else {}
+    )
+    parsed_block = None
+    if scoped:
+        try:
+            parsed_block = parse_schedule_content_block(raw_page_texts)
+            add(SCHEDULE_CONTENT_BLOCK, CHECK_PASSED,
+                "the canonical schedule-content block is present and well formed.")
+        except ScheduleContentBlockError as error:
+            add(SCHEDULE_CONTENT_BLOCK, CHECK_FAILED,
+                f"{error.code}: {error.detail}")
+    else:
+        leaked = any("SCHEDULE-CONTENT v1" in text for text in raw_page_texts)
+        add(SCHEDULE_CONTENT_BLOCK, CHECK_FAILED if leaked else CHECK_PASSED,
+            "an unscoped sheet carries a canonical content block."
+            if leaked else "the unscoped sheet carries no canonical block.")
+
+    required_scope_fields = (
+        "document_id", "content_sha256", "drawing_id", "drawing_set_id",
+        "drawing_number", "revision", "page_number", "page_numbers",
+        "evidence_fingerprint", "project_wide",
+    )
+    if expected_scope is not None and not scoped:
+        add(SCHEDULE_EXPECTED_SCOPE_COMPLETE, CHECK_FAILED,
+            "a source-scoped expected scope was supplied but the artifact is an "
+            "unscoped package; a scoped artifact is never downgraded.")
+    elif scoped and expected_scope is None:
+        add(SCHEDULE_EXPECTED_SCOPE_COMPLETE,
+            CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "no server-resolved expected scope was supplied; a scoped artifact is never "
+            "reported INTEGRITY_VERIFIED without one.")
+    elif scoped:
+        missing = [field for field in required_scope_fields
+                   if field not in expected_scope]
+        if missing:
+            add(SCHEDULE_EXPECTED_SCOPE_COMPLETE,
+                CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                f"the expected scope is incomplete: {missing}.")
+        else:
+            add(SCHEDULE_EXPECTED_SCOPE_COMPLETE, CHECK_PASSED,
+                "the expected scope carries the full identity, evidence fingerprint "
+                "and project-wide disclosure.")
+    else:
+        add(SCHEDULE_EXPECTED_SCOPE_COMPLETE, CHECK_PASSED,
+            "an unscoped artifact declares no source scope to verify.")
+
+    expected_rows: list[dict[str, str]] = []
+    if isinstance(evidence, Mapping):
+        expected_rows = [
+            {
+                "mark": schedule_cell(row.get("mark")),
+                "section": schedule_cell(row.get("section")),
+                "approved_section": schedule_cell(row.get("approved_section")),
+                "length_mm": schedule_cell(row.get("length_mm")),
+                "quantity": schedule_cell(row.get("quantity")),
+            }
+            for row in evidence.get("rows") or () if isinstance(row, Mapping)
+        ]
+
+    def _comparable(row: Mapping[str, Any]) -> dict[str, str]:
+        return {
+            "mark": schedule_cell(row.get("mark")),
+            "section": schedule_cell(row.get("section")),
+            "approved_section": schedule_cell(row.get("approved_section")),
+            "length_mm": schedule_cell(row.get("length_mm")),
+            "quantity": schedule_cell(row.get("quantity")),
+        }
+
+    manifest_rows = [
+        _comparable(row) for row in manifest.get("schedule_rows") or ()
+        if isinstance(row, Mapping)
+    ]
+    pdf_rows = (
+        [_comparable(row) for row in parsed_block["rows"]]
+        if parsed_block is not None else None
+    )
+    evidence_rows = (
+        [_comparable(row) for row in evidence.get("rows") or ()]
+        if isinstance(evidence, Mapping) else None
+    )
+
+    raw_rows_ok = True
+    raw_state_ok = True
+    if not scoped:
+        add(SCHEDULE_CONTENT_ROWS, CHECK_PASSED,
+            "an unscoped artifact has no scoped content rows to verify.")
+    elif evidence_rows is None or expected_scope is None or expected_pages is None:
+        add(SCHEDULE_CONTENT_ROWS, CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "the scoped rows cannot be checked without the server evidence payload and "
+            "the raw expected pages.")
+    else:
+        try:
+            recomposed = assembly_schedule(
+                assembly_reference, expected_pages)
+            raw_rows_ok = [
+                _comparable({
+                    "mark": row.mark, "section": row.section,
+                    "approved_section": row.approved_section,
+                    "length_mm": row.length_mm, "quantity": row.quantity,
+                })
+                for row in recomposed.rows
+            ] == expected_rows
+            raw_state_ok = (
+                recomposed.state == evidence.get("scoped_schedule_state"))
+        except Exception as error:  # noqa: BLE001 — a failed recomposition is a failure
+            raw_rows_ok = False
+            raw_state_ok = False
+        if (pdf_rows == evidence_rows == manifest_rows == expected_rows
+                and raw_rows_ok and raw_state_ok):
+            add(SCHEDULE_CONTENT_ROWS, CHECK_PASSED,
+                "the PDF block, manifest evidence, full manifest rows and the rows "
+                "recomposed from the server's raw pages agree in order and value.")
+        else:
+            add(SCHEDULE_CONTENT_ROWS, CHECK_FAILED,
+                "the PDF rows, manifest evidence, full manifest rows or the rows "
+                "recomposed from the server's raw pages disagree.")
+
+    expected_total = None
+    if isinstance(evidence, Mapping):
+        quantities = [
+            int(row["quantity"]) for row in evidence.get("rows") or ()
+            if isinstance(row, Mapping)
+            and isinstance(row.get("quantity"), str)
+            and row["quantity"].isdigit()
+        ]
+        expected_total = sum(quantities)
+    total_ok = (
+        isinstance(expected_total, int)
+        and isinstance(evidence, Mapping)
+        and evidence.get("total_occurrences") == expected_total
+        and isinstance(parsed_block, dict)
+        and parsed_block["total"].get("total_occurrences") == expected_total
+        and isinstance(scope_block, Mapping)
+        and scope_block.get("scoped_total_occurrences") == expected_total
+        and sum(
+            int(row["quantity"]) for row in manifest_rows
+            if row["quantity"].isdigit()) == expected_total
+    )
+    if not scoped:
+        add(SCHEDULE_CONTENT_TOTAL, CHECK_PASSED,
+            "an unscoped artifact has no scoped occurrence total to verify.")
+    elif total_ok:
+        add(SCHEDULE_CONTENT_TOTAL, CHECK_PASSED,
+            f"the scoped occurrence total is {expected_total} in every representation.")
+    else:
+        add(SCHEDULE_CONTENT_TOTAL, CHECK_FAILED,
+            "the scoped occurrence total disagrees between the PDF block, manifest "
+            "evidence, full manifest rows and the scope block.")
+
+    content_fp_ok = (
+        isinstance(evidence, Mapping)
+        and isinstance(parsed_block, dict)
+        and content_fingerprint(evidence) == evidence.get("fingerprint")
+        == parsed_block.get("fingerprint")
+    )
+    if not scoped:
+        add(SCHEDULE_CONTENT_FINGERPRINT, CHECK_PASSED,
+            "an unscoped artifact carries no content-evidence fingerprint.")
+    elif isinstance(evidence, Mapping) and content_fp_ok:
+        add(SCHEDULE_CONTENT_FINGERPRINT, CHECK_PASSED,
+            "the manifest content fingerprint recomputes and equals the PDF block.")
+    else:
+        add(SCHEDULE_CONTENT_FINGERPRINT, CHECK_FAILED,
+            "the manifest content fingerprint does not recompute to the PDF block.")
+
+    if not scoped:
+        add(SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT, CHECK_PASSED,
+            "an unscoped artifact carries no source-scope evidence fingerprint.")
+    elif expected_scope is None or expected_pages is None:
+        add(SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT,
+            CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+            "the source-scope evidence fingerprint cannot be recomputed without the "
+            "server-resolved identity and raw pages.")
+    else:
+        expected_document = {
+            "document_id": expected_scope.get("document_id"),
+            "drawing_id": expected_scope.get("drawing_id"),
+            "drawing_set_id": expected_scope.get("drawing_set_id"),
+            "content_sha256": expected_scope.get("content_sha256"),
+            "page_count": expected_scope.get("page_count"),
+            "document_revision_label": expected_scope.get(
+                "document_revision_label"),
+        }
+        project_id = (
+            expected_scope.get("project_id")
+            or (assembly.get("project_id") if isinstance(assembly, Mapping) else None)
+        )
+        recomputed_scope_fp = scope_evidence_fingerprint(
+            project_id=project_id,
+            document=expected_document,
+            pages=expected_pages,
+            selected_drawing_id=expected_scope.get("selected_drawing_id"),
+        )
+        evidence_scope_fp = (
+            (evidence.get("source") or {}).get("evidence_fingerprint")
+            if isinstance(evidence, Mapping) else None)
+        expected_fp = expected_scope.get("evidence_fingerprint")
+        if (recomputed_scope_fp == expected_fp == scope_source.get(
+                "evidence_fingerprint") == evidence_scope_fp):
+            add(SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT, CHECK_PASSED,
+                "the source-scope evidence fingerprint recomputes from the server's raw "
+                "pages and agrees with the manifest and the scope block.")
+        else:
+            add(SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT, CHECK_FAILED,
+                "the source-scope evidence fingerprint does not agree with the "
+                "server-resolved scope and the raw pages.")
+
+    pw_ok = False
+    if not scoped:
+        add(SCHEDULE_PROJECT_WIDE_DISCLOSURE, CHECK_PASSED,
+            "an unscoped artifact makes no scoped project-wide disclosure.")
+    elif isinstance(evidence, Mapping) and isinstance(scope_block, Mapping):
+        pw = evidence.get("project_wide")
+        scope_pw = scope_block.get("project_wide")
+        expected_pw = (
+            expected_scope.get("project_wide")
+            if isinstance(expected_scope, Mapping) else None)
+
+        def _same_projection(left, right) -> bool:
+            if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+                return False
+            keys = (
+                "schedule_state", "row_count", "row_marks", "spelling_variants",
+                "conflicts",
+            )
+            return all(left.get(key) == right.get(key) for key in keys)
+
+        pw_ok = (
+            _same_projection(pw, scope_pw)
+            and (expected_pw is None or _same_projection(pw, expected_pw)))
+        variants = (pw or {}).get("spelling_variants") or []
+        variant_line = (
+            "PROJECT-WIDE SPELLING COLLISIONS: "
+            + ", ".join("/".join(group) for group in variants))
+        conflict_lines = []
+        for conflict in (pw or {}).get("conflicts") or ():
+            details = (conflict.get("unresolved_conflicts")
+                       or conflict.get("conflicts") or ("UNRESOLVED",))
+            statements = (
+                "; ".join(conflict.get("statements") or ()) or "NO STATEMENTS")
+            conflict_lines.append(
+                f"{conflict.get('mark')}: {statements} — "
+                f"{'; '.join(details)} NOT SETTLED")
+        conflict_line = "PROJECT-WIDE CONFLICTS: " + "; ".join(conflict_lines)
+        project_state = (pw or {}).get("schedule_state")
+        pages_ok = bool(page_texts) and all(
+            "PROJECT-WIDE EVIDENCE: " + str(project_state) in text
+            and "(SCOPE-LOCAL ONLY)" in text
+            and "PROJECT-WIDE ACCEPTANCE: NOT GRANTED" in text
+            for text in page_texts)
+        pl038 = next(
+            (item for item in (pw or {}).get("conflicts") or ()
+             if item.get("mark") == "PL038"), None)
+        pl038_ok = (
+            pl038 is not None and pl038.get("quantity") == 2
+            and len(pl038.get("statements") or ()) == 3)
+        if (pw_ok and pages_ok and variant_line in combined_text
+                and conflict_line in combined_text and pl038_ok):
+            add(SCHEDULE_PROJECT_WIDE_DISCLOSURE, CHECK_PASSED,
+                "the project-wide state, spelling collisions and PL038 conflict are "
+                "disclosed identically in the manifest and the PDF.")
+        else:
+            add(SCHEDULE_PROJECT_WIDE_DISCLOSURE, CHECK_FAILED,
+                "the project-wide state, collisions or PL038 conflict is missing or "
+                "disagrees between the manifest and the PDF.")
+    else:
+        add(SCHEDULE_PROJECT_WIDE_DISCLOSURE, CHECK_FAILED,
+            "the scoped artifact carries no project-wide disclosure.")
+
+    if scoped:
+        forbidden_claims = (
+            "PACKAGE STATUS READY", "7AG VERIFIED", "ENGINEERING APPROVED",
+            "FABRICATION READY", "SOURCE BYTES AUTHENTICATED",
+        )
+        leaked_claims = [claim for claim in forbidden_claims
+                         if claim in combined_text]
+        disclaimers_ok = bool(page_texts) and all(
+            "PILOT REVIEW — NOT FOR CONSTRUCTION" in text
+            and "NOT A FABRICATION-READY DRAWING" in text
+            for text in page_texts)
+        if leaked_claims or not disclaimers_ok:
+            add(SCHEDULE_CLAIM_BOUNDARY, CHECK_FAILED,
+                f"a forbidden readiness/approval claim is printed {leaked_claims} or a "
+                "pilot disclaimer is missing from a page.")
+        else:
+            add(SCHEDULE_CLAIM_BOUNDARY, CHECK_PASSED,
+                "the sheet prints the pilot disclaimers and no readiness, verification "
+                "or approval claim.")
+    else:
+        add(SCHEDULE_CLAIM_BOUNDARY, CHECK_PASSED,
+            "an unscoped artifact keeps its existing claim boundary.")
+
+    # ==================================================================================
+    # SOURCE-BYTE IDENTITY — the manifest's claim boundary against supplied source bytes.
+    # ==================================================================================
+    byte_block = manifest.get("source_byte_identity")
+    byte_status = byte_block.get("status") if isinstance(byte_block, Mapping) else None
+    if not scoped:
+        if byte_block is not None:
+            add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                "an unscoped package declares a source-byte identity block.")
+        else:
+            add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_PASSED,
+                "an unscoped package makes no source-byte identity claim.")
+    elif byte_block is None:
+        add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+            "the scoped package carries no source-byte identity block.")
+    else:
+        block_ok, block_errors = validate_source_byte_identity_block(
+            byte_block, expected_scope=expected_scope)
+        if byte_status in (SOURCE_BYTE_MISMATCH, SOURCE_BYTE_MALFORMED):
+            add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                "a delivered manifest carries a refused source-byte outcome.")
+        elif byte_status == SOURCE_BYTE_UNAVAILABLE:
+            if source_document_bytes is not None:
+                add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                    "the builder supplied source bytes but the manifest claims the "
+                    "source was unavailable.")
+            elif block_ok:
+                add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_PASSED,
+                    "the manifest makes a well-formed, explicit non-match; no source-byte "
+                    "identity is claimed.")
+            else:
+                add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                    "; ".join(block_errors))
+        elif byte_status == SOURCE_BYTE_MATCH:
+            if not block_ok:
+                add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                    "; ".join(block_errors))
+            elif source_document_bytes is None:
+                add(SCHEDULE_SOURCE_BYTE_IDENTITY,
+                    CHECK_NOT_VERIFIABLE_FROM_ARTIFACT,
+                    "the manifest claims a source-byte match but the verifier was not "
+                    "supplied the source bytes.")
+            else:
+                actual = hashlib.sha256(source_document_bytes).hexdigest()
+                actual_pages = None
+                try:
+                    actual_pages = len(PdfReader(io.BytesIO(source_document_bytes)).pages)
+                except Exception:  # noqa: BLE001 — an unreadable source fails the claim
+                    actual_pages = None
+                computed = (byte_block.get("computed") or {})
+                recorded_block = (byte_block.get("recorded") or {})
+                if (actual == computed.get("content_sha256")
+                        == recorded_block.get("content_sha256")
+                        and actual_pages == computed.get("page_count")):
+                    add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_PASSED,
+                        "the supplied source bytes hash to the manifest's recorded and "
+                        "computed document hash, and their PDF page count agrees.")
+                else:
+                    add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                        "the supplied source bytes do not match the manifest's computed "
+                        "identity or page count.")
+        else:
+            add(SCHEDULE_SOURCE_BYTE_IDENTITY, CHECK_FAILED,
+                f"the source-byte status {byte_status!r} is not a closed value.")
+
+    def _dimension(codes) -> str:
+        statuses = {check.status for check in checks if check.code in codes}
+        if CHECK_FAILED in statuses:
+            return CHECK_FAILED
+        if CHECK_NOT_VERIFIABLE_FROM_ARTIFACT in statuses:
+            return CHECK_NOT_VERIFIABLE_FROM_ARTIFACT
+        return CHECK_PASSED
+
+    artifact_integrity = _dimension({
+        SCHEDULE_MANIFEST_SERIALIZATION, SCHEDULE_ARTIFACT_HASH,
+        SCHEDULE_ARTIFACT_NONEMPTY, SCHEDULE_FORMAT_READABLE,
+        SCHEDULE_FORMAT_STRUCTURE_VALID, SCHEDULE_PAGE_COUNT_VALID,
+    })
+    content_consistency = _dimension({
+        SCHEDULE_CONTENT_BLOCK, SCHEDULE_CONTENT_ROWS, SCHEDULE_CONTENT_TOTAL,
+        SCHEDULE_CONTENT_FINGERPRINT, SCHEDULE_PROJECT_WIDE_DISCLOSURE,
+        SCHEDULE_CLAIM_BOUNDARY, SCHEDULE_ASSEMBLY_MARKER,
+        SCHEDULE_SCOPE_MARKER,
+    })
+    source_evidence_consistency = _dimension({
+        SCHEDULE_SCOPE_EVIDENCE_FINGERPRINT, SCHEDULE_SOURCE_IDENTITY_AGREEMENT,
+        SCHEDULE_EXPECTED_SCOPE_COMPLETE,
+    })
+    source_byte_identity = _dimension({SCHEDULE_SOURCE_BYTE_IDENTITY})
+    failures = tuple(check for check in checks if check.status == CHECK_FAILED)
+    not_verifiable = any(
+        check.status == CHECK_NOT_VERIFIABLE_FROM_ARTIFACT for check in checks)
+    if failures:
+        overall = SCHEDULE_ARTIFACT_STATUS_FAILED
+    elif not_verifiable:
+        overall = SCHEDULE_ARTIFACT_STATUS_NOT_VERIFIABLE
+    else:
+        overall = SCHEDULE_ARTIFACT_STATUS_INTEGRITY_VERIFIED
+
+    summary = [
+        "This result proves artifact byte integrity and that the delivered PDF, "
+        "manifest and content-evidence fingerprint correspond to the EXPECTED SCOPE "
+        "SUPPLIED TO THIS CALL. It does NOT prove that the expected scope was resolved "
+        "from the server, that the server produced these bytes, or that the source "
+        "bytes are authentic.",
+        "It is NOT 7AG verification, engineering approval, project-wide acceptance or "
+        "fabrication readiness.",
+        f"source_authenticity = {SCHEDULE_SOURCE_AUTHENTICITY_NOT_VERIFIED}",
+        f"engineering_verification = {SCHEDULE_ENGINEERING_VERIFICATION_NOT_PERFORMED}",
+        f"seven_ag_status = {SCHEDULE_SEVEN_AG_NOT_APPLIED}",
+        "expected_scope_provenance = NOT_VERIFIED_BY_VERIFIER",
+        f"source_byte_identity = {source_byte_identity} ({byte_status})",
+    ]
+    return ScheduleArtifactVerificationResult(
+        verification_status=overall,
+        artifact_filename=recorded_name,
+        artifact_sha256=actual_sha if schedule_pdf_bytes else None,
+        manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+        artifact_size_bytes=len(schedule_pdf_bytes),
+        page_count=len(page_texts) or None,
+        checks=tuple(checks),
+        failures=failures,
+        source_authenticity=SCHEDULE_SOURCE_AUTHENTICITY_NOT_VERIFIED,
+        engineering_verification=SCHEDULE_ENGINEERING_VERIFICATION_NOT_PERFORMED,
+        seven_ag_status=SCHEDULE_SEVEN_AG_NOT_APPLIED,
+        summary=tuple(summary),
+        artifact_integrity=artifact_integrity,
+        content_consistency=content_consistency,
+        source_evidence_consistency=source_evidence_consistency,
+        fabrication_ready=False,
+        project_wide_acceptance=False,
+        engineering_approval="NOT_GRANTED",
+        artifact_origin="NOT_VERIFIED",
+        expected_scope_provenance="NOT_VERIFIED_BY_VERIFIER",
+        source_byte_identity=source_byte_identity,
+        source_byte_identity_status=byte_status,
+        source_byte_identity_provenance=(
+            "SUPPLIED_TO_VERIFIER_BY_BUILDER" if source_document_bytes is not None
+            else "NOT_VERIFIED"),
+    )

@@ -713,3 +713,118 @@ class TestScopeAndPurity:
         assert payload["status"] == REVIEW
         assert coverage.coverage_from_warnings(payload["warnings"]) is None
         assert summary["members_extracted"] == 1
+
+
+# ===========================================================================
+# 4. Stage 7N — the three extraction paths: committed, failed, and the partial
+#    capture a failed run can leave behind.
+#
+# Production showed a FAILED drawing set with `total_pages=0` / `pages_analysed=0` beside
+# THIRTEEN real captures for its drawing. The obvious repair — advance the counters to match
+# the captures — is WRONG, and the tests below are the evidence.
+#
+# `pages_analysed` is the COMMIT BOUNDARY. The next continuation reads it back from the
+# project's own `warnings` (`coverage_from_warnings`) and REFUSES when the drawing set's
+# counters disagree with that record (`CONTINUATION_RECORD_CONFLICT`) — so a failure path that
+# advanced them past what the run committed would refuse a project it should accept. A failed
+# run committed nothing, so its counters correctly stay where they were; what it DID write is
+# visible where it lives, in the captures, addressed by (drawing, page).
+# ===========================================================================
+class TestTheFailurePathLeavesTheCommitBoundaryAlone:
+    def _failed(self, production, monkeypatch, tmp_path, exc):
+        """The genuine boundary over a real document, with only the AI stage raising."""
+        import types
+
+        repository = j4._RecordingRepository()
+        monkeypatch.setattr(production.pipeline, "repo", repository)
+
+        def explode(*args, **kwargs):
+            raise exc
+
+        monkeypatch.setattr(production.pipeline, "analyze_pdf_pages", explode)
+        source = tmp_path / "j7n.pdf"
+        _write_pdf(source, DOCUMENT_PAGES)
+        with pytest.raises(type(exc)):
+            production.pipeline.parse_pdf_and_save(
+                str(source), "j7n-project", "j7n-user", "j7n-user/j7n.pdf")
+        return types.SimpleNamespace(
+            repository=repository,
+            analysis_run=repository.analysis_run_updates[-1],
+            drawing_set=repository.drawing_set_updates[-1],
+        )
+
+    def test_a_failure_is_classified_and_the_two_records_agree(self, production, monkeypatch,
+                                                              tmp_path):
+        run = self._failed(production, monkeypatch, tmp_path, RuntimeError("boom"))
+        assert run.drawing_set["status"] == "failed"
+        assert run.analysis_run["status"] == "failed"
+        # One call, two rows: they cannot disagree about a failure they both describe.
+        assert run.drawing_set["error_message"] == run.analysis_run["error_message"]
+        assert run.drawing_set["error_message"].startswith("EXTRACTION_")
+        # SteelSpec's own sentence, never the exception's text.
+        assert "boom" not in run.drawing_set["error_message"]
+
+    def test_a_transport_failure_is_named_as_a_storage_one(self, production, monkeypatch,
+                                                           tmp_path):
+        import httpx
+
+        run = self._failed(production, monkeypatch, tmp_path, httpx.TransportError("reset"))
+        assert run.drawing_set["error_message"].startswith("EXTRACTION_STORAGE_UNAVAILABLE")
+
+    def test_the_failure_commits_no_counters(self, production, monkeypatch, tmp_path):
+        """THE POINT. A failed run advanced nothing: the counters keep the values their rows
+        were created with, because the commit boundary is what a continuation reads back."""
+        run = self._failed(production, monkeypatch, tmp_path, RuntimeError("boom"))
+        assert run.drawing_set.get("pages_analysed") in (None, 0)
+        assert run.drawing_set.get("total_pages") in (None, 0)
+
+    def test_that_is_why_the_counters_are_not_corrected(self):
+        """The record a continuation compares against is the PROJECT's coverage record, which a
+        run that never committed never wrote — so advancing the counters on failure would leave
+        the two disagreeing and the next continuation refusing."""
+        from app.validation import page_coverage
+
+        source = PIPELINE_PATH.read_text()
+        assert 'coverage_from_warnings(project.get("warnings"))' in source
+        assert "CONTINUATION_RECORD_CONFLICT" in source
+        assert list(page_coverage.coverage_from_warnings.__code__.co_varnames)[:1] == ["warnings"]
+        assert "page_extraction_captures" not in Path(page_coverage.__file__).read_text()
+
+    def test_the_failure_handler_writes_a_status_and_a_message_and_nothing_else(self):
+        """Read off the handler's own AST. A third keyword appearing here — `pages_analysed`,
+        `total_pages` — is exactly the change this test exists to catch."""
+        import ast
+
+        module = ast.parse(PIPELINE_PATH.read_text())
+        handler = None
+        for node in ast.walk(module):
+            if isinstance(node, ast.ExceptHandler) and node.body:
+                names = [n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)]
+                if "update_drawing_set" in names and "update_analysis_run" in names:
+                    handler = node
+                    break
+        assert handler is not None, "the extraction failure handler moved"
+        keywords = {k.arg for n in ast.walk(handler) if isinstance(n, ast.Call)
+                    for k in n.keywords}
+        assert keywords == {"status", "error_message"}
+
+
+class TestAPartialCaptureIsAddressedByItsDrawing:
+    def test_two_documents_may_both_hold_page_1(self):
+        """Where a partial capture LIVES, and the address a viewer must join on. Two documents in
+        one project may BOTH hold a page 1 — the capture store keys on (drawing, page), so a join
+        on the page number alone cannot tell them apart, which is the production symptom."""
+        from app.engineering_data.page_extraction_capture import capture_rows
+
+        rows = capture_rows(
+            [_page(1, [j4._member("B6", EXACT_TOKEN)])],
+            analysis_run_id="run-a", drawing_id="drawing-a", drawing_set_id="set-a",
+            project_id="j7n-project", model="m",
+        ) + capture_rows(
+            [_page(1, [j4._member("GS1", EXACT_TOKEN)])],
+            analysis_run_id="run-b", drawing_id="drawing-b", drawing_set_id="set-b",
+            project_id="j7n-project", model="m",
+        )
+        on_page_one = [row for row in rows if row["page_number"] == 1]
+        assert len(on_page_one) == 2, "two documents, both with a page 1"
+        assert {row["drawing_id"] for row in on_page_one} == {"drawing-a", "drawing-b"}

@@ -133,6 +133,91 @@ MIGRATIONS = (
     "20260929000000_j61_project_documents.sql",
     "20260929010000_j66_field_evidence_citations.sql",
     "20261006000000_l19_selected_extraction_lineage.sql",
+    # K1A's, added by K1A by the same rule: it creates the connection-review instance
+    # registry and backfills one instance per recorded review chain. It carries no owner,
+    # no role and no membership — an instance names a project and the evidence picture its
+    # review belongs to, and it is reached through the project's own rows — so the
+    # authorization relationship is still exactly `projects.user_id`. It alters nothing:
+    # every other table in this list is exactly as it was.
+    "20261007000000_k1a_review_instances.sql",
+    # K1B's, added by K1B by the same rule: it qualifies the three review tables by the
+    # evidence picture their chain belongs to. It carries no owner, no role and no
+    # membership — every key it writes is the instance's own project, reached through the
+    # project's own rows — so the authorization relationship is still exactly
+    # `projects.user_id`. It adds no table and alters no other one.
+    "20261007010000_k1b_review_instance_qualification.sql",
+    # K1C-1's, added by K1C-1 by the same rule: the EXPAND step that adds the instance
+    # column, maps it, and makes both writers accept an instance without requiring one. It
+    # carries no owner, no role and no membership, and it moves no key — so the
+    # authorization relationship is still exactly `projects.user_id`.
+    "20261007020000_k1c1_review_instance_expand.sql",
+    "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+    # K2's, added by K2 by the same rule: the snapshot writer creates a new project's first
+    # instance atomically with its revision 0. It carries no owner, no role and no
+    # membership, and it moves no key — so the authorization relationship is still exactly
+    # `projects.user_id`.
+    "20261008000000_k2_atomic_first_review_instance.sql",
+    "20261009000000_j63e1_member_section_decisions.sql",
+    "20261009010000_j63e2_member_positions.sql",
+    "20261011000000_j63j1_plate_joint_decisions.sql",
+    # J63G2 (Stage 1)'s, added by J63G2 by the same rule: it records a human's plate hole datum
+    # decision in one new append-only table (plus its chain-shape helper). It reads and writes no
+    # input to `projects.status`.
+    "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+    # J63G2 (Stage 3C)'s, added by J63G2 by the same rule: it records a plate's hole SOURCE
+    # EVIDENCE — the chain, the competing dimensions and the (unstated) datum end — in one new
+    # append-only table, separate from any decision. It reads and writes no input to status.
+    "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+    # 7L-T's, added by 7L-T by the same rule: it creates the fabrication mark IDENTITY decision
+    # record — the answer a human gives when captures spell ONE mark two ways. It carries no
+    # owner, no role and no membership (authorization is still exactly `projects.user_id`), it
+    # rewrites no capture and it resolves no section, position, hole datum or plate joint. It
+    # alters nothing: every other table in this list is exactly as it was.
+    "20261014000000_7lt_member_mark_identity_decisions.sql",
+    # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+    "20261015000000_7lu_member_assembly_membership_decisions.sql",
+    # Stage 7V's, added by the same rule: it creates the review-instance registry's
+    # per-document key — the one fact a project reviewing TWO of its documents needs
+    # stated by the database rather than inferred by the application. It is ONE partial
+    # unique index: no table, column, key, trigger, function or privilege is touched, no
+    # instance is created, no row is backfilled and no document is assigned to any
+    # historical chain. It carries no owner, no role and no membership of its own.
+    "20261016000000_7v_review_instance_document_key.sql",
+    # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+    # two documents of one project no longer contend for one claim. It alters the claim
+    # table's key and replaces both claim functions; it carries no owner, no role and no
+    # membership of its own, and it rewrites no applied file.
+    "20261017000000_7w_instance_scoped_review_claims.sql",
+    # Stage 8B's, added by the same rule: it records a human's decision about whether a
+    # document's own review may exist BESIDE a legacy chain. It creates one append-only table,
+    # the single function that writes it and the guards around it; it carries no owner, no role
+    # and no membership of its own, and it reads and writes nothing `projects.status` is derived
+    # from.
+    "20261018000000_8b_review_instance_coexistence.sql",
+    # Stage 8C.2's, added by the same rule: it replaces that one function so the JSON it returns
+    # also carries the rationale it stored. It creates no table and changes no column, key,
+    # trigger, index or privilege — a `create or replace` keeps the existing ACL — and it too
+    # reads and writes nothing `projects.status` is derived from.
+    "20261019000000_8c2_coexistence_rationale_in_return.sql",
+    # M51A, M52D, M57, M65 and M66F added these migrations. Each is an actual file in
+    # `supabase/migrations`; this inventory records the files that exist. None of them is
+    # read by `projects.status`, and recording them here changes no status rule.
+    "20261020000000_m51a_welded_review_evidence.sql",
+    "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+    "20261021000000_m57_source_issue_decisions.sql",
+    "20261022000000_m65_welded_evidence_topology.sql",
+    "20261023000000_m66f_member_section_decision_lifecycle.sql",
+    "20261024000000_m67h_durable_artifact_reference.sql",
+    "20261024010000_m67h1_instance_scoped_review_keys.sql",
+    # P4, M1.0.1 and M1.1.1 are authored migrations in the repository. P4 adds
+    # document-supersession integrity; M1.0.1 adds the service-role-only
+    # clarification tables; M1.1.1 replaces owner SELECT policies with
+    # workspace-wide authenticated SELECT policies. None is applied here.
+    "20261104000000_p4_document_supersession_integrity.sql",
+    "20261105000000_m1_clarification_foundation.sql",
+    "20261105010000_m1_1_1_workspace_project_read_access.sql",
+    "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+    "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
 )
 
 

@@ -98,6 +98,7 @@ from app.cad_engine.exception_resolution import (
     TASK_SELECT_CONNECTION_TYPE,
     TASK_PROVIDE_BOLT_CALLOUT,
     TASK_PROVIDE_COMPONENT_PLACEMENTS,
+    TASK_PROVIDE_MEMBER_HOLES,
     TASK_PROVIDE_WELDED_JOINT,
     TASK_SELECT_POSITION,
 )
@@ -146,6 +147,10 @@ _HUMAN_DECISION_TASK_TYPES = frozenset({
     # M8B — a component placement is an engineering decision: the corpus contains no
     # coordinate or orientation, so only a reviewer can state it.
     TASK_PROVIDE_COMPONENT_PLACEMENTS,
+    # The member-face hole group is a complete reviewed engineering record (face,
+    # datum, centres, section and citation) that only a reviewer can state; it is
+    # requested explicitly and is never derived from an AI observation.
+    TASK_PROVIDE_MEMBER_HOLES,
     TASK_PROVIDE_LOCATION,
     TASK_RESOLVE_CONFLICT,                   # its own question begins "Decide:"
     # MVP member review. Unconditionally a human engineering decision, and NOT one of the

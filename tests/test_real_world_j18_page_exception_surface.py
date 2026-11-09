@@ -1311,6 +1311,67 @@ class TestScope:
             "20260929000000_j61_project_documents.sql",
             "20260929010000_j66_field_evidence_citations.sql",
             "20261006000000_l19_selected_extraction_lineage.sql",
+            # K1A added one after L19's. This surface reads none of it either: the registry
+            # is derived from the recorded review chain, and the page-exception surface is
+            # still served entirely from the coverage and failure records in
+            # `projects.warnings`.
+            "20261007000000_k1a_review_instances.sql",
+            # K1B added one after K1A's. This surface reads none of it either: the registry
+            # qualification changes the review tables' keys, and the page-exception surface
+            # is still served entirely from the coverage and failure records in
+            # `projects.warnings`.
+            "20261007010000_k1b_review_instance_qualification.sql",
+            "20261007020000_k1c1_review_instance_expand.sql",
+            "20261007030000_k1c1a_legacy_instance_compatibility.sql",
+            "20261008000000_k2_atomic_first_review_instance.sql",
+            "20261009000000_j63e1_member_section_decisions.sql",
+            "20261009010000_j63e2_member_positions.sql",
+            "20261011000000_j63j1_plate_joint_decisions.sql",
+            # J63G2 (Stage 1) added one after J63J1's. This surface reads none of it either: a
+            # recorded plate hole datum is not a coverage record and not a failure record, and the
+            # surface is still served entirely from the records in `projects.warnings`.
+            "20261012000000_j63g2_plate_hole_datum_decisions.sql",
+            # J63G2 (Stage 3C) added one. This surface reads none of it either: a recorded plate
+            # hole source observation is not a coverage record and not a failure record.
+            "20261013000000_j63g2e_plate_hole_source_evidence.sql",
+            "20261014000000_7lt_member_mark_identity_decisions.sql",
+            # 7L-U added one, and it is not this design's either: it records a human-approved assembly MEMBERSHIP in one append-only table.
+            "20261015000000_7lu_member_assembly_membership_decisions.sql",
+            # Stage 7V's, added by the same rule: it creates the review-instance
+            # registry's per-document key — ONE partial unique index, with no table,
+            # column, key, trigger, function or privilege touched and no row written.
+            "20261016000000_7v_review_instance_document_key.sql",
+            # Stage 7W's, added by the same rule: it makes the review CLAIM instance-scoped, so
+            # two documents of one project no longer contend for one claim. It alters the claim
+            # table's key and replaces both claim functions; it carries no owner, no role and no
+            # membership of its own, and it rewrites no applied file.
+            "20261017000000_7w_instance_scoped_review_claims.sql",
+            # Stage 8B's, and this surface reads none of it: a coexistence decision is neither a
+            # coverage record nor a failure record, and the surface is still served entirely from
+            # those two.
+            "20261018000000_8b_review_instance_coexistence.sql",
+            # Stage 8C.2 added one, and this surface reads none of it either: it changes only what
+            # one function returns, and this surface calls no function.
+            "20261019000000_8c2_coexistence_rationale_in_return.sql",
+            # M51A, M52D, M57, M65 and M66F added these migrations. This surface/design
+            # reads none of them; they are recorded here so the exact inventory matches the
+            # migrations that actually exist. No migration history was edited.
+            "20261020000000_m51a_welded_review_evidence.sql",
+            "20261020010000_m52d_fix_welded_evidence_json_key.sql",
+            "20261021000000_m57_source_issue_decisions.sql",
+            "20261022000000_m65_welded_evidence_topology.sql",
+            "20261023000000_m66f_member_section_decision_lifecycle.sql",
+            "20261024000000_m67h_durable_artifact_reference.sql",
+            "20261024010000_m67h1_instance_scoped_review_keys.sql",
+    # P4, M1.0.1 and M1.1.1 are authored migrations in the repository. P4 adds
+    # document-supersession integrity; M1.0.1 adds the service-role-only
+    # clarification tables; M1.1.1 replaces owner SELECT policies with
+    # workspace-wide authenticated SELECT policies. None is applied here.
+    "20261104000000_p4_document_supersession_integrity.sql",
+    "20261105000000_m1_clarification_foundation.sql",
+    "20261105010000_m1_1_1_workspace_project_read_access.sql",
+    "20261105020000_m1_1_2_welded_evidence_workspace_reviewers.sql",
+    "20261105030000_m1_1_3_m65_workspace_reviewer_reconciliation.sql",
         )
         present = sorted(path.name for path in (REPO / "supabase" / "migrations").iterdir())
         assert present == sorted(MIGRATIONS)

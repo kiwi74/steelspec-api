@@ -136,6 +136,7 @@ from app.cad_engine.component_placements import (
     COMPONENT_KIND_PLATE,
     ComponentPlacementProjection,
     bind_component_placement_answer_to_current_frame,
+    bind_component_placements_to_assembly,
     component_placements_from_answer,
     project_component_placements,
 )
@@ -194,6 +195,16 @@ from app.cad_engine.welded_review_evidence import (
 from app.production_assembly_schedule import (
     AssemblyEvidenceUnavailable,
     assembly_schedule_for_project,
+)
+# STAGE 51K6 — the reviewed workflow's source identity boundary. Pure comparison
+# helpers; the document row itself is read by the route (or supplied by a caller's
+# own repository) and passed in.
+from app.production_reviewed_source_identity import (
+    ReviewedDocumentIdentity,
+    document_identity_from_documents,
+    document_identity_from_row,
+    pages_of,
+    reviewed_source_identity_failure,
 )
 from app.production_fabrication_artifact import (
     ARTIFACT_REFUSED_NO_WORKING_DIR,
@@ -397,6 +408,11 @@ RESOLUTION_REFUSED_COMPONENT_PLACEMENT = "RESOLUTION_REFUSED_COMPONENT_PLACEMENT
 #: recorded; the client refreshes the displayed frame and retries.
 RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME = (
     "RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME")
+#: M8G — the placement answer names an assembly that the project's recorded evidence (or an
+#: approved membership decision) does not place one of its components in, or states no
+#: occurrence quantity. A client-provided assembly id is never membership.
+RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP = (
+    "RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP")
 
 RESOLUTION_REFUSALS = (
     RESOLUTION_REFUSED_PROJECT_UNKNOWN,
@@ -414,6 +430,7 @@ RESOLUTION_REFUSALS = (
     RESOLUTION_REFUSED_BOLT_CALLOUT,
     RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
     RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME,
+    RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP,
 )
 
 # ---------------------------------------------------------------- outcome failure codes
@@ -2456,6 +2473,7 @@ def compose_production_package(
     placement_projection=None,
     views=(),
     addressed_placement_review=None,
+    repository=None,
 ) -> ProductionPackageDelivery:
     """Compose and deliver the 7AQ/7AR package for ONE resolved connection, or say why not.
 
@@ -2666,7 +2684,7 @@ def compose_production_package(
             resolved, project_id=project_id, user_id=user_id,
             working_root=working_root, artifact_client=artifact_client,
             package_id=package_id, scope_package_ids=scope_package_ids,
-            addressed_review=addressed_placement_review)
+            addressed_review=addressed_placement_review, repository=repository)
         placement_views = tuple(
             review.get("view") for review in placement_reviews
             if review.get("view") is not None)
@@ -3028,6 +3046,11 @@ def _acceptance_record_payload(acceptance) -> dict[str, Any]:
         "output_status": acceptance.output_status,
         "verification_status": acceptance.verification_status,
         "verified_artifact": acceptance.verified_artifact,
+        # STAGE 51K5 — the SOURCE DOCUMENT's recorded content hash, kept DISTINCT from the
+        # generated artifact's `sha256` below. It is the server's J61 identity, carried from
+        # the workflow collection; 7AQ compares it to the source hash the artifact prints.
+        "source_document_sha256": getattr(
+            acceptance, "source_document_sha256", None),
         "artifact_exists": acceptance.artifact_exists,
         "sha256": acceptance.sha256,
         "page_count": acceptance.page_count,
@@ -3075,6 +3098,7 @@ def _stage_evidence_record(
     durable_artifacts: Sequence[dict[str, Any]] = (),
     placement_artifact: Mapping[str, Any] | None = None,
     review_instance_id: str | None, document_id: str | None,
+    document_identity: ReviewedDocumentIdentity | None = None,
 ) -> dict[str, Any] | None:
     """The versioned stage record written inside `evidence.production_stages`.
 
@@ -3115,7 +3139,15 @@ def _stage_evidence_record(
             "review_revision": resolved.revision,
             "review_package_id": package_id,
             "connection_id": acceptance.connection_id,
+            # STAGE 51K6 — the authoritative project_documents row this review was
+            # scoped to (None for a legitimate unscoped workflow: no id is fabricated),
+            # plus the row's own page count and recorded hash, so a later reader can
+            # check the binding against the document rather than re-derive it.
             "document_id": document_id,
+            "document_page_count": (
+                None if document_identity is None else document_identity.page_count),
+            "document_content_sha256": (
+                None if document_identity is None else document_identity.content_sha256),
         },
         "processed_revision": resolved.revision,
         "gate_decision": gate_decision,
@@ -3190,6 +3222,113 @@ def _source_evidence_binding_failure(workflow, request, package_id: str) -> str 
                     and supplied_drawing_id != recorded_drawing_id):
                 return "source_material_list_drawing_id_mismatch"
     return None
+
+
+def _reviewed_document_identity(
+    *, project_id: str, document_id: str | None,
+    document_identity, repository,
+) -> ReviewedDocumentIdentity | None:
+    """The authoritative document identity this review is bound to, or None.
+
+    STAGE 51K6. The route reads the row and supplies it. A direct caller may supply
+    it too, or may pass a repository this module can read the project's own
+    `project_documents` rows from. Nothing is fabricated: an UNSCOPED review has no
+    document id and therefore no identity, and a named document whose row cannot be
+    read is left unidentified for the caller to refuse.
+    """
+    if document_identity is not None:
+        if isinstance(document_identity, ReviewedDocumentIdentity):
+            return document_identity
+        if isinstance(document_identity, Mapping):
+            return document_identity_from_row(
+                document_identity, document_id=document_id)
+        raise TypeError(
+            "document_identity must be a ReviewedDocumentIdentity, a mapping or None "
+            f"(got {type(document_identity).__name__}).")
+    if document_id is None:
+        return None
+    reader = getattr(repository, "project_documents_for_project", None)
+    if not callable(reader):
+        return None
+    documents = reader(project_id)
+    drawing_ids: list[str] = []
+    sets_reader = getattr(repository, "drawing_sets_for_project", None)
+    drawings_reader = getattr(repository, "drawings_for_drawing_set", None)
+    if callable(sets_reader) and callable(drawings_reader):
+        for drawing_set in sets_reader(project_id) or ():
+            for drawing in drawings_reader(drawing_set.get("id")) or ():
+                if drawing.get("document_id") == document_id and drawing.get("id"):
+                    drawing_ids.append(drawing.get("id"))
+    return document_identity_from_documents(
+        documents, project_id=project_id, document_id=document_id,
+        drawing_ids=drawing_ids)
+
+
+def _reviewed_source_identity_failure(
+    workflow, request, package_id: str, *, project_id: str,
+    document_id: str | None, document_identity, repository,
+) -> str | None:
+    """Why the review's named document does not agree with its evidence, or None.
+
+    STAGE 51K6, the reviewed half of 51K5's two gaps:
+
+      * every page the recorded extraction or the caller's supplied source evidence
+        cites is bounded by the AUTHORITATIVE document row's page count — an
+        out-of-range page is refused BEFORE the resolver runs and nothing is
+        persisted;
+      * the named `project_documents` row is checked against the project, the
+        drawings the project links to it, the row's revision label and the source
+        hash the workflow recorded.
+
+    An unscoped review (no document named) returns None: its compatibility is
+    preserved and no document id is invented for it. A named document that the
+    caller supplied no identity for and no repository can state is also returned as
+    None — the route always supplies one, and no claim of validation is made where
+    no record was read.
+    """
+    if document_id is None:
+        return None
+    identity = _reviewed_document_identity(
+        project_id=project_id, document_id=document_id,
+        document_identity=document_identity, repository=repository)
+    if identity is None:
+        return None
+
+    collection = getattr(workflow, "collection", None)
+    recorded_source = None
+    for candidate in getattr(collection, "candidates", ()) or ():
+        if getattr(candidate, "review_package_id", None) == package_id:
+            recorded_source = getattr(candidate, "extraction", None)
+            break
+
+    recorded_pages = (
+        pages_of(getattr(recorded_source, "source_page", None))
+        if recorded_source is not None else ())
+    supplied_pages = (
+        pages_of(request.source_material_list.source_page)
+        if request.source_material_list is not None else ())
+    drawing_ids = (
+        (getattr(recorded_source, "source_drawing_id", None),)
+        if recorded_source is not None else ())
+    recorded_revision = (
+        getattr(recorded_source, "source_revision", None)
+        if recorded_source is not None else None)
+    supplied_revision = (
+        getattr(request.source_issue, "revision", None)
+        if request.source_issue is not None else None)
+
+    return reviewed_source_identity_failure(
+        project_id=project_id,
+        document_id=document_id,
+        identity=identity,
+        collection_source_sha256=getattr(
+            collection, "source_document_sha256", None),
+        recorded_pages=recorded_pages,
+        supplied_pages=supplied_pages,
+        recorded_drawing_ids=drawing_ids,
+        recorded_revision=recorded_revision,
+        supplied_revision=supplied_revision,
+    )
 
 
 def _resolutions_with_reviewed_bolt_callout(
@@ -3453,7 +3592,7 @@ def _compose_recorded_placements(
     resolved, *, index: int, project_id: str, package_id: str, user_id: str,
     review_client, working_root: Path, review_instance_id: str | None,
     member_rows: Mapping[str, Mapping[str, object]] | None, section_matcher,
-    artifact_client=None,
+    artifact_client=None, repository=None,
 ) -> PlacementComposition | None:
     """Compose the recorded placement answer into a projection, sheet and verification.
 
@@ -3513,6 +3652,27 @@ def _compose_recorded_placements(
             project_id=project_id, assembly_id=assembly_id,
             frame_id=frame.get("frame_id"))
         return PlacementComposition(projection=projection)
+
+    # M8G — the answer's assembly_id is a CLAIM, not membership. Bind every placed
+    # component (and every connection component) to the project's AUTHORITATIVE schedule,
+    # composed from recorded pages and approved membership decisions. The schedule's own
+    # quantity is the expected occurrence count; it is never defaulted to one.
+    try:
+        membership_schedule = assembly_schedule_for_project(
+            project_id, assembly_id, repository=repository)
+    except AssemblyEvidenceUnavailable as unavailable:
+        projection = ComponentPlacementProjection(
+            applied=(), problems=(
+                f"PLACEMENT_ASSEMBLY_UNAVAILABLE:{unavailable.code}:{unavailable.detail}",),
+            project_id=project_id, assembly_id=assembly_id,
+            frame_id=frame.get("frame_id"))
+        return PlacementComposition(projection=projection)
+    membership_problems, schedule_expected = bind_component_placements_to_assembly(
+        records, schedule=membership_schedule, known_components=known)
+    derivation_problems = tuple(dict.fromkeys(
+        (*derivation_problems, *membership_problems)))
+    if schedule_expected:
+        expected = {**expected, **schedule_expected}
 
     projection = project_component_placements(
         records, known_components=known, current_frame_id=frame.get("frame_id"),
@@ -3682,7 +3842,7 @@ def _recorded_placement_entry(resolved, *, index: int, package_id: str):
 
 def _recorded_placement_view(
     resolved, *, index: int, project_id: str, package_id: str, user_id: str,
-    working_root: Path, artifact_client, entry=None,
+    working_root: Path, artifact_client, entry=None, repository=None,
 ):
     """A package view rebuilt from the DURABLE placement artifact recorded earlier.
 
@@ -3729,19 +3889,36 @@ def _recorded_placement_view(
 
     rows: tuple[dict[str, object], ...] = ()
     answer = entry.get("answer")
-    if isinstance(answer, Mapping) and isinstance(answer.get("components"), (list, tuple)):
-        try:
-            records = component_placements_from_answer(
-                answer, project_id=project_id, assembly_id=assembly_id,
-                review_revision=entry["review_revision"],
-                reviewer=entry.get("reviewer") or "RECORDED REVIEWER",
-                decision_id=entry.get("decision_id"),
-                review_evidence=entry.get("review_evidence"))
-            from app.cad_engine.component_placements import placement_manifest_rows
+    if not isinstance(answer, Mapping) \
+            or not isinstance(answer.get("components"), (list, tuple)):
+        return None
+    try:
+        records = component_placements_from_answer(
+            answer, project_id=project_id, assembly_id=assembly_id,
+            review_revision=entry["review_revision"],
+            reviewer=entry.get("reviewer") or "RECORDED REVIEWER",
+            decision_id=entry.get("decision_id"),
+            review_evidence=entry.get("review_evidence"))
+    except (TypeError, ValueError):
+        return None
+    if not records:
+        return None
+    # M8G — replay is not a bypass: the recorded answer is re-bound to the project's
+    # authoritative schedule before the artifact can be reported as accepted.
+    try:
+        membership_schedule = assembly_schedule_for_project(
+            project_id, assembly_id, repository=repository)
+    except AssemblyEvidenceUnavailable:
+        return None
+    membership_problems, _expected = bind_component_placements_to_assembly(
+        records, schedule=membership_schedule,
+        known_components={record.component_id: record.component_kind
+                          for record in records})
+    if membership_problems:
+        return None
+    from app.cad_engine.component_placements import placement_manifest_rows
 
-            rows = placement_manifest_rows(records)
-        except (TypeError, ValueError):
-            rows = ()
+    rows = placement_manifest_rows(records)
     artifact = {
         "drawing_number": drawing_number,
         "filename": f"{drawing_number}.pdf",
@@ -3771,7 +3948,7 @@ def _recorded_placement_view(
 def _scope_placement_reviews(
     resolved, *, project_id: str, user_id: str, working_root: Path, artifact_client,
     package_id: str, scope_package_ids: Sequence[str] | None,
-    addressed_review: Mapping[str, Any] | None = None,
+    addressed_review: Mapping[str, Any] | None = None, repository=None,
 ) -> tuple[dict[str, Any], ...]:
     """Every included connection's placement review, or a fail-closed blocker.
 
@@ -3824,7 +4001,7 @@ def _scope_placement_reviews(
                 resolved, index=position, project_id=project_id,
                 package_id=state_package_id, user_id=user_id,
                 working_root=working_root, artifact_client=artifact_client,
-                entry=entry)
+                entry=entry, repository=repository)
             if view is not None:
                 reviews.append({
                     "review_package_id": state_package_id,
@@ -3861,6 +4038,30 @@ def _scope_placement_reviews(
             "rows": (), "artifact": None, "view": None,
             "problems": (code,),
         })
+
+    # M8G — two included connections may not claim the SAME component occurrence of the
+    # same assembly. The occurrence identity is (assembly, component occurrence); a
+    # duplicate is a refusal, never two independently accepted artifacts.
+    occurrence_owner: dict[tuple[str, str, int], str] = {}
+    for review in reviews:
+        assembly = review.get("assembly_id")
+        review_package_id = review.get("review_package_id")
+        if not isinstance(assembly, str) or not isinstance(review_package_id, str):
+            continue
+        for row in review.get("rows", ()) or ():
+            component_id = row.get("component_id")
+            occurrence = row.get("occurrence")
+            if not isinstance(component_id, str) or not isinstance(occurrence, int):
+                continue
+            key = (assembly, component_id, occurrence)
+            owner = occurrence_owner.get(key)
+            if owner is not None and owner != review_package_id:
+                review["state"] = "ANSWERED_REFUSED"
+                review["problems"] = tuple(review.get("problems", ())) + (
+                    f"PLACEMENT_DUPLICATE:{assembly}/{component_id}/{occurrence} "
+                    f"(also claimed by {owner})",)
+            else:
+                occurrence_owner[key] = review_package_id
     return tuple(reviews)
 
 
@@ -3877,10 +4078,19 @@ def _resolve(
     repository,
     history,
     document_id: str | None = None,
+    document_identity: ReviewedDocumentIdentity | None = None,
     review_instance_id: str | None = None,
 ) -> ProductionResolutionOutcome:
     """Every step between the claim and the release, in the required order."""
     project_id = binding.project_id
+    # M1.1.1 — TWO IDENTITIES. `binding.identity` is the authenticated reviewer and is
+    # what every recorded reviewer field carries. `storage_owner_id` is the project's
+    # RECORDED owner and is the first segment of every object this project owns. Under
+    # workspace access they are different people, so using the caller's id as the
+    # storage namespace would file artifacts where the project's own readers never look.
+    # The fallback keeps direct library callers that predate the field behaving exactly
+    # as they did (the single-user case, where reviewer and owner were the same).
+    storage_owner_id = getattr(binding, "storage_owner_id", None) or binding.identity.user_id
 
     # ---- RESUME: revision 0 plus the persisted chain, and the expected-revision guard.
     # ---- STAGE 7W — the chain replayed is the NAMED INSTANCE's own, so an ISO revision can
@@ -4005,6 +4215,23 @@ def _resolve(
             "recorded",
         )
 
+    # ---- STAGE 51K6 — THE REVIEWED DOCUMENT'S OWN IDENTITY AND PAGE COUNT. Every
+    # ---- cited page is bounded by the authoritative document row BEFORE the resolver
+    # ---- runs, and the row must agree with the project, the drawing, the revision and
+    # ---- the recorded source hash the decision used. Refused as a caller/evidence
+    # ---- refusal (422), never a 500, and nothing has been persisted.
+    reviewed_identity_failure = _reviewed_source_identity_failure(
+        workflow, request, package_id, project_id=project_id,
+        document_id=document_id, document_identity=document_identity,
+        repository=repository)
+    if reviewed_identity_failure is not None:
+        raise ResolutionRouteRefused(
+            RESOLUTION_REFUSED_SOURCE_EVIDENCE,
+            "the reviewed document's own identity does not agree with the decision's "
+            f"evidence ({reviewed_identity_failure}); nothing was resolved and nothing "
+            "was recorded",
+        )
+
     # Every known connection the declared scope did NOT evaluate. Reported on the response
     # and (through 7AQ/7AR) in the package manifest; never dropped silently.
     excluded_connections: tuple[dict[str, Any], ...] = ()
@@ -4118,6 +4345,48 @@ def _resolve(
                     f"{package_id!r} is not expressed in the project's current coordinate "
                     "frame; nothing was resolved and nothing was recorded",
                 )
+
+    # M8G — the review field's assembly_id is a client CLAIM. Before anything is resolved or
+    # recorded, bind its components to the project's AUTHORITATIVE assembly schedule. An
+    # unknown/empty assembly, a mark the assembly does not state, an unresolved membership or
+    # an uncontested source quantity is a refusal; a client id never proves membership.
+    if request.reviewed_component_placements is not None:
+        claimed = request.reviewed_component_placements
+        try:
+            claimed_records = component_placements_from_answer(
+                claimed.answer, project_id=project_id,
+                assembly_id=claimed.assembly_id, reviewer="VALIDATION_ONLY")
+        except (TypeError, ValueError) as invalid:
+            raise ResolutionRouteRefused(
+                RESOLUTION_REFUSED_COMPONENT_PLACEMENT,
+                f"the reviewed component placements could not be decoded: {invalid}",
+            ) from invalid
+        try:
+            claimed_schedule = assembly_schedule_for_project(
+                project_id, claimed.assembly_id, repository=repository)
+        except AssemblyEvidenceUnavailable as unavailable:
+            raise ResolutionRouteRefused(
+                RESOLUTION_REFUSED_ASSEMBLY_EVIDENCE,
+                f"the placement answer names assembly {claimed.assembly_id!r}, but this "
+                f"project's recorded evidence could not be composed "
+                f"({unavailable.code}: {unavailable.detail}); nothing was recorded",
+            ) from unavailable
+        # The request-boundary check answers MEMBERSHIP only. Occurrence counts are checked
+        # against the same schedule by the projection, where the package reports them.
+        membership_problems, _expected = bind_component_placements_to_assembly(
+            claimed_records, schedule=claimed_schedule,
+            known_components={
+                record.component_id: record.component_kind
+                for record in claimed_records},
+            check_occurrences=False)
+        if membership_problems:
+            raise ResolutionRouteRefused(
+                RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP,
+                "the reviewed placement names assembly "
+                f"{claimed.assembly_id!r}, but the project's own evidence does not place "
+                f"every component there: {'; '.join(membership_problems)}; nothing was "
+                "resolved and nothing was recorded",
+            )
 
     # ---- RESOLUTION: 7AJ's own resolver, which runs 7AC, 7AD, 7AA, 7Z, 7AE, 7AF and
     # ---- 7AG for this one connection and nothing else. Generation and verification
@@ -4280,7 +4549,7 @@ def _resolve(
         durable, durable_sha, failures = _deliver_artifact(
             verification=verification_result,
             project_id=project_id,
-            user_id=binding.identity.user_id,
+            user_id=storage_owner_id,
             connection_segment=artifact_segment,
             artifact_client=artifact_client,
         )
@@ -4305,7 +4574,7 @@ def _resolve(
                 verification=verification_result,
                 record=record,
                 project_id=project_id,
-                user_id=binding.identity.user_id,
+                user_id=storage_owner_id,
                 connection_id=state.connection_id,
                 artifact_segment=artifact_segment,
                 artifact_client=artifact_client,
@@ -4381,10 +4650,11 @@ def _resolve(
     try:
         placement_composition = _compose_recorded_placements(
             resolved, index=index, project_id=project_id, package_id=package_id,
-            user_id=binding.identity.user_id, review_client=review_client,
+            user_id=storage_owner_id, review_client=review_client,
             working_root=working_root, review_instance_id=review_instance_id,
             member_rows=getattr(workflow, "_member_rows", None),
-            section_matcher=section_matcher, artifact_client=artifact_client)
+            section_matcher=section_matcher, artifact_client=artifact_client,
+            repository=repository)
     except Exception as unavailable:  # noqa: BLE001 — a stated blocker, never a 500
         _log().warning("placement composition raised unexpectedly; the package will be "
                        "blocked rather than falsely complete", exc_info=True)
@@ -4432,7 +4702,7 @@ def _resolve(
         if recorded_entry is not None:
             recorded_view = _recorded_placement_view(
                 resolved, index=index, project_id=project_id, package_id=package_id,
-                user_id=binding.identity.user_id, working_root=working_root,
+                user_id=storage_owner_id, working_root=working_root,
                 artifact_client=artifact_client, entry=recorded_entry)
             if recorded_view is not None:
                 placement_view = recorded_view
@@ -4558,6 +4828,7 @@ def _resolve(
         durable_artifacts=durable_artifacts,
         placement_artifact=placement_artifact_entry,
         review_instance_id=review_instance_id, document_id=document_id,
+        document_identity=document_identity,
     )
     if stage_record is not None:
         record_kwargs["stage_evidence"] = {package_id: stage_record}
@@ -4634,7 +4905,7 @@ def _resolve(
     if state.decision == AUTOMATION_DECISION_AUTO and durable is not None:
         try:
             record_fabrication_pointer(
-                user_id=binding.identity.user_id,
+                user_id=storage_owner_id,
                 project_id=project_id,
                 connection_id=artifact_segment,
                 durable_path=durable,
@@ -4715,7 +4986,7 @@ def _resolve(
         package_delivery = compose_production_package(
             resolved,
             project_id=project_id,
-            user_id=binding.identity.user_id,
+            user_id=storage_owner_id,
             package_id=package_id,
             review_instance_id=review_instance_id,
             working_root=working_root,
@@ -4736,6 +5007,7 @@ def _resolve(
                 if placement_composition is not None else None),
             views=(),
             addressed_placement_review=addressed_placement_review,
+            repository=repository,
         )
     except Exception:  # noqa: BLE001 — composition must not break a recorded review
         _log().warning("package composition raised unexpectedly; the review revision and "
@@ -4808,6 +5080,12 @@ def resolve_production_connection(
     #: heard of it resolves exactly as it did before. The route has already established that
     #: the document belongs to this project; nothing here infers or re-checks one.
     document_id: str | None = None,
+    #: STAGE 51K6 — the authoritative `project_documents` identity the route read for
+    #: that document (page count, recorded hash, revision and linked drawings). When
+    #: supplied, the resolution checks the decision's evidence against it and records
+    #: its page count and hash beside the document id in the stage binding. None is
+    #: the legitimate unscoped case; no identity is fabricated for it.
+    document_identity: ReviewedDocumentIdentity | None = None,
 ) -> ProductionResolutionOutcome:
     """One authorized project's resolution of one connection, from claim to release.
 
@@ -4888,6 +5166,7 @@ def resolve_production_connection(
             repository=repository,
             history=history,
             document_id=document_id,
+            document_identity=document_identity,
             review_instance_id=review_instance_id,
         )
     except BaseException as raised:
@@ -4997,6 +5276,7 @@ __all__ = [
     "RESOLUTION_REFUSED_BOLT_CALLOUT",
     "RESOLUTION_REFUSED_COMPONENT_PLACEMENT",
     "RESOLUTION_REFUSED_COMPONENT_PLACEMENT_FRAME",
+    "RESOLUTION_REFUSED_COMPONENT_PLACEMENT_MEMBERSHIP",
     "parse_resolution_request",
     "require_artifact_working_directory",
     "resolution_from_payload",
