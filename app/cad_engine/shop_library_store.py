@@ -32,6 +32,7 @@ SCHEMA = 1
 SHOP_PRACTICE_KINDS = (
     "weld_size_mm", "hole_diameter_mm", "notch_radius_mm_min", "steel_grade_note",
     "marking_note", "inspection_note", "material_note", "grade_by_family",
+    "hole_diameter_for_bolt_mm",
 )
 _NOTE_KINDS = {"marking": "marking_note", "inspection": "inspection_note",
                "material": "material_note"}

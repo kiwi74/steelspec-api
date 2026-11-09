@@ -27,12 +27,15 @@ import dataclasses
 import re
 from typing import Any, Mapping
 
+from app.cad_engine import shop_library_store as _shop_library
+
 __all__ = [
     "STATUS_ASSUMED",
     "CONFIRM_TEXT",
     "AssumedValue",
     "PracticeRule",
     "PracticeProfile",
+    "with_shop_library",
     "RULES",
     "PILOT_PROFILE",
     "R1_R4_PROFILE",
@@ -116,9 +119,39 @@ class PracticeProfile:
 
     name: str
     enabled_rules: frozenset[str]
+    #: Optional stored shop-practice library and the shop it is read for.  A value the shop's
+    #: named fabricator confirmed there replaces the rule's built-in default; nothing else in
+    #: the library (observed or conflicted) changes any value.
+    shop_library: Any = dataclasses.field(default=None, compare=False, hash=False, repr=False)
+    shop: str | None = dataclasses.field(default=None, compare=False)
 
     def allows(self, rule_id: str) -> bool:
         return rule_id in self.enabled_rules
+
+
+def with_shop_library(profile: PracticeProfile, store: Any, shop: str) -> PracticeProfile:
+    """The same rules, reading ``shop``'s confirmed values from ``store``."""
+    return dataclasses.replace(profile, name=f"{profile.name}+{shop}",
+                               shop_library=store, shop=shop)
+
+
+def _shop_confirmed(profile: PracticeProfile, kind: str, topic: str) -> dict[str, Any] | None:
+    """The shop's own confirmed value as a positive number, else ``None``."""
+    if profile.shop_library is None or not profile.shop:
+        return None
+    got = _shop_library.lookup(profile.shop_library, profile.shop, kind, topic)
+    if got["status"] != _shop_library.CONFIRMED:
+        return None
+    try:
+        number = float(got["value"])
+    except (TypeError, ValueError):
+        return None
+    return {**got, "number": number} if number > 0 else None
+
+
+def _confirmed_note(got: Mapping[str, Any], shop: str | None) -> str:
+    return (f"{shop or 'shop'} practice confirmed by {got['confirmed_by']} "
+            f"on {got['confirmed_on']} (shop library)")
 
 
 # --------------------------------------------------------------------------------------
@@ -253,19 +286,28 @@ def assume_hole_diameter(
         return None
     if any(field in tuple(conflicted_fields) for field in _HOLE_DIAMETER_FIELDS):
         return None
-    diameter = standard_hole_diameter_mm(bolt_size)
+    nominal = nominal_bolt_diameter_mm(bolt_size)
+    shop_value = _shop_confirmed(profile, "hole_diameter_for_bolt_mm", f"M{nominal}") \
+        if nominal is not None else None
+    diameter = shop_value["number"] if shop_value else standard_hole_diameter_mm(bolt_size)
     if diameter is None:
         return None
-    nominal = nominal_bolt_diameter_mm(bolt_size)
+    basis = (f"standard hole for printed M{nominal} fastener; for chemical anchors "
+             "confirm the plate clearance with the engineer or anchor supplier")
+    citation = R1.citation
+    if shop_value:
+        basis = (f"hole for printed M{nominal} fastener; "
+                 f"{_confirmed_note(shop_value, profile.shop)}; for chemical anchors "
+                 "confirm the plate clearance with the engineer or anchor supplier")
+        citation = f"{R1.citation}; {_confirmed_note(shop_value, profile.shop)}"
     return AssumedValue(
         field="HOLE DIAMETER",
         value=float(diameter),
         unit="mm",
         rule_id=R1.rule_id,
         rule_title=R1.title,
-        source_citation=R1.citation,
-        basis=(f"standard hole for printed M{nominal} fastener; for chemical anchors "
-               "confirm the plate clearance with the engineer or anchor supplier"),
+        source_citation=citation,
+        basis=basis,
     )
 
 
@@ -362,14 +404,21 @@ def assume_weld_size(
         return None
     if not isinstance(weld_type, str) or "fillet" not in weld_type.lower():
         return None
+    shop_value = _shop_confirmed(profile, "weld_size_mm", "ALL")
+    size = shop_value["number"] if shop_value else float(R2_ASSUMED_WELD_SIZE_MM)
+    basis = f"no size printed for this fillet weld; {size:g} mm continuous fillet applied"
+    citation = R2.citation
+    if shop_value:
+        basis += f"; {_confirmed_note(shop_value, profile.shop)}"
+        citation = f"{R2.citation}; {_confirmed_note(shop_value, profile.shop)}"
     return AssumedValue(
         field="WELD SIZE",
-        value=float(R2_ASSUMED_WELD_SIZE_MM),
+        value=size,
         unit="mm",
         rule_id=R2.rule_id,
         rule_title=R2.title,
-        source_citation=R2.citation,
-        basis="no size printed for this fillet weld; 6 mm continuous fillet applied",
+        source_citation=citation,
+        basis=basis,
     )
 
 
