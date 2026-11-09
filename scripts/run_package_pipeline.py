@@ -52,6 +52,7 @@ def run_pipeline(
     issue_date: datetime.date, answers: dict | list | None = None, fabricators: list[str] | None = None,
     deductions: dict | None = None, observations: list | None = None, prior_issues: dict | None = None,
     connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
+    shop: str | None = None, library_store: Path | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -62,7 +63,7 @@ def run_pipeline(
         if not fabricators:
             raise SystemExit("answers were given but no --fabricator names: nobody's answers can be applied")
         ing_dir = out_dir / "ingest"
-        summary = ingest(answers, register, classification, fabricators, ing_dir)
+        summary = ingest(answers, register, classification, fabricators, ing_dir, shop=shop, library_store=library_store)
         register = json.loads((ing_dir / "register-after-answers.json").read_text())
         classification = json.loads((ing_dir / "classification-after-answers.json").read_text())
         table_file = ing_dir / "end-connection-deductions.json"
@@ -71,7 +72,8 @@ def run_pipeline(
         ignored = json.loads((ing_dir / "review-ingest-result.json").read_text()).get("ignored", [])
         report["stages"]["ingest"] = {"counts": summary["counts"], "clashes": summary["clashes"],
                                       "warnings": summary["warnings"], "ignored": ignored,
-                                      "deduction_table_answered": table_file.exists()}
+                                      "deduction_table_answered": table_file.exists(),
+                                      "library": summary.get("library")}
     else:
         report["stages"]["ingest"] = "skipped: no answers file given"
 
@@ -152,6 +154,8 @@ def main() -> None:
     parser.add_argument("--prior-issues", help="an earlier issues-list JSON: its answers are carried over by issue id")
     parser.add_argument("--connection-rows", help='JSON {"bolt_rows", "weld_rows", "plate_rows"} for the connection schedules')
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
+    parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
+    parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--project-id", default="UNSPECIFIED")
     parser.add_argument("--package-id", default="SS-PKG-DRAFT")
@@ -167,7 +171,8 @@ def main() -> None:
         prior_issues=load(a.prior_issues) if a.prior_issues else None,
         connection_rows=load(a.connection_rows) if a.connection_rows else None,
         observations_source=a.observations_source,
-        extra_sheets=[_parse_extra(t) for t in a.extra_sheet])
+        extra_sheets=[_parse_extra(t) for t in a.extra_sheet],
+        shop=a.shop, library_store=Path(a.library_store) if a.library_store else None)
     s = report["stages"]
     print(f"run sheets: {s['run_sheets']['sheets']}  with cut length: {s['run_sheets']['with_cut_length']}  "
           f"skipped: {s['run_sheets']['skipped']}")

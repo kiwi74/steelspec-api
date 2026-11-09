@@ -9,6 +9,8 @@ page's "Copy answers" export or a plain list of answer documents) and produces:
 * ``position_actions``    -> position confirmations, moves and exclusions applied to a copy of the register;
 * ``practice_settings``   -> choices for rules not yet coded (R5, R7, R8, B1 scope), recorded with who and when;
 * ``shop_standards``      -> end answers the fabricator asked to be remembered for the shop;
+* ``library_confirmations`` -> shop-practice values (weld size, hole by bolt size, grade by family, standing notes)
+                             for ``apply_library_confirmations`` (the stored shop library);
 * ``referrals``           -> questions passed to the engineer;
 * ``followups``           -> answers that need a person or an engine step that does not exist yet.
 
@@ -40,7 +42,8 @@ from app.cad_engine.shop_issues_list import RoleList
 
 __all__ = [
     "IngestResult", "answers_from_export", "ingest_answers", "apply_position_actions", "build_classification",
-    "RULE_QUESTIONS", "END_QUESTIONS", "POSITION_QUESTIONS", "PRACTICE_QUESTIONS",
+    "RULE_QUESTIONS", "END_QUESTIONS", "POSITION_QUESTIONS", "PRACTICE_QUESTIONS", "LIBRARY_QUESTIONS",
+    "apply_library_confirmations",
 ]
 
 #: Review-page question id -> proposer rule it confirms when answered YES.
@@ -72,7 +75,26 @@ POSITION_QUESTIONS: Mapping[str, str] = {
 PRACTICE_QUESTIONS: Mapping[str, str] = {
     "rule-r5": "R5_steel_grade_scope", "rule-r7": "R7_plate_numbering",
     "rule-r8": "R8_repeated_item_quantity", "rule-b1": "B1_scope",
+    "lib-plate-min": "L5_plate_thickness_default", "lib-studs": "L6_stud_starter_spacing",
 }
+
+#: Shop-practice questions whose answers go into the stored shop library (``shop_library_store``).
+#: What each answer means is fixed here and must match the wording shown on the page:
+#:   lib-weld        YES = 6 mm fillet where the engineer prints no size; DIFFERENT + values {"mm": n}
+#:   lib-hole-bolt   YES = M12 14, M16 18, M20 22 mm; DIFFERENT + values {"M20": 20, ...} (sizes given only)
+#:   lib-grade-open  choice "300" or "300+" for plates and open sections; DIFFERENT + values {"grade": g}
+#:   lib-grade-hollow  choice "350" or "450" for hollow sections; DIFFERENT + values {"grade": g}
+#:   lib-notes       YES = notch radius 5 mm min, hard-stamped marks, 10% FPBW external testing are
+#:                   this shop's standard notes
+LIBRARY_QUESTIONS = ("lib-weld", "lib-hole-bolt", "lib-grade-open", "lib-grade-hollow", "lib-notes")
+_OPEN_FAMILIES = ("PLATE", "UB", "UC", "PFC", "EA", "UA")
+_HOLLOW_FAMILIES = ("SHS", "RHS", "CHS")
+_STANDARD_HOLES = {"M12": 14, "M16": 18, "M20": 22}
+_STANDARD_NOTES = (
+    ("notch_radius_mm_min", "ALL", "5"),
+    ("marking_note", "ALL", "ALL MEMBERS AND ASSEMBLY MARKS TO BE HARD STAMPED"),
+    ("inspection_note", "ALL", "10% OF FPBW TO BE TESTED BY EXTERNAL INSPECTOR"),
+)
 
 #: Questions that need a person or an engine step that does not exist yet.  The choice is kept verbatim.
 FOLLOWUP_QUESTIONS: Mapping[str, str] = {
@@ -94,6 +116,7 @@ class IngestResult:
     position_actions: dict[str, dict[str, Any]] = field(default_factory=dict)
     practice_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     shop_standards: list[dict[str, Any]] = field(default_factory=list)
+    library_confirmations: list[dict[str, Any]] = field(default_factory=list)
     referrals: list[dict[str, Any]] = field(default_factory=list)
     followups: list[dict[str, Any]] = field(default_factory=list)
     ignored: list[dict[str, Any]] = field(default_factory=list)
@@ -105,6 +128,7 @@ class IngestResult:
             "rule_confirmations": self.rule_confirmations, "end_answers": self.end_answers,
             "deduction_table": self.deduction_table, "position_actions": self.position_actions,
             "practice_settings": self.practice_settings, "shop_standards": self.shop_standards,
+            "library_confirmations": self.library_confirmations,
             "referrals": self.referrals, "followups": self.followups, "ignored": self.ignored,
             "warnings": self.warnings, "counts": self.counts,
             "note": "Answers are fabricator input. None of this is an approval and none of it changes a printed value.",
@@ -237,6 +261,18 @@ def ingest_answers(answers: Iterable[Mapping[str, Any]], roles: RoleList, *, rev
                 "wired_into_engines": False}
             applied += 1
 
+        elif qid in LIBRARY_QUESTIONS:
+            values = doc.get("values") if isinstance(doc.get("values"), Mapping) else {}
+            items = _library_items(qid, choice, values)
+            if items is None:
+                result.followups.append({"qid": qid, "choice": choice, "note": note, **stamp,
+                                         "what": "Shop-practice answer not applied to the library: choice or value not usable"})
+            else:
+                for kind, topic, value in items:
+                    result.library_confirmations.append({"kind": kind, "topic": topic, "value": value,
+                                                         "qid": qid, "note": note, **stamp})
+            applied += 1
+
         elif qid == "ded-table":
             table_doc = doc
             table_values = doc.get("values") if isinstance(doc.get("values"), Mapping) else {}
@@ -273,10 +309,67 @@ def ingest_answers(answers: Iterable[Mapping[str, Any]], roles: RoleList, *, rev
 
     result.counts = {"answers_read": len(docs), "applied": applied, "ignored": len(result.ignored),
                      "rules_confirmed": len(result.rule_confirmations),
+                     "library_values": len(result.library_confirmations),
                      "ends_answered": sum(len(v) for v in result.end_answers.values()),
                      "referred_to_engineer": len(result.referrals), "followups": len(result.followups),
                      "deduction_rows": len((result.deduction_table or {}).get("entries", {}))}
     return result
+
+
+# ---------------------------------------------------------------------------------------------- library
+
+def _number(value: Any, limit: float) -> str | None:
+    if not _finite(value) or not (0 < value <= limit):
+        return None
+    return f"{value:g}"
+
+
+def _grade(value: Any) -> str | None:
+    text = str(value or "").strip().upper()
+    ok = text[:1].isdigit() and len(text) <= 8 and all(c.isalnum() or c in "+/." for c in text)
+    return text if ok else None
+
+
+def _library_items(qid: str, choice: str, values: Mapping[str, Any]) -> list[tuple[str, str, str]] | None:
+    """(kind, topic, value) rows an answer confirms, or ``None`` when the answer is not usable."""
+    if qid == "lib-weld":
+        mm = "6" if choice == "YES" else _number(values.get("mm"), 25) if choice == "DIFFERENT" else None
+        return [("weld_size_mm", "ALL", mm)] if mm else None
+    if qid == "lib-hole-bolt":
+        if choice == "YES":
+            return [("hole_diameter_for_bolt_mm", size, str(mm)) for size, mm in _STANDARD_HOLES.items()]
+        if choice == "DIFFERENT":
+            rows = []
+            for size, raw in values.items():
+                mm = _number(raw, 60)
+                if len(str(size)) == 3 and str(size).startswith("M") and str(size)[1:].isdigit() and mm:
+                    rows.append(("hole_diameter_for_bolt_mm", str(size), mm))
+            return rows or None
+    if qid in ("lib-grade-open", "lib-grade-hollow"):
+        families = _OPEN_FAMILIES if qid == "lib-grade-open" else _HOLLOW_FAMILIES
+        grade = _grade(values.get("grade")) if choice == "DIFFERENT" else _grade(choice)
+        return [("grade_by_family", family, grade) for family in families] if grade else None
+    if qid == "lib-notes" and choice == "YES":
+        return list(_STANDARD_NOTES)
+    return None
+
+
+def apply_library_confirmations(store: dict[str, Any], shop: str, confirmations: Iterable[Mapping[str, Any]],
+                                roles: RoleList) -> dict[str, int]:
+    """Write confirmed shop-practice values into ``store`` for ``shop``.  Only role-list fabricators count."""
+    from app.cad_engine import shop_library_store as library
+
+    names = sorted(roles.fabricators)
+    applied = refused = 0
+    for item in confirmations:
+        try:
+            library.confirm(store, shop, item["kind"], item["topic"], item["value"], by=item["by"],
+                            on=item["on"], fabricators=names, scope="shop",
+                            note=item.get("note") or f"review page answer {item.get('qid')}")
+            applied += 1
+        except (PermissionError, ValueError):
+            refused += 1
+    return {"confirmed": applied, "refused": refused}
 
 
 # ---------------------------------------------------------------------------------------------- applying

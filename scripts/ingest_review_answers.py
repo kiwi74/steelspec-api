@@ -31,10 +31,13 @@ from app.cad_engine.review_answers_ingest import (
     build_classification,
     ingest_answers,
 )
+from app.cad_engine import shop_library_store
+from app.cad_engine.review_answers_ingest import apply_library_confirmations
 from app.cad_engine.shop_issues_list import RoleList
 
 
-def run(answers_raw, register, classification, fabricators, out_dir: Path) -> dict:
+def run(answers_raw, register, classification, fabricators, out_dir: Path, *, shop: str | None = None,
+        library_store: Path | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     result = ingest_answers(answers_from_export(answers_raw), RoleList.of(*fabricators))
     updated = apply_position_actions(register, result.position_actions)
@@ -51,8 +54,16 @@ def run(answers_raw, register, classification, fabricators, out_dir: Path) -> di
         write("end-connection-deductions.json", result.deduction_table)
     write("member-schedule-rows.json", rows)
     with_cut = [r for r in rows if r.get("length_mm") is not None]
-    return {"counts": result.counts, "clashes": merged.get("clashes", []), "warnings": result.warnings,
-            "rows": len(rows), "rows_with_cut_length": len(with_cut)}
+    summary = {"counts": result.counts, "clashes": merged.get("clashes", []), "warnings": result.warnings,
+               "rows": len(rows), "rows_with_cut_length": len(with_cut)}
+    if library_store is not None and shop:
+        store = shop_library_store.load_store(library_store)
+        summary["library"] = apply_library_confirmations(
+            store, shop, result.library_confirmations, RoleList.of(*fabricators))
+        shop_library_store.save_store(store, library_store)
+    elif result.library_confirmations:
+        summary["library"] = "not applied: give --shop and --library-store to store these shop-practice answers"
+    return summary
 
 
 def main() -> None:
@@ -62,10 +73,13 @@ def main() -> None:
     parser.add_argument("--classification", required=True)
     parser.add_argument("--fabricator", action="append", required=True, help="name of a person on the fabricator role list")
     parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--shop", help="shop whose practice the answers describe (with --library-store)")
+    parser.add_argument("--library-store", help="stored shop library JSON to update with the shop-practice answers")
     args = parser.parse_args()
     load = lambda p: json.loads(Path(p).read_text())
     print(json.dumps(run(load(args.answers), load(args.register), load(args.classification),
-                         args.fabricator, Path(args.out_dir)), indent=1))
+                         args.fabricator, Path(args.out_dir),
+                         shop=args.shop, library_store=Path(args.library_store) if args.library_store else None), indent=1))
 
 
 if __name__ == "__main__":
