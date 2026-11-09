@@ -1,0 +1,423 @@
+{
+  "schema": "steelspec-m40-synthetic-fixtures-1",
+  "synthetic": true,
+  "not_for_production": true,
+  "statement": "These are synthetic test fixtures. They must never be written to the M39 or M40 production response registers.",
+  "structural_source_sha256": "2c46c0da17574e788c0160e84085146f7312eaa4deb914fd2108a381a680deb7",
+  "known_sources": {
+    "a006-design-structural-38958": {
+      "file_name": "38958_60 Sarsfield Structural drawings.pdf",
+      "sha256": "2c46c0da17574e788c0160e84085146f7312eaa4deb914fd2108a381a680deb7",
+      "role": "DESIGN_STRUCTURAL",
+      "page_count": 13
+    }
+  },
+  "known_documents": {
+    "SYN-REV-1": {
+      "file_name": "S401-revF.pdf",
+      "revision": "F",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "document_type": "APPROVED_DESIGN_REVISION",
+      "source_id": "a006-design-structural-38958"
+    },
+    "SYN-INS-1": {
+      "file_name": "ENG-INSTRUCTION-001.pdf",
+      "revision": "A",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+      "source_id": null
+    }
+  },
+  "fixtures": [
+    {
+      "fixture_id": "SYN-VALID",
+      "description": "Valid signed engineering instruction for a critical decision.",
+      "submission": {
+        "submission_id": "SYN-SUB-001",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Detail 22/S101 applies to member B14.",
+        "evidence_location": "Signed instruction A, clause 1",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association", "claimed_value": "B14"},
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "connected_members", "claimed_value": ["B14"]}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true,
+            "remaining_fields": [],
+            "additional_clarification_required": false
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-INFORMAL",
+      "description": "Unsigned informal comment.",
+      "submission": {
+        "submission_id": "SYN-SUB-002",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Probably B14.",
+        "evidence_location": "Email",
+        "approval_status": "UNSIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association", "claimed_value": "B14"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-UNVERIFIED",
+      "description": "Supporting document is not registered.",
+      "submission": {
+        "submission_id": "SYN-SUB-003",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Detail 22/S101 applies to B14.",
+        "evidence_location": "Unknown revision",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association", "claimed_value": "B14"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-UNKNOWN",
+          "file_name": "UNREGISTERED.pdf",
+          "revision": "A",
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-PARTIAL",
+      "description": "Partial weld resolution retaining the weld extent.",
+      "submission": {
+        "submission_id": "SYN-SUB-004",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Use a 6 mm fillet weld; extent to be confirmed.",
+        "evidence_location": "Signed instruction A, clause 2",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-060",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_type", "claimed_value": "fillet"},
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_size", "claimed_value": 6}
+            ],
+            "outcome": "PARTIALLY_RESOLVED",
+            "resolves_decision": false,
+            "remaining_fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_extent"}
+            ],
+            "additional_clarification_required": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-MULTI",
+      "description": "One document addressing two decisions.",
+      "submission": {
+        "submission_id": "SYN-SUB-005",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Detail 22/S101 applies to B14; use a 6 mm fillet weld where shown.",
+        "evidence_location": "Signed instruction A, clauses 1 and 2",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association", "claimed_value": "B14"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          },
+          {
+            "decision_id": "M38-DEC-060",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_type", "claimed_value": "fillet"},
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_size", "claimed_value": 6}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-CONFLICT",
+      "description": "Claimed weld size contradicts the recorded 6 mm value.",
+      "submission": {
+        "submission_id": "SYN-SUB-006",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Use an 8 mm fillet weld.",
+        "evidence_location": "Signed instruction A, clause 3",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-060",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0004", "field": "weld_size", "claimed_value": 8}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-UNKNOWN-DECISION",
+      "description": "Response maps to a non-existent decision.",
+      "submission": {
+        "submission_id": "SYN-SUB-007",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Unknown decision.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-999",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-WRONG-ENTITY",
+      "description": "Response maps to an entity the decision does not affect.",
+      "submission": {
+        "submission_id": "SYN-SUB-008",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Wrong entity mapping.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0001", "field": "member_association"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-WRONG-FIELD",
+      "description": "Response maps to a field the decision does not affect.",
+      "submission": {
+        "submission_id": "SYN-SUB-009",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Wrong field mapping.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "weld_size"}
+            ],
+            "outcome": "RESOLVED_BY_SIGNED_ENGINEERING_INSTRUCTION",
+            "resolves_decision": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-REJECTED",
+      "description": "Engineer rejects the requested resolution.",
+      "submission": {
+        "submission_id": "SYN-SUB-010",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Not applicable as proposed; reject.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association"}
+            ],
+            "outcome": "REJECTED",
+            "resolves_decision": false
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-FURTHER",
+      "description": "Engineer requires further clarification.",
+      "submission": {
+        "submission_id": "SYN-SUB-011",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Need the original detail before deciding.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association"}
+            ],
+            "outcome": "REQUIRES_FURTHER_CLARIFICATION",
+            "resolves_decision": false,
+            "additional_clarification_required": true
+          }
+        ],
+        "document": {
+          "document_id": "SYN-INS-1",
+          "file_name": "ENG-INSTRUCTION-001.pdf",
+          "revision": "A",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "document_type": "SIGNED_ENGINEERING_INSTRUCTION",
+          "admitted_source_id": null
+        }
+      }
+    },
+    {
+      "fixture_id": "SYN-SUPERSEDED",
+      "description": "Decision superseded by a later decision.",
+      "submission": {
+        "submission_id": "SYN-SUB-012",
+        "engineer_name": "Synthetic Engineer",
+        "professional_role": "CHARTERED STRUCTURAL ENGINEER",
+        "response_date": "2026-11-07",
+        "response_text": "Superseded by revision F.",
+        "evidence_location": "Signed instruction A",
+        "approval_status": "SIGNED",
+        "mappings": [
+          {
+            "decision_id": "M38-DEC-037",
+            "fields": [
+              {"entity_type": "CONNECTION", "entity_id": "SS-CX-0009", "field": "member_association"}
+            ],
+            "outcome": "SUPERSEDED",
+            "resolves_decision": false
+          }
+        ],
+        "document": {
+          "document_id": "SYN-REV-1",
+          "file_name": "S401-revF.pdf",
+          "revision": "F",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_type": "APPROVED_DESIGN_REVISION",
+          "admitted_source_id": "a006-design-structural-38958"
+        }
+      }
+    }
+  ]
+}
