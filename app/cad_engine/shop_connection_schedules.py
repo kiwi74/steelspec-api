@@ -1,0 +1,234 @@
+"""Draft bolt schedule, weld schedule and plate cutting list (A3 landscape).
+
+Opt-in builders and a renderer for the connection-side schedules of a package.  They read only
+what the package records and never invent a value:
+
+* a value the package holds is shown as it is (status ``FACT``); a value it does not hold is
+  ``NOT ESTABLISHED``;
+* a bolt hole diameter the drawings do not print is shown only when the caller passes a
+  :class:`PracticeProfile` that enables rule R1, and then flagged ``ASSUMED R1``;
+* bolt quantities are PER DETAIL, as the detail shows them.  The number of times each detail
+  occurs on the job is not established, so no job total is ever computed;
+* plate mass is derived only when thickness, width and length are all held;
+* the sheets carry the NOT FOR FABRICATION banner: nothing here is a cut list a shop could
+  cut from.
+
+Rows are plain dictionaries so the renderer depends on no engine.
+"""
+from __future__ import annotations
+
+import datetime
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from app.cad_engine.detailer_practice import (
+    STATUS_ASSUMED,
+    PracticeProfile,
+    R4_ASSUMED_GRADE,
+    assume_bolt_grade,
+    assume_hole_diameter,
+    assume_weld_size,
+    bolt_specification_note,
+    standard_hole_diameter_mm,
+)
+from app.cad_engine.shop_part_sheet import (
+    BANNER_INCOMPLETE,
+    _RED,
+    _Canvas,
+    _table,
+    plate_mass_kg,
+)
+
+__all__ = [
+    "ROWS_PER_PAGE",
+    "build_bolt_rows",
+    "build_weld_rows",
+    "build_plate_rows",
+    "render_connection_schedules",
+]
+
+ROWS_PER_PAGE = 30
+NOT_ESTABLISHED = "NOT ESTABLISHED"
+
+
+def _num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _detail(connection: Any) -> str:
+    return _text(getattr(connection, "detail_reference", None)) or "NOT STATED"
+
+
+def build_bolt_rows(package: Any, practice: PracticeProfile | None = None) -> list[dict[str, Any]]:
+    """One row per bolt group of every connection, in connection order."""
+    rows: list[dict[str, Any]] = []
+    for connection in package.connections:
+        for bolt in connection.bolts or ():
+            size, grade, qty = _text(bolt.get("size")), _text(bolt.get("grade")), bolt.get("quantity")
+            hole_text, hole_status, remark = NOT_ESTABLISHED, "NOT_ESTABLISHED", []
+            assumed = assume_hole_diameter(
+                bolt_size=size, printed_diameter_mm=None, conflicted_fields=(), profile=practice)
+            if assumed is not None:
+                hole_text, hole_status = f"{assumed.value:g} (ASSUMED {assumed.rule_id})", STATUS_ASSUMED
+            grade_text, grade_status = grade or NOT_ESTABLISHED, "NOT_ESTABLISHED" if not grade else "FACT"
+            assumed_grade = assume_bolt_grade(
+                printed_grade=grade, conflicted_fields=tuple(connection.unresolved_fields or ()),
+                profile=practice)
+            if assumed_grade is not None:
+                grade_text = f"8.8/S (ASSUMED {assumed_grade.rule_id})"
+                grade_status = STATUS_ASSUMED
+            spec = bolt_specification_note(
+                grade=grade if grade else (R4_ASSUMED_GRADE if assumed_grade is not None else None),
+                profile=practice)
+            if spec is not None:
+                remark.append(f"{spec.basis} (R3)")
+            if size and standard_hole_diameter_mm(size) is None:
+                remark.append(f"{size} IS NOT IN THE STANDARD HOLE TABLE: CHECK THE SIZE AGAINST THE DETAIL")
+            rows.append({
+                "connection_id": connection.connection_id,
+                "detail": _detail(connection),
+                "type": _text(connection.connection_type) or NOT_ESTABLISHED,
+                "parts": ", ".join(connection.part_ids or ()) or "—",
+                "size": size or NOT_ESTABLISHED,
+                "grade": grade_text, "grade_status": grade_status,
+                "qty_per_detail": int(qty) if _num(qty) else None,
+                "hole": hole_text, "hole_status": hole_status,
+                "remarks": "; ".join(remark),
+            })
+    return rows
+
+
+def build_weld_rows(package: Any, practice: PracticeProfile | None = None) -> list[dict[str, Any]]:
+    """One row per weld record of every connection (R2 fills an unprinted fillet size)."""
+    rows: list[dict[str, Any]] = []
+    for connection in package.connections:
+        for weld in connection.welds or ():
+            size = weld.get("size_mm")
+            size_text, size_status = (f"{size:g}", "FACT") if _num(size) else (NOT_ESTABLISHED, "NOT_ESTABLISHED")
+            remarks = "" if _num(size) else "SIZE NOT PRINTED IN THE PACKAGE RECORD"
+            assumed = assume_weld_size(
+                weld_type=weld.get("type"), printed_size_mm=size,
+                conflicted_fields=tuple(connection.unresolved_fields or ()), profile=practice)
+            if assumed is not None:
+                size_text, size_status = f"{assumed.value:g} (ASSUMED {assumed.rule_id})", STATUS_ASSUMED
+                remarks = "6 MM CONTINUOUS FILLET PER S001 STEELWORK NOTE 4"
+            rows.append({
+                "connection_id": connection.connection_id,
+                "detail": _detail(connection),
+                "type": _text(weld.get("type")) or NOT_ESTABLISHED,
+                "size": size_text, "size_status": size_status,
+                "length": NOT_ESTABLISHED,
+                "remarks": remarks,
+            })
+    return rows
+
+
+def build_plate_rows(package: Any) -> list[dict[str, Any]]:
+    """One row per part (plate, cleat, base plate) of the package."""
+    rows: list[dict[str, Any]] = []
+    for part in package.parts:
+        t, w, l = part.outline_thickness_mm, part.outline_width_mm, part.outline_length_mm
+        mass = f"{plate_mass_kg(l, w, t):.2f}" if _num(t) and _num(w) and _num(l) else None
+        rows.append({
+            "part_id": part.part_id,
+            "type": _text(part.plate_type) or _text(part.kind) or NOT_ESTABLISHED,
+            "detail": _text(part.detail_reference) or "NOT STATED",
+            "thickness": f"{t:g}" if _num(t) else NOT_ESTABLISHED,
+            "width": f"{w:g}" if _num(w) else NOT_ESTABLISHED,
+            "length": f"{l:g}" if _num(l) else NOT_ESTABLISHED,
+            "grade": _text(part.material_grade) or NOT_ESTABLISHED,
+            "quantity": part.quantity if _num(part.quantity) else None,
+            "mass_kg": mass,
+        })
+    return rows
+
+
+# ----------------------------------------------------------------------------- rendering
+_PLATE_W = (24, 30, 22, 26, 26, 26, 28, 14, 26, 166)
+_PLATE_H = ("PART", "TYPE", "DETAIL", "T (MM)", "W (MM)", "L (MM)", "GRADE", "QTY",
+            "MASS EACH (KG)", "REMARKS")
+_BOLT_W = (22, 22, 36, 36, 26, 26, 26, 30, 28, 136)
+_BOLT_H = ("CONNECTION", "DETAIL", "TYPE", "PARTS", "SIZE", "GRADE", "QTY / DETAIL",
+           "HOLE DIA (MM)", "JOB TOTAL", "REMARKS")
+_WELD_W = (24, 24, 50, 28, 28, 210)
+_WELD_H = ("CONNECTION", "DETAIL", "TYPE", "SIZE (MM)", "LENGTH", "REMARKS")
+
+
+def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    remarks = []
+    if row["mass_kg"] is None:
+        remarks.append("MASS NOT DERIVED: A DIMENSION IS NOT ESTABLISHED")
+    return (row["part_id"], row["type"], row["detail"], row["thickness"], row["width"],
+            row["length"], row["grade"], "—" if row["quantity"] is None else str(row["quantity"]),
+            row["mass_kg"] or "—", "; ".join(remarks))
+
+
+def _bolt_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    qty = row["qty_per_detail"]
+    return (row["connection_id"], row["detail"], row["type"], row["parts"], row["size"],
+            row["grade"], "NOT ESTABLISHED" if qty is None else str(qty), row["hole"],
+            "NOT ESTABLISHED", row["remarks"])
+
+
+def _weld_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    return (row["connection_id"], row["detail"], row["type"], row["size"], row["length"],
+            row["remarks"])
+
+
+def render_connection_schedules(
+    path: str | Path, *, bolt_rows: Sequence[Mapping[str, Any]],
+    weld_rows: Sequence[Mapping[str, Any]], plate_rows: Sequence[Mapping[str, Any]],
+    package_id: str, project_id: str, issue_date: datetime.date,
+    drawing_number: str = "SS-SCH-C-001", revision: str = "A",
+) -> Path:
+    """Render the plate list, bolt schedule and weld schedule, paginated per table."""
+    if not (bolt_rows or weld_rows or plate_rows):
+        raise ValueError("nothing to schedule")
+    blocks = [
+        ("PLATE CUTTING LIST (PARTS)", _PLATE_W, _PLATE_H, [_plate_cells(r) for r in plate_rows]),
+        ("BOLT SCHEDULE (QUANTITIES PER DETAIL)", _BOLT_W, _BOLT_H,
+         [_bolt_cells(r) for r in bolt_rows]),
+        ("WELD SCHEDULE", _WELD_W, _WELD_H, [_weld_cells(r) for r in weld_rows]),
+    ]
+    pages: list[tuple[str, tuple, tuple, list]] = []
+    for title, widths, headers, rows in blocks:
+        if not rows:
+            continue
+        chunks = [rows[i:i + ROWS_PER_PAGE] for i in range(0, len(rows), ROWS_PER_PAGE)]
+        for number, chunk in enumerate(chunks, start=1):
+            suffix = f" ({number} OF {len(chunks)})" if len(chunks) > 1 else ""
+            pages.append((title + suffix, widths, headers, chunk))
+    cv = _Canvas(path)
+    cv.c.setTitle("SteelSpec draft connection schedules")
+    for index, (title, widths, headers, chunk) in enumerate(pages, start=1):
+        cv.rect(6, 6, 408, 285, width=1.2)
+        cv.rect(9, 9, 402, 279, width=0.35)
+        cv.text(14, 281, "CONNECTION SCHEDULES (DRAFT)", size=11, bold=True)
+        cv.text(300, 281, f"DRAWING {drawing_number}", size=8, bold=True)
+        cv.text(300, 276, f"REV {revision}   {issue_date.isoformat()}   SHEET {index} OF {len(pages)}",
+                size=7)
+        cv.text(14, 274, BANNER_INCOMPLETE, size=10, bold=True, color=_RED)
+        y = _table(cv, 14, 262, widths, headers, chunk, title=f"{title} — {project_id}",
+                   size=6.2, line_mm=3.0)
+        y -= 6
+        for n, note in enumerate((
+                "ALL DIMENSIONS IN MILLIMETRES.  A VALUE IS SHOWN ONLY WHERE THE PACKAGE HOLDS IT; "
+                "OTHERWISE NOT ESTABLISHED.",
+                "BOLT QUANTITIES ARE PER DETAIL AS SHOWN.  HOW MANY TIMES EACH DETAIL OCCURS ON THE "
+                "JOB IS NOT ESTABLISHED, SO NO JOB TOTAL IS GIVEN.",
+                "A HOLE DIAMETER MARKED ASSUMED R1 IS THE STANDARD HOLE FOR THE BOLT SIZE; A GRADE MARKED "
+                "ASSUMED R4 IS 8.8/S WHERE NONE IS PRINTED: CONFIRM BOTH AT ENGINEER APPROVAL.",
+                "A WELD SIZE MARKED ASSUMED R2 IS THE S001 DEFAULT 6 MM CONTINUOUS FILLET WHERE A FILLET WELD "
+                "PRINTS NO SIZE; R3 DESCRIBES 8.8 BOLTS AS HIGH-STRENGTH TO AS 1252: CONFIRM AT ENGINEER APPROVAL.",
+                f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED."), start=1):
+            cv.text(14, y, f"{n}. {note}", size=6.2)
+            y -= 3.4
+        if index < len(pages):
+            cv.c.showPage()
+    cv.save()
+    return Path(path)
