@@ -146,7 +146,7 @@ def _front_matter(
             rows.append((sheet.drawing_number, sheet.title, sheet.revision, pages,
                          "FOR ENGINEER APPROVAL" if sheet.ready else "NOT FOR FABRICATION",
                          sheet.status_note))
-        _table(cv, 14, 262, (34, 150, 14, 24, 52, 128),
+        _table(cv, 14, 262, (34, 150, 14, 24, 52, 116),
                ("DRAWING", "TITLE", "REV", "PACKAGE PAGES", "STATUS", "NOTE"), rows,
                title=f"{project_id}", size=6.8, line_mm=3.2)
         cv.c.showPage()

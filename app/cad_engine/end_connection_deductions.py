@@ -242,7 +242,8 @@ BASIS_PRINTED_DETAIL = "PRINTED_DETAIL"   # a detail bubble on the plan names th
 BASIS_PLAN_FEATURE = "PLAN_FEATURE"       # visible on the plan itself (wall, column, member drawn)
 BASIS_INFERRED = "INFERRED"               # same mark elsewhere, or a nearby detail: not used
 BASIS_CONFIRMED_RULE = "CONFIRMED_RULE"   # a proposal whose rule a named person confirmed (needs confirmed_by and confirmed_on)
-USED_BASES = (BASIS_PRINTED_DETAIL, BASIS_PLAN_FEATURE, BASIS_CONFIRMED_RULE)
+BASIS_FABRICATOR_ANSWER = "FABRICATOR_ANSWER"  # the fabricator named this end's connection (needs confirmed_by and confirmed_on)
+USED_BASES = (BASIS_PRINTED_DETAIL, BASIS_PLAN_FEATURE, BASIS_CONFIRMED_RULE, BASIS_FABRICATOR_ANSWER)
 
 
 def end_types_from_mapping(raw: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
@@ -262,7 +263,7 @@ def end_types_from_mapping(raw: Mapping[str, Any]) -> dict[str, tuple[str, str]]
             end_type = item.get("type") if isinstance(item, Mapping) else None
             basis = item.get("basis") if isinstance(item, Mapping) else None
             ok = end_type in END_TYPES and basis in USED_BASES
-            if ok and basis == BASIS_CONFIRMED_RULE:
+            if ok and basis in (BASIS_CONFIRMED_RULE, BASIS_FABRICATOR_ANSWER):
                 ok = bool(item.get("confirmed_by")) and bool(item.get("confirmed_on"))
             types.append(end_type if ok else UNKNOWN_END)
         out[str(instance)] = (types[0], types[1])
@@ -281,7 +282,7 @@ def members_from_register(
     members = []
     for entry in register.get("entries", []):
         instance = entry.get("instance")
-        if instance not in end_types:
+        if instance not in end_types or entry.get("excluded_by_fabricator"):
             continue
         start_type, end_type = end_types[instance]
         length = entry.get("scaled_length_mm")
@@ -294,5 +295,5 @@ def members_from_register(
     return members
 
 
-__all__ += ["BASIS_PRINTED_DETAIL", "BASIS_PLAN_FEATURE", "BASIS_INFERRED", "BASIS_CONFIRMED_RULE", "USED_BASES",
+__all__ += ["BASIS_PRINTED_DETAIL", "BASIS_PLAN_FEATURE", "BASIS_INFERRED", "BASIS_CONFIRMED_RULE", "BASIS_FABRICATOR_ANSWER", "USED_BASES",
             "end_types_from_mapping", "members_from_register"]

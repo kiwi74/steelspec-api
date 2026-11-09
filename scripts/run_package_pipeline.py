@@ -1,0 +1,180 @@
+"""One command: Blair's answers -> register and end types -> member run sheets -> numbered package PDF + report.
+
+    python -m scripts.run_package_pipeline --register register.json --classification classification.json \\
+        --out-dir out/ --project-id "38958 60 Sarsfield Street" --package-id SS-38958-DRAFT \\
+        [--answers answers.json --fabricator "Blair Ashton" --fabricator Blair] \\
+        [--deductions end-connection-deductions.json] [--observations observations.json] \\
+        [--prior-issues issues-list.json] [--connection-rows rows.json] [--observations-source NAME] \\
+        [--extra-sheet "SS-ARR-001|ARRANGEMENT PLANS|path/to.pdf"] ...
+
+Stages (each writes into its own folder under --out-dir, and none changes an input file):
+  1 ingest      only when --answers is given: applies the fabricator's answers (see scripts/ingest_review_answers.py)
+  2 run sheets  one sheet per steel run plus a schedule of runs (see scripts/build_member_run_sheets.py)
+  3 inputs      arrangement plan and issues list rebuilt from the register (answers on --prior-issues are carried
+                over by issue id, never created); connection schedules rebuilt from --connection-rows when given
+  4 package     front sheets + arrangement plan + connection schedules + --extra-sheet PDFs + run schedule + run
+                sheets -> package.pdf
+  5 report      pipeline-report.json: counts per stage, what every run is waiting on, questions by owner
+
+Truthfulness: a run gets a cut length only from used end bases plus a filled deduction table; nothing here
+assumes a deduction, approves anything, or marks a sheet ready.  Every sheet made here keeps NOT FOR FABRICATION,
+so the package does too.  --extra-sheet PDFs are included as they are and are never marked ready.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+from collections import Counter
+from pathlib import Path
+
+from app.cad_engine.detailer_practice import RULES
+from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
+from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
+from app.cad_engine.shop_connection_schedules import render_connection_schedules
+from app.cad_engine.shop_package_assembler import PackageSheet, assemble_package, issues_for_summary, package_status
+from scripts.build_member_run_sheets import run as build_runs
+from scripts.ingest_review_answers import run as ingest
+
+SCHEDULE_NUMBER = "SS-SCH-M-002"
+
+
+def _parse_extra(text: str) -> PackageSheet:
+    parts = text.split("|")
+    if len(parts) != 3 or not all(p.strip() for p in parts):
+        raise SystemExit(f"--extra-sheet needs NUMBER|TITLE|PATH, got: {text!r}")
+    number, title, path = (p.strip() for p in parts)
+    return PackageSheet(number, title, Path(path), ready=False)
+
+
+def run_pipeline(
+    register: dict, classification: dict, out_dir: Path, *, project_id: str, package_id: str,
+    issue_date: datetime.date, answers: dict | list | None = None, fabricators: list[str] | None = None,
+    deductions: dict | None = None, observations: list | None = None, prior_issues: dict | None = None,
+    connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
+) -> dict:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
+                    "stages": {}}
+
+    # 1 ingest ---------------------------------------------------------------------------------------------
+    if answers is not None:
+        if not fabricators:
+            raise SystemExit("answers were given but no --fabricator names: nobody's answers can be applied")
+        ing_dir = out_dir / "ingest"
+        summary = ingest(answers, register, classification, fabricators, ing_dir)
+        register = json.loads((ing_dir / "register-after-answers.json").read_text())
+        classification = json.loads((ing_dir / "classification-after-answers.json").read_text())
+        table_file = ing_dir / "end-connection-deductions.json"
+        if table_file.exists():
+            deductions = json.loads(table_file.read_text())
+        ignored = json.loads((ing_dir / "review-ingest-result.json").read_text()).get("ignored", [])
+        report["stages"]["ingest"] = {"counts": summary["counts"], "clashes": summary["clashes"],
+                                      "warnings": summary["warnings"], "ignored": ignored,
+                                      "deduction_table_answered": table_file.exists()}
+    else:
+        report["stages"]["ingest"] = "skipped: no answers file given"
+
+    # 2 run sheets -----------------------------------------------------------------------------------------
+    runs_dir = out_dir / "run-sheets"
+    manifest = build_runs(register, classification, deductions, runs_dir, project_id=project_id,
+                          package_id=package_id, issue_date=issue_date)
+    report["stages"]["run_sheets"] = manifest["counts"] | {"deductions_given": manifest["deductions_given"]}
+
+    # 3 inputs rebuilt from the register -------------------------------------------------------------------
+    inputs_dir = out_dir / "inputs"
+    inputs_dir.mkdir(exist_ok=True)
+    sheets: list[PackageSheet] = []
+    plan_sheets, undrawn = arrangement_sheets_from_register(register)
+    if plan_sheets:
+        notes = [f"NOT DRAWN: {u}." for u in undrawn] + ["TIMBER MEMBERS ARE NOT DRAWN ON THESE PLANS."]
+        plan = render_arrangement_plan(plan_sheets, register["grid_mm_from_A_and_1"], inputs_dir / "arrangement-plan.pdf",
+                                       package_id=package_id, project_id=project_id, issue_date=issue_date, notes=notes)
+        sheets.append(PackageSheet("SS-GA-001", "MEMBER ARRANGEMENT PLANS (DRAFT, SCALED)", plan,
+                                   status_note="rebuilt from the register"))
+    if connection_rows:
+        conn = render_connection_schedules(
+            inputs_dir / "connection-schedules.pdf", bolt_rows=connection_rows.get("bolt_rows", []),
+            weld_rows=connection_rows.get("weld_rows", []), plate_rows=connection_rows.get("plate_rows", []),
+            package_id=package_id, project_id=project_id, issue_date=issue_date)
+        sheets.append(PackageSheet("SS-SCH-C-001", "CONNECTION SCHEDULES: PLATES, BOLTS, WELDS (DRAFT)", conn,
+                                   status_note="rebuilt from the connection rows given"))
+    issues_json, issues_info = build_issues(register, observations=observations or [], run_manifest=manifest,
+                                            prior_issues=prior_issues, observations_source=observations_source)
+    (inputs_dir / "issues-list.json").write_text(json.dumps(issues_json, indent=1, ensure_ascii=False))
+    report["stages"]["inputs"] = {
+        "arrangement_sheets": len(plan_sheets), "runs_not_drawn": undrawn,
+        "connection_schedules": bool(connection_rows), **issues_info}
+
+    # 4 package --------------------------------------------------------------------------------------------
+    sheets += list(extra_sheets or [])
+    sheets.append(PackageSheet(SCHEDULE_NUMBER, "MEMBER SCHEDULE OF RUNS (DRAFT)", runs_dir / manifest["schedule"],
+                               status_note="cut length only where both ends and both deductions exist"))
+    for item in manifest["runs"]:
+        note = (f"CUT LENGTH ~{item['cut_length_mm']:g}" if item["cut_length_mm"]
+                else "NO CUT LENGTH: " + "; ".join(item["waiting_on"])[:90])
+        sheets.append(PackageSheet(item["drawing_number"], f"MEMBER {item['mark']} {item['section']} (RUN {item['instance']})",
+                                   runs_dir / "sheets" / item["sheet"], status_note=note))
+    rules = [dict(rule.as_mapping(), uses="—") for rule in RULES.values()]
+    questions = issues_for_summary(issues_json)
+    package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
+                               issue_date=issue_date, rules_used=rules, questions=questions)
+    from pypdf import PdfReader
+    pages = len(PdfReader(str(package)).pages)
+    report["stages"]["package"] = {"file": package.name, "pages": pages, "drawings": len(sheets),
+                                   "status": package_status(sheets)}
+
+    # 5 report ---------------------------------------------------------------------------------------------
+    waiting = Counter()
+    for item in manifest["runs"]:
+        for reason in item["waiting_on"]:
+            waiting[reason] += 1
+    owners = Counter(q.get("owner", "") or "UNASSIGNED" for q in questions)
+    report["waiting_on_by_reason"] = dict(waiting.most_common())
+    report["runs_without_cut_length"] = [r["instance"] for r in manifest["runs"] if not r["cut_length_mm"]]
+    report["runs_with_cut_length"] = [r["instance"] for r in manifest["runs"] if r["cut_length_mm"]]
+    report["skipped_entries"] = manifest["skipped"]
+    report["questions_waiting_by_owner"] = dict(owners)
+    (out_dir / "pipeline-report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--register", required=True)
+    parser.add_argument("--classification", required=True)
+    parser.add_argument("--answers")
+    parser.add_argument("--fabricator", action="append", default=[])
+    parser.add_argument("--deductions")
+    parser.add_argument("--observations", help="JSON list of hand-written questions (title, question, entity, field, ...)")
+    parser.add_argument("--observations-source", default="package",
+                        help="source name the observations carry in issue ids; must match the prior issues file to carry answers")
+    parser.add_argument("--prior-issues", help="an earlier issues-list JSON: its answers are carried over by issue id")
+    parser.add_argument("--connection-rows", help='JSON {"bolt_rows", "weld_rows", "plate_rows"} for the connection schedules')
+    parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--project-id", default="UNSPECIFIED")
+    parser.add_argument("--package-id", default="SS-PKG-DRAFT")
+    parser.add_argument("--date", default=datetime.date.today().isoformat())
+    a = parser.parse_args()
+    load = lambda p: json.loads(Path(p).read_text())
+    report = run_pipeline(
+        load(a.register), load(a.classification), Path(a.out_dir), project_id=a.project_id,
+        package_id=a.package_id, issue_date=datetime.date.fromisoformat(a.date),
+        answers=load(a.answers) if a.answers else None, fabricators=a.fabricator,
+        deductions=load(a.deductions) if a.deductions else None,
+        observations=load(a.observations) if a.observations else None,
+        prior_issues=load(a.prior_issues) if a.prior_issues else None,
+        connection_rows=load(a.connection_rows) if a.connection_rows else None,
+        observations_source=a.observations_source,
+        extra_sheets=[_parse_extra(t) for t in a.extra_sheet])
+    s = report["stages"]
+    print(f"run sheets: {s['run_sheets']['sheets']}  with cut length: {s['run_sheets']['with_cut_length']}  "
+          f"skipped: {s['run_sheets']['skipped']}")
+    print(f"package: {s['package']['file']}  {s['package']['pages']} pages  {s['package']['status']}")
+    for reason, n in list(report["waiting_on_by_reason"].items())[:6]:
+        print(f"  {n:3d} runs waiting: {reason}")
+
+
+if __name__ == "__main__":
+    main()

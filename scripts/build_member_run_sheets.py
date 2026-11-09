@@ -1,0 +1,91 @@
+"""Build one draft member sheet per steel run, plus a member schedule, and say what each one is waiting on.
+
+    python -m scripts.build_member_run_sheets --register register.json --classification classification.json \\
+        [--deductions end-connection-deductions.json] --out-dir out/ [--project-id 38958] [--package-id SS-PKG-1]
+
+Use the files from scripts/ingest_review_answers.py (register-after-answers.json, classification-after-answers.json,
+end-connection-deductions.json) once Blair has answered.  With no --deductions the table is empty: every sheet is
+built, none has a cut length, and each says what is missing.  Nothing here assumes a deduction.
+
+Writes into --out-dir:
+  sheets/SS-MBR-<run>.pdf        one sheet per steel run
+  member-schedule-runs.pdf       the schedule of those runs (cut length where one exists)
+  member-run-sheets-manifest.json  per run: sheet, cut length status, ends, what it is waiting on; plus the skipped entries
+Every sheet and the schedule keep NOT FOR FABRICATION.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+from pathlib import Path
+
+from app.cad_engine.end_connection_deductions import empty_table, schedule_rows, table_from_mapping
+from app.cad_engine.member_run_sheets import build_run_sheets, render_run_sheets
+from app.cad_engine.shop_member_schedule import render_member_schedule
+
+
+def run(register: dict, classification: dict, deductions: dict | None, out_dir: Path, *,
+        project_id: str, package_id: str, issue_date: datetime.date) -> dict:
+    table = table_from_mapping(deductions) if deductions else empty_table()
+    sheets, skipped = build_run_sheets(register, classification, table)
+    if not sheets:
+        raise SystemExit("no steel runs with a position in the register")
+    paths = render_run_sheets(sheets, out_dir / "sheets", package_id=package_id, project_id=project_id,
+                              issue_date=issue_date)
+    members = []
+    for sheet in sheets:
+        members.append({
+            "mark": sheet.mark, "run": sheet.instance, "printed_section": sheet.section,
+            "confidence": next((e.get("confidence") for e in register["entries"]
+                                if e["instance"] == sheet.instance), None),
+            "quantity": None, "grid_length_mm": sheet.cut.grid_length_mm,
+            "grid_length_status": "SCALED_UNCONFIRMED" if sheet.cut.grid_length_mm else "NOT_ESTABLISHED",
+            "start_type": sheet.ends["start"]["type"], "end_type": sheet.ends["end"]["type"],
+        })
+    rows = schedule_rows(members, table)
+    schedule = render_member_schedule(rows, out_dir / "member-schedule-runs.pdf", package_id=package_id,
+                                      project_id=project_id, issue_date=issue_date,
+                                      drawing_number="SS-SCH-M-002")
+    manifest = {
+        "issue_date": issue_date.isoformat(), "package_id": package_id, "project_id": project_id,
+        "deductions_given": sorted(table.entries),
+        "runs": [{
+            "instance": s.instance, "mark": s.mark, "section": s.section, "drawing_number": s.drawing_number,
+            "sheet": str(p.name), "cut_length_mm": s.cut.length_mm, "cut_status": s.cut.status,
+            "grid_length_mm": s.cut.grid_length_mm, "arithmetic": s.cut.arithmetic,
+            "waiting_on": list(s.waiting_on),
+            "start": {k: s.ends["start"][k] for k in ("type", "basis", "proposed_type")},
+            "end": {k: s.ends["end"][k] for k in ("type", "basis", "proposed_type")},
+        } for s, p in zip(sheets, paths)],
+        "skipped": skipped,
+        "counts": {
+            "sheets": len(sheets), "with_cut_length": sum(1 for s in sheets if s.cut.length_mm),
+            "conflicted": sum(1 for s in sheets if s.cut.status == "CONFLICTED"),
+            "skipped": len(skipped),
+        },
+        "schedule": schedule.name,
+    }
+    (out_dir / "member-run-sheets-manifest.json").write_text(json.dumps(manifest, indent=1))
+    return manifest
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--register", required=True)
+    parser.add_argument("--classification", required=True)
+    parser.add_argument("--deductions")
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument("--project-id", default="UNSPECIFIED")
+    parser.add_argument("--package-id", default="SS-PKG-DRAFT")
+    parser.add_argument("--date", default=datetime.date.today().isoformat())
+    args = parser.parse_args()
+    manifest = run(json.load(open(args.register)), json.load(open(args.classification)),
+                   json.load(open(args.deductions)) if args.deductions else None, Path(args.out_dir),
+                   project_id=args.project_id, package_id=args.package_id,
+                   issue_date=datetime.date.fromisoformat(args.date))
+    print(json.dumps(manifest["counts"], indent=1))
+
+
+if __name__ == "__main__":
+    main()

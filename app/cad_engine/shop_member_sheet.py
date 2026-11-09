@@ -116,8 +116,15 @@ def render_shop_member_sheet(
     profile: Mapping[str, Any] | None = None,
     scaled_length: Mapping[str, Any] | None = None,
     section_resolution: Any = None,
+    ends: Mapping[str, Any] | None = None,
 ) -> Path:
-    """Render ``model`` (a member drawing model) as a shop-style A3 sheet."""
+    """Render ``model`` (a member drawing model) as a shop-style A3 sheet.
+
+    ``ends`` (optional) adds TABLE D, the two ends and the cut-length arithmetic, and S / E tags on the
+    elevation.  It is ``{"start": {...}, "end": {...}, "grid_length_mm", "cut_length_mm", "arithmetic",
+    "reason"}`` where each end has ``type``, ``basis`` and ``deduction_mm`` (any may be None).  Nothing in it
+    is used to compute anything here; it is only printed.
+    """
     length = model.length_mm if model.length_mm else None
     scaled = None if length else _valid_scaled(scaled_length)
     draw_len = length or (scaled["length_mm"] if scaled else None)
@@ -167,6 +174,9 @@ def render_shop_member_sheet(
         cv.text_c(ex + span / 2, ey - 13,
                   "(no span or grid dimension has been read for this member)", size=6)
     cv.text(ex, ey + bar_h + 3, f"{section}", size=7.5, bold=True)
+    if ends:
+        cv.text(ex - 5, ey + bar_h / 2 - 1, "S", size=7, bold=True)
+        cv.text(ex + span + 1.5, ey + bar_h / 2 - 1, "E", size=7, bold=True)
 
     # ----------------------------------------------------------------- end view
     vx, vy = 80.0, 140.0
@@ -237,6 +247,25 @@ def render_shop_member_sheet(
     if items:
         y = _table(cv, tx, y, (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), items,
                    title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)")
+
+    if ends:
+        y -= 5
+        rows_d = []
+        for label, key in (("START (S)", "start"), ("END (E)", "end")):
+            info = ends.get(key) or {}
+            ded = info.get("deduction_mm")
+            rows_d.append((label, str(info.get("type") or "NOT IDENTIFIED"),
+                           str(info.get("basis") or "—"),
+                           "NOT GIVEN YET" if ded is None else f"{ded:g} mm"))
+        grid = ends.get("grid_length_mm")
+        rows_d.append(("GRID LENGTH", f"~{grid:g} mm" if grid else "NOT READ", "SCALED_UNCONFIRMED" if grid else "—",
+                       "scaled from the plan"))
+        cut = ends.get("cut_length_mm")
+        rows_d.append(("CUT LENGTH", f"~{cut:g} mm" if cut else "NOT ESTABLISHED",
+                       "SCALED_UNCONFIRMED" if cut else "—",
+                       str(ends.get("arithmetic") or ends.get("reason") or "")))
+        y = _table(cv, tx, y, (28, 50, 36, 64), ("ITEM", "END TYPE / VALUE", "BASIS", "DEDUCTION / HOW"), rows_d,
+                   title="TABLE D — ENDS AND CUT LENGTH (GRID LENGTH LESS THE DEDUCTION AT EACH END)")
 
     # ------------------------------------------------------------------- notes
     notes = [

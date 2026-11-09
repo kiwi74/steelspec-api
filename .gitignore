@@ -6,3 +6,7 @@ __pycache__/
 .DS_Store
 .venv/
 venv/
+
+# local test renders and supabase CLI scratch
+artifacts/
+supabase/.temp/
