@@ -175,3 +175,37 @@ def test_observation_can_keep_an_earlier_issue_id():
             "options": [], "evidence": [], "affects": [], "blocking": True, "issue_id": "ISS-KEEPME"}]
     out, _ = build_issues(REGISTER, observations=obs)
     assert "ISS-KEEPME" in {i["issue_id"] for i in out["issues"]}
+
+
+def test_a_design_package_adds_plate_sheets_and_dxf_files_and_says_what_it_skipped(tmp_path):
+    from tests.test_real_world_m8_package_model_integration import _build_real
+    package = _build_real()
+    report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path, project_id="PRJ", package_id="PKG", issue_date=DATE,
+                          design_package=package)
+    parts = report["stages"]["parts"]
+    assert parts["sheets"] == parts["dxf_files"] >= 1
+    assert parts["sheets"] + len(parts["skipped"]) == len(package.parts)
+    assert all(item["reason"] for item in parts["skipped"])
+    assert len(list((tmp_path / "parts").glob("*.dxf"))) == parts["sheets"]
+    pages = PdfReader(str(tmp_path / "package.pdf")).pages
+    assert len(pages) == report["stages"]["package"]["pages"] == 3 + 1 + 1 + 2 + parts["sheets"]
+    assert report["stages"]["package"]["status"].startswith("NOT FOR FABRICATION")
+
+
+def test_without_a_design_package_the_parts_stage_says_it_was_skipped(tmp_path):
+    report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path, project_id="PRJ", package_id="PKG", issue_date=DATE)
+    assert report["stages"]["parts"].startswith("skipped")
+    assert not (tmp_path / "parts").exists()
+
+
+def test_a_shops_confirmed_hole_size_reaches_the_plate_sheets_through_the_pipeline(tmp_path):
+    from app.cad_engine import shop_library_store as lib
+    from tests.test_real_world_m8_package_model_integration import _build_real
+    store = lib.new_store()
+    lib.confirm(store, "Urban", "hole_diameter_for_bolt_mm", "M16", 20, by="Blair Ashton", on="2026-11-10",
+                fabricators=["Blair Ashton"])
+    store_path = lib.save_store(store, tmp_path / "lib.json")
+    report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path / "out", project_id="PRJ", package_id="PKG",
+                          issue_date=DATE, design_package=_build_real(), shop="Urban", library_store=store_path)
+    assert report["stages"]["parts"]["practice"].endswith("+Urban")
+    assert report["stages"]["package"]["standing_notes_sheet"] is True

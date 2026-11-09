@@ -5,7 +5,8 @@ model must carry an established LENGTH, WIDTH and THICKNESS.  Geometry only: not
 added to the part.  Outline on layer ``CUT``, holes on ``HOLES`` (true circles at the
 printed diameter), marking text on ``MARK``.  Datum (0, 0) is the detail-local datum used on
 the part sheet.  While anything is still open the file carries the sheet's issue status as
-text on layer ``STATUS``, so a cut file can not be mistaken for a released one.
+text on layer ``STATUS``, with the open fields and, when no hole is established, a line saying the
+file is a blank only; a cut file can not be mistaken for a released one.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from typing import Any
 
 import ezdxf
 
-from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _dimension, issue_status
+from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _dimension, issue_status, open_items
 
 __all__ = ["render_part_dxf"]
 
@@ -46,8 +47,15 @@ def render_part_dxf(model: Any, path: str | Path) -> Path:
                  height=height, dxfattribs={"layer": "MARK"}
                  ).set_placement((0, -2.5 * height))
     if status == BANNER_INCOMPLETE:
-        msp.add_text(status, height=height * 0.8, dxfattribs={"layer": "STATUS"}
-                     ).set_placement((0, -4.0 * height))
+        open_fields = [str(row[0]) for row in open_items(model)]
+        lines = [status]
+        if "holes" in open_fields and not tuple(model.holes):
+            lines.append("NO HOLES ARE SHOWN BECAUSE HOLES ARE NOT ESTABLISHED: THIS IS A BLANK ONLY, DO NOT CUT")
+        if open_fields:
+            lines.append("OPEN: " + ", ".join(open_fields))
+        for i, line in enumerate(lines):
+            msp.add_text(line, height=height * 0.8, dxfattribs={"layer": "STATUS"}
+                         ).set_placement((0, -(4.0 + 1.5 * i) * height))
 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)

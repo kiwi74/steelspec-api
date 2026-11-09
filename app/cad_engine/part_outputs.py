@@ -39,6 +39,7 @@ def write_part_outputs(package: Any, out_dir: str | Path, *, practice: Any,
         except ValueError as exc:
             skipped.append({"part_id": part_id, "reason": str(exc)})
             continue
-        written.append({"part_id": part_id, "pdf": pdf.name, "dxf": dxf.name,
-                        "status": issue_status(model)})
+        written.append({"part_id": part_id, "drawing_number": str(model.drawing_number), "pdf": pdf.name,
+                        "dxf": dxf.name, "status": issue_status(model),
+                        "title": f"PART {part_id} (PLATE SHEET AND CNC FILE)"})
     return {"written": written, "skipped": skipped}

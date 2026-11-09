@@ -44,3 +44,13 @@ def test_refuses_without_established_dimensions(package, tmp_path):  # noqa: F81
     model = build_part_drawing_model(package, part, practice=dp.PILOT_PROFILE)
     with pytest.raises(ValueError):
         part_dxf.render_part_dxf(model, tmp_path / "x.dxf")
+
+
+def test_a_part_with_no_established_holes_is_marked_as_a_blank_only(package, tmp_path):  # noqa: F811
+    part = _pt0014(package, hole_count=None, hole_centres_mm=None)
+    model = build_part_drawing_model(package, part, practice=dp.PILOT_PROFILE)
+    msp = ezdxf.readfile(part_dxf.render_part_dxf(model, tmp_path / "b.dxf")).modelspace()
+    texts = [t.dxf.text for t in msp.query('TEXT[layer=="STATUS"]')]
+    assert not list(msp.query("CIRCLE"))
+    assert any("BLANK ONLY, DO NOT CUT" in t for t in texts)
+    assert any(t.startswith("OPEN:") and "holes" in t for t in texts)

@@ -5,13 +5,17 @@
         [--answers answers.json --fabricator "Blair Ashton" --fabricator Blair] \\
         [--deductions end-connection-deductions.json] [--observations observations.json] \\
         [--prior-issues issues-list.json] [--connection-rows rows.json] [--observations-source NAME] \\
-        [--extra-sheet "SS-ARR-001|ARRANGEMENT PLANS|path/to.pdf"] ...
+        [--extra-sheet "SS-ARR-001|ARRANGEMENT PLANS|path/to.pdf"] ... \\
+        [--shop "Urban Fabrication" --library-store shop-library.json] [--design-package module:function]
 
 Stages (each writes into its own folder under --out-dir, and none changes an input file):
   1 ingest      only when --answers is given: applies the fabricator's answers (see scripts/ingest_review_answers.py)
   2 run sheets  one sheet per steel run plus a schedule of runs (see scripts/build_member_run_sheets.py)
   3 inputs      arrangement plan and issues list rebuilt from the register (answers on --prior-issues are carried
                 over by issue id, never created); connection schedules rebuilt from --connection-rows when given
+  3b parts      only when --design-package is given: a plate sheet (PDF, in the package) and a CNC DXF (in parts/) for
+                every part with an established length, width and thickness; the others are listed with the reason.
+                Uses the practice rules Blair agreed (R1 R2 R3 R4 R9), reading --shop's confirmed library values.
   4 package     front sheets + arrangement plan + connection schedules + --extra-sheet PDFs + run schedule + run
                 sheets -> package.pdf
   5 report      pipeline-report.json: counts per stage, what every run is waiting on, questions by owner
@@ -32,6 +36,8 @@ from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
+from app.cad_engine.detailer_practice import R1_R2_R3_R4_R9_PROFILE, with_shop_library
+from app.cad_engine.part_outputs import write_part_outputs
 from app.cad_engine.shop_library_store import load_store, standing_notes
 from app.cad_engine.shop_package_assembler import PackageSheet, assemble_package, issues_for_summary, package_status
 from scripts.build_member_run_sheets import run as build_runs
@@ -48,12 +54,21 @@ def _parse_extra(text: str) -> PackageSheet:
     return PackageSheet(number, title, Path(path), ready=False)
 
 
+def _load_factory(spec: str):
+    module, _, name = spec.partition(":")
+    if not module or not name:
+        raise SystemExit("--design-package needs MODULE:FUNCTION")
+    import importlib
+    return getattr(importlib.import_module(module), name)
+
+
 def run_pipeline(
     register: dict, classification: dict, out_dir: Path, *, project_id: str, package_id: str,
     issue_date: datetime.date, answers: dict | list | None = None, fabricators: list[str] | None = None,
     deductions: dict | None = None, observations: list | None = None, prior_issues: dict | None = None,
     connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
     shop: str | None = None, library_store: Path | None = None,
+    design_package: object | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -111,6 +126,20 @@ def run_pipeline(
 
     # 4 package --------------------------------------------------------------------------------------------
     sheets += list(extra_sheets or [])
+    # 3b plate sheets and CNC files, only when a design package is given -----------------------------------
+    if design_package is not None:
+        practice = R1_R2_R3_R4_R9_PROFILE
+        if shop and library_store:
+            practice = with_shop_library(practice, load_store(library_store), shop)
+        parts = write_part_outputs(design_package, out_dir / "parts", practice=practice, package_id=package_id,
+                                   project_id=project_id, issue_date=issue_date)
+        for item in parts["written"]:
+            sheets.append(PackageSheet(item["drawing_number"], item["title"], out_dir / "parts" / item["pdf"],
+                                       status_note=item["status"][:60]))
+        report["stages"]["parts"] = {"practice": practice.name, "sheets": len(parts["written"]),
+                                     "dxf_files": len(parts["written"]), "skipped": parts["skipped"]}
+    else:
+        report["stages"]["parts"] = "skipped: no design package given (plate sheets and DXF need one)"
     sheets.append(PackageSheet(SCHEDULE_NUMBER, "MEMBER SCHEDULE OF RUNS (DRAFT)", runs_dir / manifest["schedule"],
                                status_note="cut length only where both ends and both deductions exist"))
     for item in manifest["runs"]:
@@ -159,6 +188,8 @@ def main() -> None:
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
+    parser.add_argument("--design-package", help="MODULE:FUNCTION returning the job's design fabrication package "
+                        "(has .parts); adds a plate sheet and a DXF for every part with an established size")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--project-id", default="UNSPECIFIED")
     parser.add_argument("--package-id", default="SS-PKG-DRAFT")
@@ -175,10 +206,14 @@ def main() -> None:
         connection_rows=load(a.connection_rows) if a.connection_rows else None,
         observations_source=a.observations_source,
         extra_sheets=[_parse_extra(t) for t in a.extra_sheet],
-        shop=a.shop, library_store=Path(a.library_store) if a.library_store else None)
+        shop=a.shop, library_store=Path(a.library_store) if a.library_store else None,
+        design_package=_load_factory(a.design_package)() if a.design_package else None)
     s = report["stages"]
     print(f"run sheets: {s['run_sheets']['sheets']}  with cut length: {s['run_sheets']['with_cut_length']}  "
           f"skipped: {s['run_sheets']['skipped']}")
+    if isinstance(s["parts"], dict):
+        print(f"plate sheets: {s['parts']['sheets']}  DXF files: {s['parts']['dxf_files']}  "
+              f"parts skipped: {len(s['parts']['skipped'])}")
     print(f"package: {s['package']['file']}  {s['package']['pages']} pages  {s['package']['status']}")
     for reason, n in list(report["waiting_on_by_reason"].items())[:6]:
         print(f"  {n:3d} runs waiting: {reason}")
