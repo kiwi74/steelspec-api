@@ -107,5 +107,39 @@ def test_schedule_rows_pass_other_keys_through_and_keep_the_grid_length_visible(
     assert rows[1]["length_mm"] is None and "NOT IDENTIFIED" in rows[1]["remarks"]
 
 
-def test_end_types_match_the_ten_rows_on_the_review_pdf():
-    assert len(ed.END_TYPES) == 10 and "OTHER" in ed.END_TYPES
+def test_end_types_are_the_ten_review_pdf_rows_plus_end_plate_to_shs():
+    assert len(ed.END_TYPES) == 11 and "OTHER" in ed.END_TYPES
+
+
+def test_classification_uses_only_printed_detail_and_plan_feature_bases():
+    raw = {"ends": {
+        "B2-a": {"start": {"type": "TIMBER_FRAMING", "basis": "PRINTED_DETAIL", "evidence": "35/S401"},
+                 "end": {"type": "STEEL_BEAM_WEB_CLEAT", "basis": "PRINTED_DETAIL", "evidence": "32/S401"}},
+        "B2-b": {"start": {"type": "TIMBER_FRAMING", "basis": "INFERRED"},
+                 "end": {"type": "STEEL_BEAM_WEB_CLEAT", "basis": "INFERRED"}},
+        "X": {"start": {"type": "WALL", "basis": "PRINTED_DETAIL"}, "end": {}},
+        "Y": {"start": {"type": "BLOCK_WALL", "basis": "PLAN_FEATURE"}}}}
+    got = ed.end_types_from_mapping(raw)
+    assert got["B2-a"] == ("TIMBER_FRAMING", "STEEL_BEAM_WEB_CLEAT")
+    assert got["B2-b"] == (ed.UNKNOWN_END, ed.UNKNOWN_END)
+    assert got["X"] == (ed.UNKNOWN_END, ed.UNKNOWN_END)
+    assert got["Y"] == ("BLOCK_WALL", ed.UNKNOWN_END)
+    with pytest.raises(ed.DeductionError):
+        ed.end_types_from_mapping({})
+
+
+def test_register_members_flow_through_the_table_and_stay_unconfirmed():
+    register = {"entries": [
+        {"instance": "B2-a", "mark": "B2", "schedule_section": "200UB30", "confidence": "HIGH",
+         "scaled_length_mm": 5911, "status": "SCALED_UNCONFIRMED"},
+        {"instance": "B14", "mark": "B14", "scaled_length_mm": None, "status": "NOT_ESTABLISHED"},
+        {"instance": "Z", "mark": "Z", "scaled_length_mm": 100, "status": "SCALED_UNCONFIRMED"}]}
+    end_types = {"B2-a": ("TIMBER_FRAMING", "STEEL_BEAM_WEB_CLEAT"), "B14": (ed.UNKNOWN_END, ed.UNKNOWN_END)}
+    members = ed.members_from_register(register, end_types)
+    assert [m["run"] for m in members] == ["B2-a", "B14"]       # Z has no classification
+    empty = ed.schedule_rows(members, ed.empty_table())
+    assert all(r["length_mm"] is None for r in empty)
+    t = _table(TIMBER_FRAMING=0, STEEL_BEAM_WEB_CLEAT=10)
+    rows = ed.schedule_rows(members, t)
+    assert rows[0]["length_mm"] == 5901 and rows[0]["length_status"] == "SCALED_UNCONFIRMED"
+    assert rows[1]["length_mm"] is None

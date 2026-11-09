@@ -41,7 +41,8 @@ __all__ = [
     "DeductionError",
 ]
 
-#: The ten end types on the last page of the review PDF Blair is filling in.
+#: The ten end types on the last page of the review PDF Blair is filling in, plus one added after
+#: reading the S401 details (end plate onto an SHS face, details 26 and 38/S101).
 END_TYPES: Mapping[str, str] = {
     "COLUMN_FLANGE": "Against a column flange",
     "COLUMN_WEB": "Against a column web",
@@ -52,6 +53,7 @@ END_TYPES: Mapping[str, str] = {
     "COLUMN_TO_BASE_PLATE": "Column or leg to base plate",
     "HIP_OR_RIDGE": "Hip or ridge junction",
     "STAIR_STRINGER": "Stair stringer end",
+    "END_PLATE_TO_SHS_FACE": "End plate onto an SHS or column face (added 9 Nov 2026 from details 26 and 38/S101)",
     "OTHER": "Other (state which)",
 }
 
@@ -232,3 +234,62 @@ def schedule_rows(
 
 
 __all__.append("schedule_rows")
+
+
+#: How an end type was established.  Only the first two are used to deduct; an inferred end type
+#: is listed for the fabricator to confirm and is never deducted.
+BASIS_PRINTED_DETAIL = "PRINTED_DETAIL"   # a detail bubble on the plan names this end's connection
+BASIS_PLAN_FEATURE = "PLAN_FEATURE"       # visible on the plan itself (wall, column, member drawn)
+BASIS_INFERRED = "INFERRED"               # same mark elsewhere, or a nearby detail: not used
+USED_BASES = (BASIS_PRINTED_DETAIL, BASIS_PLAN_FEATURE)
+
+
+def end_types_from_mapping(raw: Mapping[str, Any]) -> dict[str, tuple[str, str]]:
+    """``{instance: (start_type, end_type)}`` from a classification file, using only safe bases.
+
+    Each ``ends`` entry is ``{"start": {"type", "basis", "evidence"}, "end": {...}}``.  A type whose
+    basis is not printed-detail or plan-feature, an unknown type, or a missing end gives UNKNOWN.
+    """
+    entries = raw.get("ends") if isinstance(raw, Mapping) else None
+    if not isinstance(entries, Mapping):
+        raise DeductionError("classification needs an 'ends' mapping")
+    out: dict[str, tuple[str, str]] = {}
+    for instance, pair in entries.items():
+        types = []
+        for side in ("start", "end"):
+            item = pair.get(side) if isinstance(pair, Mapping) else None
+            end_type = item.get("type") if isinstance(item, Mapping) else None
+            basis = item.get("basis") if isinstance(item, Mapping) else None
+            ok = end_type in END_TYPES and basis in USED_BASES
+            types.append(end_type if ok else UNKNOWN_END)
+        out[str(instance)] = (types[0], types[1])
+    return out
+
+
+def members_from_register(
+    register: Mapping[str, Any], end_types: Mapping[str, tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Member mappings for :func:`schedule_rows` from the position register's steel entries.
+
+    Only entries that have a classification are included.  The grid length is the register's scaled
+    length and keeps its SCALED_UNCONFIRMED status; entries with no scaled length are passed with
+    no grid length so they stay NOT ESTABLISHED.
+    """
+    members = []
+    for entry in register.get("entries", []):
+        instance = entry.get("instance")
+        if instance not in end_types:
+            continue
+        start_type, end_type = end_types[instance]
+        length = entry.get("scaled_length_mm")
+        members.append({
+            "mark": entry.get("mark"), "run": instance, "printed_section": entry.get("schedule_section"),
+            "confidence": entry.get("confidence"), "quantity": None,
+            "grid_length_mm": length, "grid_length_status": entry.get("status") if length else "NOT_ESTABLISHED",
+            "start_type": start_type, "end_type": end_type,
+        })
+    return members
+
+
+__all__ += ["BASIS_PRINTED_DETAIL", "BASIS_PLAN_FEATURE", "BASIS_INFERRED", "USED_BASES",
+            "end_types_from_mapping", "members_from_register"]
