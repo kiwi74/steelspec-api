@@ -32,6 +32,7 @@ from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
+from app.cad_engine.shop_library_store import load_store, standing_notes
 from app.cad_engine.shop_package_assembler import PackageSheet, assemble_package, issues_for_summary, package_status
 from scripts.build_member_run_sheets import run as build_runs
 from scripts.ingest_review_answers import run as ingest
@@ -118,13 +119,15 @@ def run_pipeline(
         sheets.append(PackageSheet(item["drawing_number"], f"MEMBER {item['mark']} {item['section']} (RUN {item['instance']})",
                                    runs_dir / "sheets" / item["sheet"], status_note=note))
     rules = [dict(rule.as_mapping(), uses="—") for rule in RULES.values()]
+    notes = (standing_notes(load_store(library_store), shop) if shop and library_store else [])
     questions = issues_for_summary(issues_json)
     package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
-                               issue_date=issue_date, rules_used=rules, questions=questions)
+                               issue_date=issue_date, rules_used=rules, questions=questions,
+                               standing_notes=notes, shop=shop or "")
     from pypdf import PdfReader
     pages = len(PdfReader(str(package)).pages)
     report["stages"]["package"] = {"file": package.name, "pages": pages, "drawings": len(sheets),
-                                   "status": package_status(sheets)}
+                                   "status": package_status(sheets), "standing_notes_sheet": bool(notes)}
 
     # 5 report ---------------------------------------------------------------------------------------------
     waiting = Counter()

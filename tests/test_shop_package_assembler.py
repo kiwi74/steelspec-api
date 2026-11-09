@@ -122,3 +122,53 @@ def test_issues_for_summary_keeps_only_waiting_questions():
                        {"issue_id": "ISS-3", "owner": "USER", "title": "c", "status": "REFERRED", "blocking": False}]}
     got = pa.issues_for_summary(data)
     assert [g["id"] for g in got] == ["ISS-1", "ISS-3"] and got[1]["blocking"] == "no"
+
+
+def _notes():
+    from app.cad_engine import shop_library_store as lib
+    store = lib.new_store()
+    lib.ingest_library(store, {
+        "jobs": {"a": {}, "b": {}},
+        "standing_notes_by_job": {
+            "a": {"weld": [{"text": "ALL WELDS 6 MM UNO", "sheets": 1, "of_sheets": 1}],
+                  "hole": [{"text": "ALL HOLES 14 MM UNO", "sheets": 1, "of_sheets": 1}]},
+            "b": {"weld": [{"text": "ALL WELDS 6 MM UNO", "sheets": 1, "of_sheets": 1}],
+                  "hole": [{"text": "ALL HOLES 22 MM UNO", "sheets": 1, "of_sheets": 1}]}},
+        "grades_by_job_and_family": {}})
+    lib.confirm(store, "Urban", "hole_diameter_for_bolt_mm", "M20", 20, by="Blair Ashton",
+                on="2026-11-10", fabricators=["Blair Ashton"])
+    return lib.standing_notes(store, "Urban")
+
+
+def test_standing_notes_say_confirmed_observed_or_conflicted_and_what_uses_them():
+    rows = {r["item"]: r for r in _notes()}
+    m20 = rows["HOLE DIAMETER FOR M20 BOLT (MM)"]
+    assert (m20["status"], m20["value"], m20["used_by"]) == ("CONFIRMED", "20", "R1")
+    assert "BLAIR ASHTON" not in m20["detail"] and "Blair Ashton" in m20["detail"]
+    weld = rows["FILLET WELD SIZE (MM) WHERE NONE PRINTED"]
+    assert (weld["status"], weld["value"], weld["used_by"]) == ("OBSERVED, NOT CONFIRMED", "6", "NOT USED")
+    hole = rows["DEFAULT HOLE DIAMETER NOTE (MM)"]
+    assert hole["status"] == "CONFLICTED" and hole["value"] == "NONE" and "14 (1 JOBS)" in hole["detail"]
+    assert rows["MARKING NOTE"]["status"] == "NOT ESTABLISHED"
+
+
+def test_standing_notes_sheet_is_an_extra_front_sheet_and_the_numbers_stay_right(tmp_path):
+    sheets = _sheets(tmp_path, [("SS-A", "PLATES", 1, False), ("SS-B", "SCHEDULES", 3, False)])
+    out = pa.assemble_package(sheets, tmp_path / "pkg.pdf", package_id="P", project_id="J", issue_date=DATE,
+                              standing_notes=_notes(), shop="Urban")
+    pages = _text(out)
+    assert len(pages) == 4 + 1 + 3
+    assert "SHOP STANDING NOTES" in pages[3] and "SS-STD-001" in pages[3]
+    assert "OBSERVED, NOT CONFIRMED" in pages[3] and "CONFLICTED" in pages[3]
+    assert "SS-A CONTENT PAGE 1" in pages[4]
+    for n, text in enumerate(pages, start=1):
+        assert f"PACKAGE PAGE {n} OF 8" in text
+    reg = pages[1]
+    assert "5" in reg and "6-8" in reg
+
+
+def test_without_standing_notes_the_package_is_unchanged(tmp_path):
+    sheets = _sheets(tmp_path, [("SS-A", "PLATES", 1, False)])
+    out = pa.assemble_package(sheets, tmp_path / "pkg.pdf", package_id="P", project_id="J", issue_date=DATE)
+    assert len(_text(out)) == 3 + 1
+    assert not any("SHOP STANDING NOTES" in t for t in _text(out))

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = ["SHOP_PRACTICE_KINDS", "new_store", "load_store", "save_store", "ingest_library",
-           "confirm", "reject", "lookup", "confirmed_summary"]
+           "confirm", "reject", "lookup", "confirmed_summary", "standing_notes"]
 
 SCHEMA = 1
 SHOP_PRACTICE_KINDS = (
@@ -182,3 +182,47 @@ def lookup(store: Mapping[str, Any], shop: str, kind: str, topic: str = "ALL") -
 def confirmed_summary(store: Mapping[str, Any], shop: str) -> list[dict[str, Any]]:
     return sorted(store["shops"].get(shop, {"confirmed": {}})["confirmed"].values(),
                   key=lambda r: (r["kind"], r["topic"]))
+
+
+#: (item label, kind, topic, practice rule that uses a confirmed value, or "" when shown as a note only)
+_STANDING_ITEMS = (
+    ("FILLET WELD SIZE (MM) WHERE NONE PRINTED", "weld_size_mm", "ALL", "R2"),
+    ("HOLE DIAMETER FOR M12 BOLT (MM)", "hole_diameter_for_bolt_mm", "M12", "R1"),
+    ("HOLE DIAMETER FOR M16 BOLT (MM)", "hole_diameter_for_bolt_mm", "M16", "R1"),
+    ("HOLE DIAMETER FOR M20 BOLT (MM)", "hole_diameter_for_bolt_mm", "M20", "R1"),
+    ("DEFAULT HOLE DIAMETER NOTE (MM)", "hole_diameter_mm", "ALL", ""),
+    ("NOTCH RADIUS, MINIMUM (MM)", "notch_radius_mm_min", "ALL", ""),
+    ("MARKING NOTE", "marking_note", "ALL", ""),
+    ("INSPECTION NOTE", "inspection_note", "ALL", ""),
+    ("MATERIAL NOTE", "material_note", "ALL", ""),
+    ("STEEL GRADE NOTE", "steel_grade_note", "ALL", ""),
+) + tuple((f"GRADE, {family}", "grade_by_family", family, "")
+          for family in ("PLATE", "UB", "UC", "PFC", "EA", "UA", "SHS", "RHS", "CHS"))
+
+
+def standing_notes(store: Mapping[str, Any], shop: str) -> list[dict[str, str]]:
+    """Rows for the package's shop-standing-notes sheet: what the library holds for ``shop``.
+
+    Status is one of CONFIRMED (the shop's named fabricator confirmed it), OBSERVED (seen on real jobs,
+    not confirmed by this shop), CONFLICTED (observed values disagree) or NOT_ESTABLISHED.  Only a
+    CONFIRMED value is ever used by a practice rule, and only for the items that name a rule.
+    """
+    rows = []
+    for label, kind, topic, rule in _STANDING_ITEMS:
+        got = lookup(store, shop, kind, topic)
+        used = rule if rule and got["status"] == CONFIRMED else ""
+        if got["status"] == CONFIRMED:
+            status, value = "CONFIRMED", got["value"]
+            detail = f"BY {got['confirmed_by']} ON {got['confirmed_on']}"
+        elif got["status"] == PROPOSED:
+            status, value = "OBSERVED, NOT CONFIRMED", got["value"]
+            detail = f"SEEN ON {len(got['jobs'])} JOB(S); NOT USED UNTIL {shop.upper()} CONFIRMS"
+        elif got["status"] == CONFLICTED:
+            status, value = "CONFLICTED", "NONE"
+            detail = "JOBS DISAGREE: " + "; ".join(
+                f"{a['value']} ({len(a['jobs'])} JOBS)" for a in got["alternatives"])
+        else:
+            status, value, detail = "NOT ESTABLISHED", "NONE", "NOT SEEN ON ANY JOB READ"
+        rows.append({"item": label, "value": str(value)[:70], "status": status, "detail": detail[:110],
+                     "used_by": used or ("SHOWN ONLY" if got["status"] == CONFIRMED else "NOT USED")})
+    return rows

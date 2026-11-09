@@ -109,6 +109,7 @@ def _front_matter(
     project_id: str, issue_date: datetime.date, revision: str, banner: str,
     rules_used: Sequence[Mapping[str, Any]], questions: Sequence[Mapping[str, str]],
     front_pages: int, total_pages: int,
+    standing_notes: Sequence[Mapping[str, str]] = (), shop: str = "",
 ) -> None:
     register_pages = max(1, math.ceil(len(sheets) / REGISTER_ROWS_PER_PAGE))
     cv = _Canvas(path)
@@ -120,7 +121,7 @@ def _front_matter(
     cv.text(14, 214, f"REVISION {revision}    ISSUED {issue_date.isoformat()}", size=11)
     cv.text(14, 200, f"{len(sheets)} DRAWINGS, {total_pages} PAGES INCLUDING THESE FRONT SHEETS", size=10)
     cv.text(14, 186, "CONTENTS", size=9, bold=True)
-    cv.text(14, 180, "FRONT SHEETS: COVER, DRAWING REGISTER, ASSUMPTIONS AND OPEN QUESTIONS", size=8)
+    cv.text(14, 180, f"FRONT SHEETS: COVER, DRAWING REGISTER, ASSUMPTIONS AND OPEN QUESTIONS{', SHOP STANDING NOTES' if standing_notes else ''}", size=8)
     cv.text(14, 175, "THEN EACH DRAWING IN REGISTER ORDER.  PAGE NUMBERS ARE IN THE MARGIN.", size=8)
     cv.text(14, 150, "READ BEFORE USE", size=9, bold=True)
     for i, line in enumerate((
@@ -175,6 +176,20 @@ def _front_matter(
     if len(questions) > _MAX_QUESTION_LINES:
         cv.text(14, y, f"+ {len(questions) - _MAX_QUESTION_LINES} MORE: SEE THE ISSUES LIST", size=6.5)
     cv.c.showPage()
+    # --- shop standing notes (only when a shop library was given)
+    if standing_notes:
+        _frame(cv, "SHOP STANDING NOTES", "SS-STD-001", banner, issue_date, sheet_no + 1, front_pages)
+        rows = [(n["item"], n["value"], n["status"], n["detail"], n["used_by"]) for n in standing_notes]
+        y = _table(cv, 14, 262, (78, 56, 40, 160, 28),
+                   ("ITEM", "VALUE", "STATUS", "DETAIL", "USED BY"), rows,
+                   title=f"WHAT THE SHOP LIBRARY HOLDS FOR {shop.upper() or 'THIS SHOP'}", size=6.4, line_mm=3.1)
+        for i, line in enumerate((
+                "CONFIRMED = THE SHOP'S NAMED FABRICATOR CONFIRMED IT.  IT IS STILL SHOP PRACTICE, NOT ENGINEER APPROVAL.",
+                "OBSERVED = SEEN ON REAL JOBS; IT CHANGES NOTHING IN THIS PACKAGE UNTIL THE SHOP CONFIRMS IT.",
+                "USED BY R1 / R2 = THE VALUE WAS APPLIED WHERE THE DESIGN DRAWINGS PRINT NONE AND IS MARKED ASSUMED.",
+                "SHOWN ONLY = RECORDED FOR THE READER; NO RULE APPLIES IT TO ANY DRAWING YET.")):
+            cv.text(14, y - 6 - i * 4.5, line, size=6.5)
+        cv.c.showPage()
     cv.c.save()
 
 
@@ -196,6 +211,7 @@ def assemble_package(
     sheets: Sequence[PackageSheet], out_path: str | Path, *, package_id: str, project_id: str,
     issue_date: datetime.date, revision: str = "A",
     rules_used: Sequence[Mapping[str, Any]] = (), questions: Sequence[Mapping[str, str]] = (),
+    standing_notes: Sequence[Mapping[str, str]] = (), shop: str = "",
 ) -> Path:
     """Merge ``sheets`` behind generated front sheets into one numbered PDF at ``out_path``."""
     if not sheets:
@@ -205,7 +221,7 @@ def assemble_package(
         raise PackageError("drawing numbers must be unique within a package")
     counts = [_page_count(s) for s in sheets]
     register_pages = max(1, math.ceil(len(sheets) / REGISTER_ROWS_PER_PAGE))
-    front_pages = 2 + register_pages
+    front_pages = 2 + register_pages + (1 if standing_notes else 0)
     starts, cursor = [], front_pages + 1
     for count in counts:
         starts.append(cursor)
@@ -217,7 +233,7 @@ def assemble_package(
         _front_matter(front, sheets, starts, package_id=package_id, project_id=project_id,
                       issue_date=issue_date, revision=revision, banner=banner,
                       rules_used=rules_used, questions=questions, front_pages=front_pages,
-                      total_pages=total)
+                      total_pages=total, standing_notes=standing_notes, shop=shop)
         writer = PdfWriter()
         for source in [front] + [Path(s.path) for s in sheets]:
             for page in PdfReader(str(source)).pages:
