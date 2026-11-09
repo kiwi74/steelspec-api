@@ -7,6 +7,7 @@ filled in.  Returns a manifest the caller can print or store.
 from __future__ import annotations
 
 import datetime
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ def _safe(name: str) -> str:
 
 def write_part_outputs(package: Any, out_dir: str | Path, *, practice: Any,
                        package_id: str, project_id: str,
-                       issue_date: datetime.date) -> dict[str, Any]:
+                       issue_date: datetime.date, general_notes: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     written: list[dict[str, str]] = []
@@ -34,7 +35,8 @@ def write_part_outputs(package: Any, out_dir: str | Path, *, practice: Any,
             model = build_part_drawing_model(package, part, practice=practice)
             stem = _safe(part_id)
             pdf = render_shop_part_sheet(model, out / f"{stem}.pdf", package_id=package_id,
-                                         project_id=project_id, issue_date=issue_date)
+                                         project_id=project_id, issue_date=issue_date,
+                                         general_notes=general_notes)
             dxf = render_part_dxf(model, out / f"{stem}.dxf")
         except ValueError as exc:
             skipped.append({"part_id": part_id, "reason": str(exc)})

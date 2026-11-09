@@ -37,6 +37,8 @@ from app.cad_engine.end_connection_deductions import (
 from app.cad_engine.end_type_proposer import section_family
 from app.cad_engine.shop_member_sheet import render_shop_member_sheet
 
+from app.cad_engine.bolt_list import bolts_at_ends  # noqa: E402
+
 __all__ = ["RunSheet", "build_run_sheets", "render_run_sheets", "safe_name"]
 
 _DEFAULT_TOLERANCE_MM = 60.0
@@ -55,6 +57,7 @@ class RunSheet:
     ends: Mapping[str, Mapping[str, Any]]
     notes: tuple[str, ...]
     waiting_on: tuple[str, ...]
+    end_bolts: tuple[Mapping[str, str], ...] = ()
 
 
 def safe_name(instance: str) -> str:
@@ -88,7 +91,7 @@ def _end_info(classification: Mapping[str, Any], instance: str, side: str) -> di
 
 def build_run_sheets(
     register: Mapping[str, Any], classification: Mapping[str, Any], table: DeductionTable,
-    *, drawing_prefix: str = "SS-MBR", revision: str = "A",
+    *, drawing_prefix: str = "SS-MBR", revision: str = "A", bolt_rows: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[RunSheet], list[dict[str, str]]]:
     """``(sheets, skipped)``: one RunSheet per steel run, and why each other entry got none."""
     sheets: list[RunSheet] = []
@@ -146,8 +149,11 @@ def build_run_sheets(
         block("RUN_GRADE_QTY", "grade / quantity",
               "Grade, quantity and fabrication mark are not read for this run.",
               "Take from the schedule notes or the fabricator.", "NOT_ESTABLISHED")
+        end_bolts = tuple(bolts_at_ends({"start": start, "end": end}, bolt_rows, unknown=UNKNOWN_END))
         block("RUN_BOLTS_WELDS", "bolts and welds",
-              "Bolt groups, holes and welds at the ends are not read for this run.",
+              ("Welds at the ends are not read for this run; a bolt group is shown only for an end whose printed detail is "
+               "known (TABLE E)." if end_bolts else
+               "Bolt groups, holes and welds at the ends are not read for this run."),
               "Read from the connection details once the end types are named.", "NOT_ESTABLISHED")
         profile = _section_profile(str(section))[0]
         grid_note = (f"GRID LENGTH ~{length:g} (SCALED FROM {entry.get('sheet')}, NOT PRINTED)"
@@ -171,7 +177,8 @@ def build_run_sheets(
         sheets.append(RunSheet(
             instance=instance, mark=mark, section=str(section), sheet=str(entry.get("sheet")),
             drawing_number=number, model=model, cut=cut, scaled_length=scaled,
-            ends={"start": start, "end": end}, notes=tuple(notes), waiting_on=tuple(waiting)))
+            ends={"start": start, "end": end}, notes=tuple(notes), waiting_on=tuple(waiting),
+            end_bolts=end_bolts))
     return sheets, skipped
 
 
@@ -198,5 +205,5 @@ def render_run_sheets(
         paths.append(render_shop_member_sheet(
             run.model, out / f"{run.drawing_number}.pdf", package_id=package_id,
             project_id=project_id, issue_date=issue_date, general_notes=notes, profile=profile,
-            scaled_length=run.scaled_length, section_resolution=resolution, ends=ends))
+            scaled_length=run.scaled_length, section_resolution=resolution, ends=ends, end_bolts=run.end_bolts))
     return paths

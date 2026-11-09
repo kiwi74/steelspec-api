@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _RED, _Canvas, _table
+from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _RED, _Canvas, _table, _wrap
 
 __all__ = ["render_member_schedule", "schedule_status", "ROWS_PER_PAGE"]
 
@@ -117,8 +117,9 @@ def render_member_schedule(
                 cv.text(14, y, f"{index}. {note}", size=6.2)
                 y -= 3.4
             for index, note in enumerate(notes, start=4):
-                cv.text(14, y, f"{index}. {note}", size=6.2)
-                y -= 3.4
+                for line in _wrap(f"{index}. {note}", "Helvetica", 6.2, 385):
+                    cv.text(14, y, line, size=6.2)
+                    y -= 3.4
         if page_no < len(pages):
             cv.c.showPage()
     cv.save()

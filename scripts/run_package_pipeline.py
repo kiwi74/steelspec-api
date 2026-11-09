@@ -34,11 +34,12 @@ from pathlib import Path
 
 from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
+from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
 from app.cad_engine.detailer_practice import R1_R2_R3_R4_R9_PROFILE, with_shop_library
 from app.cad_engine.part_outputs import write_part_outputs
-from app.cad_engine.shop_library_store import load_store, standing_notes
+from app.cad_engine.shop_library_store import drawing_notes, load_store, standing_notes
 from app.cad_engine.shop_package_assembler import PackageSheet, assemble_package, issues_for_summary, package_status
 from scripts.build_member_run_sheets import run as build_runs
 from scripts.ingest_review_answers import run as ingest
@@ -93,10 +94,15 @@ def run_pipeline(
     else:
         report["stages"]["ingest"] = "skipped: no answers file given"
 
+    # shop standards printed in the general notes of every drawing (confirmed values only) ------------------
+    note_lines = tuple(drawing_notes(load_store(library_store), shop)) if shop and library_store else ()
+    part_notes = [(text, "SS-STD-001") for text in note_lines]
+
     # 2 run sheets -----------------------------------------------------------------------------------------
     runs_dir = out_dir / "run-sheets"
     manifest = build_runs(register, classification, deductions, runs_dir, project_id=project_id,
-                          package_id=package_id, issue_date=issue_date)
+                          package_id=package_id, issue_date=issue_date, notes=note_lines,
+                          bolt_rows=tuple((connection_rows or {}).get("bolt_rows", [])))
     report["stages"]["run_sheets"] = manifest["counts"] | {"deductions_given": manifest["deductions_given"]}
 
     # 3 inputs rebuilt from the register -------------------------------------------------------------------
@@ -105,7 +111,7 @@ def run_pipeline(
     sheets: list[PackageSheet] = []
     plan_sheets, undrawn = arrangement_sheets_from_register(register)
     if plan_sheets:
-        notes = [f"NOT DRAWN: {u}." for u in undrawn] + ["TIMBER MEMBERS ARE NOT DRAWN ON THESE PLANS."]
+        notes = [f"NOT DRAWN: {u}." for u in undrawn] + ["TIMBER MEMBERS ARE NOT DRAWN ON THESE PLANS."] + list(note_lines)
         plan = render_arrangement_plan(plan_sheets, register["grid_mm_from_A_and_1"], inputs_dir / "arrangement-plan.pdf",
                                        package_id=package_id, project_id=project_id, issue_date=issue_date, notes=notes)
         sheets.append(PackageSheet("SS-GA-001", "MEMBER ARRANGEMENT PLANS (DRAFT, SCALED)", plan,
@@ -114,9 +120,19 @@ def run_pipeline(
         conn = render_connection_schedules(
             inputs_dir / "connection-schedules.pdf", bolt_rows=connection_rows.get("bolt_rows", []),
             weld_rows=connection_rows.get("weld_rows", []), plate_rows=connection_rows.get("plate_rows", []),
-            package_id=package_id, project_id=project_id, issue_date=issue_date)
+            package_id=package_id, project_id=project_id, issue_date=issue_date, notes=note_lines)
         sheets.append(PackageSheet("SS-SCH-C-001", "CONNECTION SCHEDULES: PLATES, BOLTS, WELDS (DRAFT)", conn,
                                    status_note="rebuilt from the connection rows given"))
+        if connection_rows.get("bolt_rows"):
+            end_rows = [dict(b, run=run["instance"]) for run in manifest["runs"] for b in run["end_bolts"]]
+            ends_total = 2 * len(manifest["runs"])
+            with_bolts = len({(b["run"], b["side"]) for b in end_rows})
+            bolts = render_bolt_list(inputs_dir / "bolt-list.pdf", bolt_rows=connection_rows["bolt_rows"],
+                                     end_rows=end_rows, ends_without_detail=ends_total - with_bolts,
+                                     package_id=package_id, project_id=project_id, issue_date=issue_date)
+            sheets.append(PackageSheet(BOLT_LIST_NUMBER, "BOLT LIST: BY SIZE AND GRADE, AND AT EACH MEMBER END (DRAFT)", bolts,
+                                       status_note=f"{with_bolts} of {ends_total} member ends have a printed bolt detail"))
+            report.setdefault("bolt_list", {"member_ends_with_bolts": with_bolts, "member_ends": ends_total})
     issues_json, issues_info = build_issues(register, observations=observations or [], run_manifest=manifest,
                                             prior_issues=prior_issues, observations_source=observations_source)
     (inputs_dir / "issues-list.json").write_text(json.dumps(issues_json, indent=1, ensure_ascii=False))
@@ -132,7 +148,7 @@ def run_pipeline(
         if shop and library_store:
             practice = with_shop_library(practice, load_store(library_store), shop)
         parts = write_part_outputs(design_package, out_dir / "parts", practice=practice, package_id=package_id,
-                                   project_id=project_id, issue_date=issue_date)
+                                   project_id=project_id, issue_date=issue_date, general_notes=part_notes)
         for item in parts["written"]:
             sheets.append(PackageSheet(item["drawing_number"], item["title"], out_dir / "parts" / item["pdf"],
                                        status_note=item["status"][:60]))
@@ -156,7 +172,8 @@ def run_pipeline(
     from pypdf import PdfReader
     pages = len(PdfReader(str(package)).pages)
     report["stages"]["package"] = {"file": package.name, "pages": pages, "drawings": len(sheets),
-                                   "status": package_status(sheets), "standing_notes_sheet": bool(notes)}
+                                   "status": package_status(sheets), "standing_notes_sheet": bool(notes),
+                                   "drawing_note_lines": len(note_lines)}
 
     # 5 report ---------------------------------------------------------------------------------------------
     waiting = Counter()

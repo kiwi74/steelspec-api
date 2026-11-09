@@ -26,13 +26,14 @@ from app.cad_engine.shop_member_schedule import render_member_schedule
 
 
 def run(register: dict, classification: dict, deductions: dict | None, out_dir: Path, *,
-        project_id: str, package_id: str, issue_date: datetime.date) -> dict:
+        project_id: str, package_id: str, issue_date: datetime.date, notes: tuple[str, ...] = (),
+        bolt_rows: tuple = ()) -> dict:
     table = table_from_mapping(deductions) if deductions else empty_table()
-    sheets, skipped = build_run_sheets(register, classification, table)
+    sheets, skipped = build_run_sheets(register, classification, table, bolt_rows=bolt_rows)
     if not sheets:
         raise SystemExit("no steel runs with a position in the register")
     paths = render_run_sheets(sheets, out_dir / "sheets", package_id=package_id, project_id=project_id,
-                              issue_date=issue_date)
+                              issue_date=issue_date, general_notes=[(text, "SS-STD-001") for text in notes])
     members = []
     for sheet in sheets:
         members.append({
@@ -46,7 +47,7 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
     rows = schedule_rows(members, table)
     schedule = render_member_schedule(rows, out_dir / "member-schedule-runs.pdf", package_id=package_id,
                                       project_id=project_id, issue_date=issue_date,
-                                      drawing_number="SS-SCH-M-002")
+                                      drawing_number="SS-SCH-M-002", notes=notes)
     manifest = {
         "issue_date": issue_date.isoformat(), "package_id": package_id, "project_id": project_id,
         "deductions_given": sorted(table.entries),
@@ -54,7 +55,7 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
             "instance": s.instance, "mark": s.mark, "section": s.section, "drawing_number": s.drawing_number,
             "sheet": str(p.name), "cut_length_mm": s.cut.length_mm, "cut_status": s.cut.status,
             "grid_length_mm": s.cut.grid_length_mm, "arithmetic": s.cut.arithmetic,
-            "waiting_on": list(s.waiting_on),
+            "waiting_on": list(s.waiting_on), "end_bolts": [dict(b) for b in s.end_bolts],
             "start": {k: s.ends["start"][k] for k in ("type", "basis", "proposed_type")},
             "end": {k: s.ends["end"][k] for k in ("type", "basis", "proposed_type")},
         } for s, p in zip(sheets, paths)],

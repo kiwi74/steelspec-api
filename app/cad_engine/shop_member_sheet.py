@@ -117,6 +117,7 @@ def render_shop_member_sheet(
     scaled_length: Mapping[str, Any] | None = None,
     section_resolution: Any = None,
     ends: Mapping[str, Any] | None = None,
+    end_bolts: Sequence[Mapping[str, str]] = (),
 ) -> Path:
     """Render ``model`` (a member drawing model) as a shop-style A3 sheet.
 
@@ -266,6 +267,12 @@ def render_shop_member_sheet(
                        str(ends.get("arithmetic") or ends.get("reason") or "")))
         y = _table(cv, tx, y, (28, 50, 36, 64), ("ITEM", "END TYPE / VALUE", "BASIS", "DEDUCTION / HOW"), rows_d,
                    title="TABLE D — ENDS AND CUT LENGTH (GRID LENGTH LESS THE DEDUCTION AT EACH END)")
+
+    if end_bolts:
+        y -= 5
+        y = _table(cv, tx, y, (16, 38, 20, 62, 42), ("END", "END TYPE", "DETAIL", "BOLT GROUP AS PRINTED", "HOLE (MM)"),
+                   [(b["side"], b["end_type"], b["detail"], b["group"], b["hole"]) for b in end_bolts],
+                   title="TABLE E — BOLTS AT THE ENDS (FROM THE PRINTED DETAIL AT EACH END; LENGTH NOT ESTABLISHED)")
 
     # ------------------------------------------------------------------- notes
     notes = [

@@ -200,6 +200,33 @@ _STANDING_ITEMS = (
           for family in ("PLATE", "UB", "UC", "PFC", "EA", "UA", "SHS", "RHS", "CHS"))
 
 
+def drawing_notes(store: Mapping[str, Any], shop: str, *, limit: int = 380) -> list[str]:
+    """Short note lines for the GENERAL NOTES of every individual drawing.
+
+    Only CONFIRMED values are printed (with who confirmed them and when); everything else is left to the front
+    sheet SS-STD-001.  When nothing is confirmed the line says so, so a reader never has to guess whether the
+    shop's standards were applied.  The lines are shop practice, never engineer approval.
+    """
+    rows = standing_notes(store, shop)
+    name = shop.upper() or "THIS SHOP"
+    confirmed = [r for r in rows if r["status"] == "CONFIRMED"]
+    if not confirmed:
+        return [f"NO SHOP STANDARDS ARE CONFIRMED FOR {name}: SEE SS-STD-001 FOR WHAT HAS BEEN SEEN ON OTHER JOBS."]
+    by_who: dict[str, list[str]] = {}
+    for r in confirmed:
+        by_who.setdefault(r["detail"], []).append(f"{r['item']}: {r['value']}")
+    lines = []
+    for who, items in by_who.items():
+        text = f"SHOP STANDARDS FOR {name}, CONFIRMED {who} (SHOP PRACTICE, NOT ENGINEER APPROVAL): " + "; ".join(items) + "."
+        if len(text) > limit:
+            text = text[:limit].rsplit(";", 1)[0] + "; MORE ON SS-STD-001."
+        lines.append(text)
+    rest = len(rows) - len(confirmed)
+    if rest:
+        lines.append(f"{rest} OTHER SHOP STANDARDS ARE NOT CONFIRMED: SEE SS-STD-001.")
+    return lines
+
+
 def standing_notes(store: Mapping[str, Any], shop: str) -> list[dict[str, str]]:
     """Rows for the package's shop-standing-notes sheet: what the library holds for ``shop``.
 

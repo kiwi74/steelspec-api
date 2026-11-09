@@ -27,7 +27,7 @@ from typing import Any
 from reportlab.lib import colors
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
-from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _GREY, _RED, _Canvas
+from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _GREY, _RED, _Canvas, _wrap
 
 __all__ = ["render_arrangement_plan"]
 
@@ -170,10 +170,13 @@ def render_arrangement_plan(
                 f"THIS SHEET: {len(drawn)} RUNS DRAWN, {low_count} LOW CONFIDENCE.  POSITIONS "
                 f"ARE CENTRELINE AS DRAWN; THE END BASIS FOR CUT LENGTH (GRID CENTRELINE, "
                 f"COLUMN FACE OR CONNECTION POINT) IS NOT SETTLED.", size=6.2)
+        note_y = legend_y - 23
         for index, note in enumerate((
                 f"PACKAGE {package_id}, {project_id}.  NOT ALL MEMBERS HAVE BEEN READ; A MEMBER "
                 f"NOT DRAWN HERE IS NOT YET READ, NOT ABSENT.",) + tuple(notes)):
-            cv.text(14, legend_y - 23 - index * 3.4, f"{index + 1}. {note}", size=6.2)
+            for line in _wrap(f"{index + 1}. {note}", "Helvetica", 6.2, 385):
+                cv.text(14, note_y, line, size=6.2)
+                note_y -= 3.4
         if page_no < len(prepared):
             cv.c.showPage()
     cv.save()

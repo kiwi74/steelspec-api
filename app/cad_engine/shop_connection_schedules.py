@@ -37,6 +37,7 @@ from app.cad_engine.shop_part_sheet import (
     _RED,
     _Canvas,
     _table,
+    _wrap,
     plate_mass_kg,
 )
 
@@ -184,7 +185,7 @@ def render_connection_schedules(
     path: str | Path, *, bolt_rows: Sequence[Mapping[str, Any]],
     weld_rows: Sequence[Mapping[str, Any]], plate_rows: Sequence[Mapping[str, Any]],
     package_id: str, project_id: str, issue_date: datetime.date,
-    drawing_number: str = "SS-SCH-C-001", revision: str = "A",
+    drawing_number: str = "SS-SCH-C-001", revision: str = "A", notes: Sequence[str] = (),
 ) -> Path:
     """Render the plate list, bolt schedule and weld schedule, paginated per table."""
     if not (bolt_rows or weld_rows or plate_rows):
@@ -225,9 +226,10 @@ def render_connection_schedules(
                 "ASSUMED R4 IS 8.8/S WHERE NONE IS PRINTED: CONFIRM BOTH AT ENGINEER APPROVAL.",
                 "A WELD SIZE MARKED ASSUMED R2 IS THE S001 DEFAULT 6 MM CONTINUOUS FILLET WHERE A FILLET WELD "
                 "PRINTS NO SIZE; R3 DESCRIBES 8.8 BOLTS AS HIGH-STRENGTH TO AS 1252: CONFIRM AT ENGINEER APPROVAL.",
-                f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED."), start=1):
-            cv.text(14, y, f"{n}. {note}", size=6.2)
-            y -= 3.4
+                f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED.", *notes), start=1):
+            for line in _wrap(f"{n}. {note}", "Helvetica", 6.2, 385):
+                cv.text(14, y, line, size=6.2)
+                y -= 3.4
         if index < len(pages):
             cv.c.showPage()
     cv.save()
