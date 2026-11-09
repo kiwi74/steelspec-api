@@ -181,3 +181,35 @@ def test_engineer_referral_and_practice_settings_and_followups():
 def test_unknown_question_is_warned_not_applied():
     result = ingest_answers([doc("zzz", "YES")], ROLES)
     assert "unknown question id" in result.warnings[0]
+
+
+def test_a_later_answer_from_a_non_fabricator_cannot_hide_a_fabricators_answer():
+    blair = doc("rule-e1", "YES", by="Blair Ashton", at="2026-11-10T01:00:00Z")
+    chad = doc("rule-e1", "NO", by="Chad Sunde", at="2026-11-10T09:00:00Z")
+    for order in ([blair, chad], [chad, blair]):
+        dropped = []
+        kept = answers_from_export(order, ROLES, dropped)
+        assert [d["by"] for d in kept] == ["Blair Ashton"]
+        assert dropped == [{"qid": "rule-e1", "by": "Chad Sunde",
+                            "reason": "SUPERSEDED: ANOTHER ANSWER TO THIS QUESTION TAKES PRECEDENCE"}]
+        assert "E1" in ingest_answers(kept, ROLES).rule_confirmations
+
+
+def test_between_two_fabricator_answers_the_later_one_still_wins_and_without_roles_nothing_changes():
+    early = doc("rule-e1", "NO", at="2026-11-10T01:00:00Z")
+    late = doc("rule-e1", "YES", at="2026-11-10T02:00:00Z")
+    assert answers_from_export([late, early], ROLES)[0]["choice"] == "YES"
+    chad_late = doc("rule-e1", "NO", by="Chad Sunde", at="2026-11-10T09:00:00Z")
+    assert answers_from_export([early, chad_late])[0]["by"] == "Chad Sunde"  # old behaviour without roles
+
+
+def test_the_ingest_script_lists_the_superseded_answer_and_still_applies_the_fabricators(tmp_path):
+    from scripts.ingest_review_answers import run
+    answers = [doc("lib-weld", "YES", at="2026-11-10T01:00:00Z"),
+               doc("lib-weld", "DIFFERENT", by="Chad Sunde", at="2026-11-10T09:00:00Z", values={"mm": 12})]
+    store = tmp_path / "s.json"
+    summary = run(answers, register(), {}, ["Blair Ashton"], tmp_path / "out", shop="Urban", library_store=store)
+    assert summary["library"] == {"confirmed": 1, "refused": 0}
+    assert summary["counts"]["ignored"] == 1
+    ignored = __import__("json").loads((tmp_path / "out" / "review-ingest-result.json").read_text())["ignored"]
+    assert ignored[0]["by"] == "Chad Sunde"

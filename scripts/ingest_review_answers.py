@@ -39,7 +39,11 @@ from app.cad_engine.shop_issues_list import RoleList
 def run(answers_raw, register, classification, fabricators, out_dir: Path, *, shop: str | None = None,
         library_store: Path | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = ingest_answers(answers_from_export(answers_raw), RoleList.of(*fabricators))
+    roles = RoleList.of(*fabricators)
+    superseded: list[dict] = []
+    result = ingest_answers(answers_from_export(answers_raw, roles, superseded), roles)
+    result.ignored.extend(superseded)
+    result.counts["ignored"] = len(result.ignored)
     updated = apply_position_actions(register, result.position_actions)
     merged = build_classification(register, classification, result)
     table = table_from_mapping(result.deduction_table) if result.deduction_table else empty_table()

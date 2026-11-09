@@ -137,10 +137,14 @@ class IngestResult:
 
 # ---------------------------------------------------------------------------------------------- reading
 
-def answers_from_export(raw: Any) -> list[dict[str, Any]]:
+def answers_from_export(raw: Any, roles: RoleList | None = None,
+                        superseded: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Answer documents from the page's copy-export, a list of documents, or a ``{"docs": [...]}`` listing.
 
-    Withdrawn answers are dropped.  Where a question appears twice the later ``at`` wins.
+    Withdrawn answers are dropped.  Where a question appears twice the later ``at`` wins, except that
+    when ``roles`` is given an answer from a person on the fabricator list always beats one from anyone
+    else, so a later tap by somebody who is not a fabricator can never hide a fabricator's answer.
+    Answers dropped for appearing twice are appended to ``superseded`` when that list is passed.
     """
     items: Sequence[Any]
     if isinstance(raw, Mapping):
@@ -149,6 +153,11 @@ def answers_from_export(raw: Any) -> list[dict[str, Any]]:
         items = raw
     else:
         raise ValueError("answers must be an export object or a list of answer documents")
+
+    def rank(doc: Mapping[str, Any]) -> tuple[int, str]:
+        trusted = 1 if roles is None or roles.is_fabricator(str(doc.get("by") or "")) else 0
+        return (trusted, str(doc.get("at") or ""))
+
     latest: dict[str, dict[str, Any]] = {}
     for item in items:
         doc = item.get("data") if isinstance(item, Mapping) and isinstance(item.get("data"), Mapping) else item
@@ -159,8 +168,14 @@ def answers_from_export(raw: Any) -> list[dict[str, Any]]:
             continue
         doc = dict(doc)
         doc["qid"] = str(qid)
-        if qid not in latest or str(doc.get("at") or "") >= str(latest[qid].get("at") or ""):
+        if qid not in latest or rank(doc) >= rank(latest[qid]):
+            loser = latest.get(qid)
             latest[qid] = doc
+        else:
+            loser = doc
+        if loser is not None and superseded is not None:
+            superseded.append({"qid": str(qid), "by": str(loser.get("by") or "").strip(),
+                               "reason": "SUPERSEDED: ANOTHER ANSWER TO THIS QUESTION TAKES PRECEDENCE"})
     return list(latest.values())
 
 
