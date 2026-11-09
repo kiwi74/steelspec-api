@@ -43,7 +43,7 @@ def test_exact_designation_is_not_an_assumption():
 
 
 def test_local_catalogue_key_is_offered_where_it_differs():
-    assert sd.resolve_section_designation("200PFC", P).catalogue_key == "200PFC"
+    assert sd.resolve_section_designation("200PFC", P).catalogue_key == "200X75PFC"
     assert sd.resolve_section_designation("230PFC", P).catalogue_key == "230X75PFC"
     assert sd.resolve_section_designation("200UB30", P).catalogue_key == "200UB29.8"
 
@@ -62,7 +62,8 @@ def test_pfc_with_explicit_width_must_match():
 @pytest.mark.parametrize("printed", [
     "200UB40",         # no checked 200UB rounds to 40
     "200UB29.9",       # decimal that is not a published designation
-    "250UC73",         # UC is outside the checked table
+    "250UC72",         # no checked 250UC rounds to 72
+    "200UC46",         # 200UC is not in the checked table
     "250x250x8 SHS", "75x5 SHS", "89x6 SHS",
     "2/190x45 SG8",    # timber
     "300PFC",          # depth not in the checked table
@@ -93,3 +94,11 @@ def test_rule_is_unreviewed_until_blair_signs_off():
 def test_mapping_is_json_serialisable():
     import json
     json.dumps(sd.resolve_section_designation("200UB30", P).as_mapping())
+
+
+def test_uc_shorthand_resolves_only_to_the_checked_uc():
+    r = sd.resolve_section_designation("250UC73", P)
+    assert r.status == sd.STATUS_ASSUMED and r.resolved == "250UC72.9" and r.rule_id == "R11"
+    assert sd.resolve_section_designation("250UC72.9", P).status == sd.STATUS_EXACT
+    # a UB shorthand never lands on a UC entry and vice versa
+    assert sd.resolve_section_designation("250UB73", P).resolved is None

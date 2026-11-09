@@ -46,7 +46,7 @@ R11 = PracticeRule(
     rule_id="R11",
     title="Section designation shorthand",
     citation=("AS/NZS 3679.1 designations as listed in InfraBuild 'Hot Rolled and Structural "
-              "Steel Products' 9th ed. 2019 (UB and PFC tables)"),
+              "Steel Products' 9th ed. 2019 (UB, UC and PFC tables)"),
 )
 
 PRACTICE_PROFILE_R11 = PracticeProfile("r2-designation", frozenset({"R11"}))
@@ -57,7 +57,7 @@ STATUS_UNRESOLVED = "UNRESOLVED"
 
 @dataclasses.dataclass(frozen=True)
 class _Entry:
-    family: str          # "UB" or "PFC"
+    family: str          # "UB", "UC" or "PFC"
     depth: int           # serial depth number used in the designation
     mass: float | None   # kg/m for UB; None for PFC (one size per depth here)
     designation: str     # canonical designation (the form the intake contract accepts)
@@ -69,7 +69,8 @@ SERIES: tuple[_Entry, ...] = (
     _Entry("UB", 150, 18.0, "150UB18.0"),
     _Entry("UB", 200, 29.8, "200UB29.8"),
     _Entry("UB", 250, 31.4, "250UB31.4"),
-    _Entry("PFC", 200, None, "200X75PFC", local_key="200PFC"),
+    _Entry("UC", 250, 72.9, "250UC72.9"),
+    _Entry("PFC", 200, None, "200X75PFC"),
     _Entry("PFC", 230, None, "230X75PFC"),
     _Entry("PFC", 250, None, "250X90PFC"),
 )
@@ -138,26 +139,22 @@ def resolve_section_designation(
     m = _UB_RE.match(text)
     if m:
         depth, family, mass_text = int(m.group(1)), m.group(2), m.group(3)
-        if family != "UB":
-            return DesignationResolution(
-                printed, None, STATUS_UNRESOLVED,
-                f"no {family} designations are in SteelSpec's checked series table")
         if "." in mass_text:
             return DesignationResolution(
                 printed, None, STATUS_UNRESOLVED,
-                f"{printed} is not a published {depth}UB designation in the checked table")
+                f"{printed} is not a published {depth}{family} designation in the checked table")
         wanted = int(mass_text)
         hits = [e for e in SERIES
-                if e.family == "UB" and e.depth == depth and e.mass is not None
+                if e.family == family and e.depth == depth and e.mass is not None
                 and int(e.mass + 0.5) == wanted]
         if len(hits) == 1:
             return _assumed(printed, hits[0],
                             f"{wanted} kg/m shorthand matches only {hits[0].designation} of "
-                            f"the {depth}UB entries checked")
+                            f"the {depth}{family} entries checked")
         return DesignationResolution(
             printed, None, STATUS_UNRESOLVED,
-            f"{len(hits)} checked {depth}UB entries round to {wanted} kg/m"
-            if hits else f"no checked {depth}UB entry rounds to {wanted} kg/m")
+            f"{len(hits)} checked {depth}{family} entries round to {wanted} kg/m"
+            if hits else f"no checked {depth}{family} entry rounds to {wanted} kg/m")
 
     m = _PFC_RE.match(text)
     if m:

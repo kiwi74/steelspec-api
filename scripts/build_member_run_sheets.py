@@ -22,14 +22,21 @@ from pathlib import Path
 
 from app.cad_engine.end_connection_deductions import empty_table, schedule_rows, table_from_mapping
 from app.cad_engine.member_run_sheets import build_run_sheets, render_run_sheets
+from app.cad_engine.section_designation_practice import PRACTICE_PROFILE_R11
 from app.cad_engine.shop_member_schedule import render_member_schedule
+from app.engineering_data.published_section_rows import published_catalogue
 
 
 def run(register: dict, classification: dict, deductions: dict | None, out_dir: Path, *,
         project_id: str, package_id: str, issue_date: datetime.date, notes: tuple[str, ...] = (),
-        bolt_rows: tuple = ()) -> dict:
+        bolt_rows: tuple = (), section_catalogue=None, practice=PRACTICE_PROFILE_R11) -> dict:
+    """``section_catalogue`` defaults to the local catalogue plus the admitted published rows; ``practice``
+    defaults to R11 (designation shorthand, flagged). Pass ``practice=None`` for the old behaviour."""
     table = table_from_mapping(deductions) if deductions else empty_table()
-    sheets, skipped = build_run_sheets(register, classification, table, bolt_rows=bolt_rows)
+    if section_catalogue is None:
+        section_catalogue = published_catalogue()
+    sheets, skipped = build_run_sheets(register, classification, table, bolt_rows=bolt_rows,
+                                       catalogue=section_catalogue, practice=practice)
     if not sheets:
         raise SystemExit("no steel runs with a position in the register")
     paths = render_run_sheets(sheets, out_dir / "sheets", package_id=package_id, project_id=project_id,
@@ -56,6 +63,10 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
             "sheet": str(p.name), "cut_length_mm": s.cut.length_mm, "cut_status": s.cut.status,
             "grid_length_mm": s.cut.grid_length_mm, "arithmetic": s.cut.arithmetic,
             "waiting_on": list(s.waiting_on), "end_bolts": [dict(b) for b in s.end_bolts],
+            "end_view": ({"drawn": True, "shape": s.profile.get("shape"),
+                          "read_as": getattr(s.resolution, "resolved", None),
+                          "rule": getattr(s.resolution, "rule_id", None)}
+                         if s.profile else {"drawn": False}),
             "start": {k: s.ends["start"][k] for k in ("type", "basis", "proposed_type")},
             "end": {k: s.ends["end"][k] for k in ("type", "basis", "proposed_type")},
         } for s, p in zip(sheets, paths)],
@@ -64,6 +75,7 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
             "sheets": len(sheets), "with_cut_length": sum(1 for s in sheets if s.cut.length_mm),
             "conflicted": sum(1 for s in sheets if s.cut.status == "CONFLICTED"),
             "skipped": len(skipped),
+            "end_views_drawn": sum(1 for s in sheets if s.profile),
         },
         "schedule": schedule.name,
     }

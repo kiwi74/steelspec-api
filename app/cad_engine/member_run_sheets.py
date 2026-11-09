@@ -35,11 +35,12 @@ from app.cad_engine.end_connection_deductions import (
     cut_length,
 )
 from app.cad_engine.end_type_proposer import section_family
-from app.cad_engine.shop_member_sheet import render_shop_member_sheet
+from app.cad_engine.section_designation_practice import resolve_section_designation
+from app.cad_engine.shop_member_sheet import profile_is_complete, render_shop_member_sheet
 
 from app.cad_engine.bolt_list import bolts_at_ends  # noqa: E402
 
-__all__ = ["RunSheet", "build_run_sheets", "render_run_sheets", "safe_name"]
+__all__ = ["RunSheet", "build_run_sheets", "render_run_sheets", "resolve_run_profile", "safe_name"]
 
 _DEFAULT_TOLERANCE_MM = 60.0
 
@@ -58,6 +59,27 @@ class RunSheet:
     notes: tuple[str, ...]
     waiting_on: tuple[str, ...]
     end_bolts: tuple[Mapping[str, str], ...] = ()
+    #: the end-view profile used (None = not resolved) and how the designation was read
+    profile: Mapping[str, Any] | None = None
+    resolution: Any = None
+
+
+def resolve_run_profile(
+    section: str, *, catalogue: Mapping[str, Any] | None = None, practice: Any = None,
+) -> tuple[Mapping[str, Any] | None, Any]:
+    """``(profile, resolution)`` for a printed section.
+
+    With R11 enabled the printed designation is read against the checked series first and the
+    admitted published row is used; otherwise (or when that does not give complete geometry) the
+    plain catalogue / explicit-designation route applies, exactly as before.
+    """
+    resolution = resolve_section_designation(section, practice)
+    if resolution is not None and resolution.resolved:
+        profile = _section_profile(resolution.catalogue_key, catalogue)[0]
+        if profile_is_complete(profile):
+            return profile, resolution
+    return _section_profile(section, catalogue)[0], (
+        resolution if resolution is not None and resolution.resolved else None)
 
 
 def safe_name(instance: str) -> str:
@@ -92,6 +114,7 @@ def _end_info(classification: Mapping[str, Any], instance: str, side: str) -> di
 def build_run_sheets(
     register: Mapping[str, Any], classification: Mapping[str, Any], table: DeductionTable,
     *, drawing_prefix: str = "SS-MBR", revision: str = "A", bolt_rows: Sequence[Mapping[str, Any]] = (),
+    catalogue: Mapping[str, Any] | None = None, practice: Any = None,
 ) -> tuple[list[RunSheet], list[dict[str, str]]]:
     """``(sheets, skipped)``: one RunSheet per steel run, and why each other entry got none."""
     sheets: list[RunSheet] = []
@@ -155,7 +178,7 @@ def build_run_sheets(
                "known (TABLE E)." if end_bolts else
                "Bolt groups, holes and welds at the ends are not read for this run."),
               "Read from the connection details once the end types are named.", "NOT_ESTABLISHED")
-        profile = _section_profile(str(section))[0]
+        profile, resolution = resolve_run_profile(str(section), catalogue=catalogue, practice=practice)
         grid_note = (f"GRID LENGTH ~{length:g} (SCALED FROM {entry.get('sheet')}, NOT PRINTED)"
                      if length else "NO GRID LENGTH READ FOR THIS RUN")
         model = MemberDrawingModel(
@@ -178,7 +201,8 @@ def build_run_sheets(
             instance=instance, mark=mark, section=str(section), sheet=str(entry.get("sheet")),
             drawing_number=number, model=model, cut=cut, scaled_length=scaled,
             ends={"start": start, "end": end}, notes=tuple(notes), waiting_on=tuple(waiting),
-            end_bolts=end_bolts))
+            end_bolts=end_bolts, profile=profile if profile_is_complete(profile) else None,
+            resolution=resolution))
     return sheets, skipped
 
 
@@ -192,8 +216,8 @@ def render_run_sheets(
     paths: list[Path] = []
     for run in sheets:
         notes = list(general_notes) + [(text, run.sheet) for text in run.notes]
-        resolution = None
-        profile = _section_profile(run.section)[0]
+        resolution = run.resolution
+        profile = run.profile if run.profile is not None else _section_profile(run.section)[0]
         ends = {
             "start": {"type": run.ends["start"]["type"] if run.ends["start"]["type"] != UNKNOWN_END else None,
                       "basis": run.ends["start"]["basis"], "deduction_mm": run.cut.start_deduction_mm},

@@ -1095,12 +1095,15 @@ def build_part_drawing_model(
 # ======================================================================================
 # Member drawing model
 # ======================================================================================
-def _section_profile(section: str | None) -> tuple[dict[str, Any] | None, str | None]:
+def _section_profile(
+    section: str | None, catalogue: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
     if not section:
         return None, None
     from app.engineering_data.section_catalogue import CatalogueMatcher
 
-    row = CatalogueMatcher().match(section)
+    row = (CatalogueMatcher(catalogue=catalogue) if catalogue is not None
+           else CatalogueMatcher()).match(section)
     if not row:
         # M15 — an explicitly dimensioned designation (SHS/RHS/EA/FLAT) states its own
         # geometry. A UB/UC/PFC weight designation does not; that remains unresolved.

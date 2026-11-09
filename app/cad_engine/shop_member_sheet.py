@@ -54,6 +54,10 @@ def profile_is_complete(profile: Mapping[str, Any] | None) -> bool:
         return False
     keys = ("depth", "width", "flange_thickness", "web_thickness")
     shape = str(profile.get("shape") or "")
+    if shape == "TUBE":
+        d, w, t = profile.get("depth"), profile.get("width"), profile.get("wall_thickness")
+        return (all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in (d, w, t))
+                and 2 * t < min(d, w))
     if shape in ("I", "CHANNEL"):
         return all(isinstance(profile.get(k), (int, float)) and profile[k] > 0
                    for k in keys)
@@ -86,6 +90,14 @@ def _scale_for(extent_mm: float, limit_mm: float) -> float:
 def _draw_end_view(cv: _Canvas, profile: Mapping[str, Any], cx: float, cy: float,
                    scale: float) -> None:
     depth, width = float(profile["depth"]), float(profile["width"])
+    if profile["shape"] == "TUBE":
+        wall = float(profile["wall_thickness"]) * scale
+        d, w = depth * scale, width * scale
+        left, bottom = cx - w / 2, cy - d / 2
+        cv.rect(left, bottom, w, d, width=0.8)
+        cv.rect(left + wall, bottom + wall, w - 2 * wall, d - 2 * wall, width=0.8)
+        cv.line(cx - w / 2 - 6, cy, cx + w / 2 + 6, cy, width=0.2, dash=(4, 1, 1, 1))
+        return
     tf, tw = float(profile["flange_thickness"]), float(profile["web_thickness"])
     d, w, f, t = depth * scale, width * scale, tf * scale, tw * scale
     left, bottom = cx - w / 2, cy - d / 2
@@ -193,11 +205,17 @@ def render_shop_member_sheet(
         _dim_h(cv, vx - profile["width"] * scale / 2, vx + profile["width"] * scale / 2,
                vy - profile["depth"] * scale / 2 - 8, f"{profile['width']:g}",
                ref_y=vy - profile["depth"] * scale / 2)
-        cv.text(vx + 30, vy + 10,
-                f"tf {profile['flange_thickness']:g}   tw {profile['web_thickness']:g}",
-                size=6.5)
-        cv.text(vx + 30, vy + 5, "SECTION DIMENSIONS FROM CATALOGUE (SEE NOTES)",
-                size=5.5, color=_BLUE)
+        lx = vx + float(profile["width"]) * scale / 2 + 6  # label column clear of the drawn section
+        if profile["shape"] == "TUBE":
+            cv.text(lx, vy + 10, f"WALL {profile['wall_thickness']:g}", size=6.5)
+            cv.text(lx, vy + 5, "FROM THE PRINTED DESIGNATION;", size=5.5, color=_BLUE)
+            cv.text(lx, vy + 1.5, "CORNER RADII NOT SHOWN", size=5.5, color=_BLUE)
+        else:
+            cv.text(lx, vy + 10,
+                    f"tf {profile['flange_thickness']:g}   tw {profile['web_thickness']:g}",
+                    size=6.5)
+            cv.text(lx, vy + 5, "SECTION DIMENSIONS FROM CATALOGUE (SEE NOTES)",
+                    size=5.5, color=_BLUE)
     else:
         cv.text(ex - 24, vy + 40, "END VIEW", size=8.5, bold=True)
         cv.text(ex, vy + 20, "SECTION PROFILE NOT RESOLVED — NOT DRAWN", size=8,
@@ -281,8 +299,12 @@ def render_shop_member_sheet(
         f"DESIGN MARK {model.source_mark}; FABRICATION MARK NOT ASSIGNED.",
     ]
     if profile_is_complete(profile):
-        notes.append("END VIEW DIMENSIONS ARE PUBLISHED CATALOGUE VALUES FOR THE DESIGNATION, "
-                     "NOT READ FROM THE DESIGN DRAWINGS.")
+        if profile.get("shape") == "TUBE":
+            notes.append("END VIEW DIMENSIONS ARE THE SIZE AND WALL PRINTED IN THE DESIGNATION; "
+                         "CORNER RADII ARE NOT DRAWN AND THE WALL IS NOT CHECKED AGAINST A CATALOGUE.")
+        else:
+            notes.append("END VIEW DIMENSIONS ARE PUBLISHED CATALOGUE VALUES FOR THE DESIGNATION, "
+                         "NOT READ FROM THE DESIGN DRAWINGS.")
         notes.append("END VIEW IS SCHEMATIC: THE SECTION'S ORIENTATION IN THE STRUCTURE IS "
                      "NOT ESTABLISHED" + (" (SEE TABLE C)." if model.orientation is None
                                           else "."))
