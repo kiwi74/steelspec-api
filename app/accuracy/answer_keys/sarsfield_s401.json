@@ -1,0 +1,679 @@
+{
+ "about": "Answer key for the reading test: 60 Sarsfield St, MSC sheet S401 rev E (STEEL DETAILS SHEET), page 12 of '38958_60 Sarsfield Structural drawings.pdf'. Read by Claude on 2026-11-11 from 150 dpi renders; not confirmed by a person. Facts are the clear printed items only (not every note). 'forbidden' lists what the earlier automatic read wrongly attached to a detail, plus timber sizes that must not be read as steel plate. box_px is [x0, y0, x1, y1] on the page rendered at 'dpi'.",
+ "pdf": "38958_60 Sarsfield Structural drawings.pdf",
+ "page": 12,
+ "dpi": 150,
+ "sheet": "S401",
+ "details": {
+  "20": {
+   "reference": "S101",
+   "box_px": [
+    120,
+    360,
+    1420,
+    970
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "250UC73"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "section",
+     "designation": "100x10EA"
+    },
+    {
+     "kind": "weld",
+     "type": "plug"
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      150,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M20"
+    }
+   ]
+  },
+  "21": {
+   "reference": "S101",
+   "box_px": [
+    1400,
+    100,
+    2520,
+    970
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "250PFC"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      150,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M20",
+     "qty": 2,
+     "grade": "8.8/S"
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": []
+  },
+  "22": {
+   "reference": "S101",
+   "box_px": [
+    2540,
+    120,
+    3140,
+    970
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "250PFC"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      200,
+      80,
+      8
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      60,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "8G",
+     "qty": 3
+    }
+   ],
+   "forbidden": []
+  },
+  "23": {
+   "reference": "S101",
+   "box_px": [
+    3340,
+    220,
+    4200,
+    840
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      90,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M16",
+     "qty": 2
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": []
+  },
+  "24": {
+   "reference": "S101",
+   "box_px": [
+    350,
+    975,
+    1090,
+    1650
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      180,
+      70,
+      8
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "qty": 2
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      60,
+      6
+     ]
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      190,
+      45
+     ]
+    }
+   ]
+  },
+  "25": {
+   "reference": "S101",
+   "box_px": [
+    1170,
+    1130,
+    1790,
+    1680
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "89x6SHS"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      250,
+      90,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M20",
+     "qty": 2,
+     "grade": "8.8/S"
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "fastener",
+     "size": "M12"
+    }
+   ]
+  },
+  "26": {
+   "reference": "S101",
+   "box_px": [
+    1820,
+    1150,
+    2780,
+    1690
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "250UC73"
+    },
+    {
+     "kind": "section",
+     "designation": "89x6SHS"
+    },
+    {
+     "kind": "fastener",
+     "size": "M20",
+     "qty": 4,
+     "grade": "8.8/S"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      250,
+      10
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": []
+  },
+  "28": {
+   "reference": "S101",
+   "box_px": [
+    3360,
+    1130,
+    4060,
+    1650
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "qty": 2
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      13
+     ]
+    }
+   ]
+  },
+  "29": {
+   "reference": "S102",
+   "box_px": [
+    120,
+    1660,
+    930,
+    2570
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "200UB30"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      6
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "qty": 2
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      190,
+      45
+     ]
+    }
+   ]
+  },
+  "30": {
+   "reference": "S102",
+   "box_px": [
+    1180,
+    1750,
+    1720,
+    2510
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "230PFC"
+    },
+    {
+     "kind": "section",
+     "designation": "250PFC"
+    },
+    {
+     "kind": "section",
+     "designation": "89x6SHS"
+    },
+    {
+     "kind": "section",
+     "designation": "75x5SHS"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": []
+  },
+  "31": {
+   "reference": "S102",
+   "box_px": [
+    1980,
+    1690,
+    2450,
+    2500
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      60,
+      10
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      60,
+      6
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      90,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M12"
+    }
+   ],
+   "forbidden": []
+  },
+  "32": {
+   "reference": "S102",
+   "box_px": [
+    2540,
+    1990,
+    3110,
+    2510
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "200UB30"
+    },
+    {
+     "kind": "section",
+     "designation": "200PFC"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      150,
+      80,
+      6
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M20",
+     "qty": 2,
+     "grade": "8.8/S"
+    }
+   ],
+   "forbidden": []
+  },
+  "33": {
+   "reference": "S102",
+   "box_px": [
+    3110,
+    1820,
+    4130,
+    2500
+   ],
+   "facts": [
+    {
+     "kind": "fastener",
+     "size": "M12"
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "fastener",
+     "size": "M20"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      150,
+      80,
+      6
+     ]
+    }
+   ]
+  },
+  "34": {
+   "reference": "S102",
+   "box_px": [
+    90,
+    2720,
+    610,
+    3360
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M16",
+     "qty": 2,
+     "grade": "8.8/S"
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": []
+  },
+  "35": {
+   "reference": "S102",
+   "box_px": [
+    620,
+    2630,
+    1145,
+    3360
+   ],
+   "facts": [
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "qty": 2
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "fastener",
+     "size": "M45"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      90,
+      45
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      12,
+      90
+     ]
+    }
+   ]
+  },
+  "36": {
+   "reference": "S102",
+   "box_px": [
+    1145,
+    2530,
+    1810,
+    3360
+   ],
+   "facts": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      80,
+      6
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "qty": 2
+    },
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "grade": "4.6/S"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      6
+     ]
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    }
+   ],
+   "forbidden": [
+    {
+     "kind": "plate",
+     "dims_mm": [
+      90,
+      45
+     ]
+    }
+   ]
+  },
+  "37": {
+   "reference": "S102",
+   "box_px": [
+    1915,
+    2620,
+    2750,
+    3350
+   ],
+   "facts": [
+    {
+     "kind": "fastener",
+     "size": "M12",
+     "grade": "4.6/S"
+    }
+   ],
+   "forbidden": []
+  },
+  "38": {
+   "reference": "S101",
+   "box_px": [
+    2740,
+    2520,
+    4320,
+    3350
+   ],
+   "facts": [
+    {
+     "kind": "section",
+     "designation": "250UC73"
+    },
+    {
+     "kind": "section",
+     "designation": "89x6SHS"
+    },
+    {
+     "kind": "section",
+     "designation": "75x5SHS"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      250,
+      240,
+      10
+     ]
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      250,
+      10
+     ]
+    },
+    {
+     "kind": "fastener",
+     "size": "M20",
+     "qty": 4,
+     "grade": "8.8/S"
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      10
+     ]
+    },
+    {
+     "kind": "weld",
+     "size_mm": 6
+    },
+    {
+     "kind": "plate",
+     "dims_mm": [
+      60,
+      8
+     ]
+    }
+   ],
+   "forbidden": []
+  }
+ }
+}
