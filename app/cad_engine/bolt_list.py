@@ -55,6 +55,8 @@ def bolts_at_ends(ends: Mapping[str, Mapping[str, Any]], bolt_rows: Sequence[Map
         if not number:
             continue
         for row in bolt_rows:
+            if row.get("at_member_end") is False:
+                continue  # the printed detail puts this bolt group somewhere other than the member end
             if _row_detail(row) == number:
                 out.append({"side": side.upper(), "end_type": str(info["type"]), "detail": str(row.get("detail")),
                             "connection": str(row.get("connection_id")), "group": _group_text(row),

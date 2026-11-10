@@ -209,3 +209,18 @@ def test_a_shops_confirmed_hole_size_reaches_the_plate_sheets_through_the_pipeli
                           issue_date=DATE, design_package=_build_real(), shop="Urban", library_store=store_path)
     assert report["stages"]["parts"]["practice"].endswith("+Urban")
     assert report["stages"]["package"]["standing_notes_sheet"] is True
+
+
+def test_assembly_sheets_are_built_for_used_ends_with_a_printed_detail_and_join_the_package(tmp_path):
+    classification = {"ends": {"B5-a": {"start": {"type": "TIMBER_FRAMING", "basis": "PRINTED_DETAIL",
+                                                  "evidence": "Detail 20/S101 bubble: test"},
+                                        "end": {"type": None, "basis": "UNKNOWN", "evidence": ""}}}}
+    rows = {"bolt_rows": [{"connection_id": "SS-CX-1", "detail": "20/S101", "type": "bolted", "parts": "SS-PT-1",
+                           "size": "M20", "grade": "8.8/S", "qty_per_detail": 2, "hole": "22 (ASSUMED R1)", "remarks": "", "grade_status": "FACT",
+                           "hole_status": "ASSUMED_STANDARD_PRACTICE"}],
+            "weld_rows": [], "plate_rows": []}
+    report = run_pipeline(REGISTER, classification, tmp_path, project_id="PRJ", package_id="PKG", issue_date=DATE,
+                          connection_rows=rows)
+    assert report["stages"]["assemblies"]["details"] == ["20"]
+    assert (tmp_path / "assemblies" / "SS-ASM-D20.pdf").exists()
+    assert report["stages"]["package"]["status"].startswith("NOT FOR FABRICATION")

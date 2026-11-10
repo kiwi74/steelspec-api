@@ -101,3 +101,10 @@ def test_refuses_without_established_dimensions(package, tmp_path):
     with pytest.raises(ValueError):
         sheet.render_shop_part_sheet(model, tmp_path / "x.pdf", package_id="P",
                                      project_id="J", issue_date=DATE)
+
+
+def test_a_plate_without_holes_does_not_print_its_overall_dimensions_twice():
+    from app.cad_engine.shop_part_sheet import _inner_chain
+    assert _inner_chain([], 250.0) == []
+    assert _inner_chain([0, 250], 250.0) == []          # holes on the edge do not split it
+    assert [c[2] for c in _inner_chain([40], 250.0)] == ["40", "210"]

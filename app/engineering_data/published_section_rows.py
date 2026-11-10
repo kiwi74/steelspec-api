@@ -15,6 +15,11 @@ InfraBuild's own product pages (three significant figures); 200 PFC d1 = d - 2*t
 reader said the table headers come out scrambled, so every row stays marked as needing a
 check against the printed page (the provenance note says so and the sheets say so).
 
+Second source, 2026-11-11: the 7th edition (April 2014; UB Table 13 p14, UC Table 15 p16, PFC
+Table 19 p19), also through a web reader, gives the same values for all seven rows (its UB/UC
+depths and widths are printed to three significant figures: 252, 254).  Two editions agreeing
+makes a misread unlikely; a person has still not compared the rows with a printed page.
+
 Every row goes through ``admit_section_properties``; nothing here is trusted until it is
 admitted, and ``merge_section_rows`` refuses a row that conflicts with the local catalogue.
 """

@@ -65,10 +65,12 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
             "waiting_on": list(s.waiting_on), "end_bolts": [dict(b) for b in s.end_bolts],
             "end_view": ({"drawn": True, "shape": s.profile.get("shape"),
                           "read_as": getattr(s.resolution, "resolved", None),
-                          "rule": getattr(s.resolution, "rule_id", None)}
+                          "rule": getattr(s.resolution, "rule_id", None),
+                          "profile": {k: v for k, v in s.profile.items() if isinstance(v, (int, float, str))
+                                      and not str(k).startswith("_")}}
                          if s.profile else {"drawn": False}),
-            "start": {k: s.ends["start"][k] for k in ("type", "basis", "proposed_type")},
-            "end": {k: s.ends["end"][k] for k in ("type", "basis", "proposed_type")},
+            "start": {k: s.ends["start"][k] for k in ("type", "basis", "proposed_type", "evidence")},
+            "end": {k: s.ends["end"][k] for k in ("type", "basis", "proposed_type", "evidence")},
         } for s, p in zip(sheets, paths)],
         "skipped": skipped,
         "counts": {

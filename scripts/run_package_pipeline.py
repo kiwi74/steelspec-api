@@ -35,7 +35,9 @@ from pathlib import Path
 from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
+from app.cad_engine.connection_corrections import apply_corrections
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
+from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
 from app.cad_engine.detailer_practice import R1_R2_R3_R4_R9_PROFILE, with_shop_library
 from app.cad_engine.part_outputs import write_part_outputs
@@ -69,11 +71,16 @@ def run_pipeline(
     deductions: dict | None = None, observations: list | None = None, prior_issues: dict | None = None,
     connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
     shop: str | None = None, library_store: Path | None = None,
-    design_package: object | None = None,
+    design_package: object | None = None, connection_corrections: list | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
                     "stages": {}}
+    if connection_corrections:
+        if not connection_rows:
+            raise SystemExit("connection corrections were given but no connection rows to correct")
+        connection_rows, applied = apply_corrections(connection_rows, connection_corrections)
+        report["connection_corrections"] = applied
 
     # 1 ingest ---------------------------------------------------------------------------------------------
     if answers is not None:
@@ -156,6 +163,16 @@ def run_pipeline(
                                      "dxf_files": len(parts["written"]), "skipped": parts["skipped"]}
     else:
         report["stages"]["parts"] = "skipped: no design package given (plate sheets and DXF need one)"
+    assemblies = assemblies_from_manifest(manifest["runs"], connection_rows)
+    asm_dir = out_dir / "assemblies"
+    for asm in assemblies:
+        asm_dir.mkdir(exist_ok=True)
+        asm_path = render_assembly_sheet(asm, asm_dir / f"{asm['drawing_number']}.pdf", package_id=package_id,
+                                         project_id=project_id, issue_date=issue_date, general_notes=part_notes)
+        ends = ", ".join(f"{m['run']} {m['side']}" for m in asm["members"])[:70]
+        sheets.append(PackageSheet(asm["drawing_number"], f"FITTING / ASSEMBLY: DETAIL {asm['number']} ({asm['section']})",
+                                   asm_path, status_note=f"member ends: {ends}"))
+    report["stages"]["assemblies"] = {"sheets": len(assemblies), "details": [a["number"] for a in assemblies]}
     sheets.append(PackageSheet(SCHEDULE_NUMBER, "MEMBER SCHEDULE OF RUNS (DRAFT)", runs_dir / manifest["schedule"],
                                status_note="cut length only where both ends and both deductions exist"))
     for item in manifest["runs"]:
@@ -202,6 +219,8 @@ def main() -> None:
                         help="source name the observations carry in issue ids; must match the prior issues file to carry answers")
     parser.add_argument("--prior-issues", help="an earlier issues-list JSON: its answers are carried over by issue id")
     parser.add_argument("--connection-rows", help='JSON {"bolt_rows", "weld_rows", "plate_rows"} for the connection schedules')
+    parser.add_argument("--connection-corrections", help='JSON {"corrections": [...]}: re-readings of the printed details, '
+                        "applied over --connection-rows and listed in the report (see app/cad_engine/connection_corrections.py)")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -224,8 +243,11 @@ def main() -> None:
         observations_source=a.observations_source,
         extra_sheets=[_parse_extra(t) for t in a.extra_sheet],
         shop=a.shop, library_store=Path(a.library_store) if a.library_store else None,
-        design_package=_load_factory(a.design_package)() if a.design_package else None)
+        design_package=_load_factory(a.design_package)() if a.design_package else None,
+        connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None))
     s = report["stages"]
+    if report.get("connection_corrections"):
+        print(f"connection corrections applied: {len(report['connection_corrections'])}")
     print(f"run sheets: {s['run_sheets']['sheets']}  with cut length: {s['run_sheets']['with_cut_length']}  "
           f"skipped: {s['run_sheets']['skipped']}")
     if isinstance(s["parts"], dict):

@@ -215,6 +215,13 @@ def _chain(values: Sequence[float], extent: float) -> list[tuple[float, float, s
     return chain
 
 
+def _inner_chain(values: Sequence[float], extent: float) -> list[tuple[float, float, str, bool]]:
+    """The chain to draw beside the overall dimension: empty when no hole splits the extent, so the
+    overall figure is not printed twice."""
+    chain = _chain(values, extent)
+    return chain if len(chain) > 1 else []
+
+
 def _table(cv: _Canvas, x, y, widths, headers, rows, *, title, size=6.0, line_mm=2.9):
     cv.text(x, y, title, size=7.5, bold=True)
     y -= 2.5
@@ -308,11 +315,11 @@ def render_shop_part_sheet(
     # dimension chains (bottom: x positions, left: y positions)
     xs = [h[0] for h in holes]
     ys = [h[1] for h in holes]
-    for start, end, label, reference in _chain(xs, length):
+    for start, end, label, reference in _inner_chain(xs, length):
         _dim_h(cv, ox + start * scale, ox + end * scale, oy - 8, label,
                ref_y=oy, bracket=reference)
     _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy)
-    for start, end, label, reference in _chain(ys, width):
+    for start, end, label, reference in _inner_chain(ys, width):
         _dim_v(cv, oy + start * scale, oy + end * scale, ox - 8, label,
                ref_x=ox, bracket=reference)
     _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox)
