@@ -36,6 +36,7 @@ from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
 from app.cad_engine.connection_corrections import apply_corrections
+from app.cad_engine.register_overlay import apply_register_overlay
 from app.cad_engine.run_slope import apply_slopes
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
@@ -73,7 +74,7 @@ def run_pipeline(
     connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
     shop: str | None = None, library_store: Path | None = None,
     design_package: object | None = None, connection_corrections: list | None = None,
-    slopes: dict | None = None,
+    slopes: dict | None = None, register_overlay: dict | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -110,9 +111,14 @@ def run_pipeline(
     # 2 run sheets -----------------------------------------------------------------------------------------
     runs_dir = out_dir / "run-sheets"
     run_register, run_classification = register, classification
+    if register_overlay:
+        # corrections apply everywhere; added entries (columns have no plan extent) go to the run sheets only
+        run_register, applied_overlay = apply_register_overlay(register, register_overlay)
+        register, _ = apply_register_overlay(register, {"set": register_overlay.get("set", [])})
+        report["register_overlay"] = applied_overlay
     if slopes:
         # plan lengths of raking runs are not member lengths; the arrangement plan still uses the plan register
-        run_register, run_classification, slope_summary = apply_slopes(register, classification, slopes)
+        run_register, run_classification, slope_summary = apply_slopes(run_register, classification, slopes)
         report["slopes"] = slope_summary
         observations = list(observations or []) + [
             {"title": f"Roof pitch for run {s['run']}",
@@ -237,6 +243,8 @@ def main() -> None:
     parser.add_argument("--connection-rows", help='JSON {"bolt_rows", "weld_rows", "plate_rows"} for the connection schedules')
     parser.add_argument("--connection-corrections", help='JSON {"corrections": [...]}: re-readings of the printed details, '
                         "applied over --connection-rows and listed in the report (see app/cad_engine/connection_corrections.py)")
+    parser.add_argument("--register-overlay", help='JSON {"set": [...], "add": [...]}: audited corrections and added '
+                        "members for the register (see app/cad_engine/register_overlay.py)")
     parser.add_argument("--slopes", help='JSON {"slopes": {run: {...}}}: runs that rake or cross an apex '
                         "(see app/cad_engine/run_slope.py); a pitch is used only when printed or confirmed")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
@@ -263,7 +271,8 @@ def main() -> None:
         shop=a.shop, library_store=Path(a.library_store) if a.library_store else None,
         design_package=_load_factory(a.design_package)() if a.design_package else None,
         connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None),
-        slopes=load(a.slopes)["slopes"] if a.slopes else None)
+        slopes=load(a.slopes)["slopes"] if a.slopes else None,
+        register_overlay=load(a.register_overlay) if a.register_overlay else None)
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")
