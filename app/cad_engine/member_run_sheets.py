@@ -139,6 +139,9 @@ def build_run_sheets(
             entry.get("status") if entry.get("scaled_length_mm") else STATUS_NOT_ESTABLISHED)
         cut = cut_length(grid_length_mm=length, grid_length_status=str(length_status or ""),
                          start_type=start["type"], end_type=end["type"], table=table)
+        if entry.get("length_blocker") and not cut.length_mm:
+            # a slope reading withheld the plan length (see run_slope): say that, not "no grid length"
+            cut = dataclasses.replace(cut, reason=str(entry["length_blocker"]))
         scaled = None
         if cut.length_mm:
             scaled = {
@@ -179,8 +182,9 @@ def build_run_sheets(
                "Bolt groups, holes and welds at the ends are not read for this run."),
               "Read from the connection details once the end types are named.", "NOT_ESTABLISHED")
         profile, resolution = resolve_run_profile(str(section), catalogue=catalogue, practice=practice)
-        grid_note = (f"GRID LENGTH ~{length:g} (SCALED FROM {entry.get('sheet')}, NOT PRINTED)"
-                     if length else "NO GRID LENGTH READ FOR THIS RUN")
+        grid_note = str(entry.get("length_note") or "").rstrip(".") or (
+            f"GRID LENGTH ~{length:g} (SCALED FROM {entry.get('sheet')}, NOT PRINTED)"
+            if length else "NO GRID LENGTH READ FOR THIS RUN")
         model = MemberDrawingModel(
             drawing_id=number, drawing_number=number, drawing_class="MEMBER", member_id=instance,
             source_mark=mark, section=str(section), member_type=None, length_mm=None, grade=None,

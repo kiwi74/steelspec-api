@@ -36,6 +36,7 @@ from app.cad_engine.detailer_practice import RULES
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
 from app.cad_engine.connection_corrections import apply_corrections
+from app.cad_engine.run_slope import apply_slopes
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
@@ -72,6 +73,7 @@ def run_pipeline(
     connection_rows: dict | None = None, observations_source: str = "package", extra_sheets: list[PackageSheet] | None = None,
     shop: str | None = None, library_store: Path | None = None,
     design_package: object | None = None, connection_corrections: list | None = None,
+    slopes: dict | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -107,7 +109,21 @@ def run_pipeline(
 
     # 2 run sheets -----------------------------------------------------------------------------------------
     runs_dir = out_dir / "run-sheets"
-    manifest = build_runs(register, classification, deductions, runs_dir, project_id=project_id,
+    run_register, run_classification = register, classification
+    if slopes:
+        # plan lengths of raking runs are not member lengths; the arrangement plan still uses the plan register
+        run_register, run_classification, slope_summary = apply_slopes(register, classification, slopes)
+        report["slopes"] = slope_summary
+        observations = list(observations or []) + [
+            {"title": f"Roof pitch for run {s['run']}",
+             "question": (f"Run {s['run']} is read as a member that "
+                          f"{'crosses an apex (two pieces)' if s['kind'] == 'APEX' else 'rakes'}, so its plan length "
+                          f"(~{s['plan_length_mm']:g} mm) is not its length. What is the pitch"
+                          f"{' and where is the apex' if s['kind'] == 'APEX' else ''}? ({s['why']}.)"),
+             "entity": s["run"], "field": "slope", "why_blocking": "Without the pitch there is no member length.",
+             "options": [], "evidence": [], "affects": ["member length", "cut length"], "blocking": True}
+            for s in slope_summary if not s["used"] and s.get("plan_length_mm")]
+    manifest = build_runs(run_register, run_classification, deductions, runs_dir, project_id=project_id,
                           package_id=package_id, issue_date=issue_date, notes=note_lines,
                           bolt_rows=tuple((connection_rows or {}).get("bolt_rows", [])))
     report["stages"]["run_sheets"] = manifest["counts"] | {"deductions_given": manifest["deductions_given"]}
@@ -221,6 +237,8 @@ def main() -> None:
     parser.add_argument("--connection-rows", help='JSON {"bolt_rows", "weld_rows", "plate_rows"} for the connection schedules')
     parser.add_argument("--connection-corrections", help='JSON {"corrections": [...]}: re-readings of the printed details, '
                         "applied over --connection-rows and listed in the report (see app/cad_engine/connection_corrections.py)")
+    parser.add_argument("--slopes", help='JSON {"slopes": {run: {...}}}: runs that rake or cross an apex '
+                        "(see app/cad_engine/run_slope.py); a pitch is used only when printed or confirmed")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -244,7 +262,8 @@ def main() -> None:
         extra_sheets=[_parse_extra(t) for t in a.extra_sheet],
         shop=a.shop, library_store=Path(a.library_store) if a.library_store else None,
         design_package=_load_factory(a.design_package)() if a.design_package else None,
-        connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None))
+        connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None),
+        slopes=load(a.slopes)["slopes"] if a.slopes else None)
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")
