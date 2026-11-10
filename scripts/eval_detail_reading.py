@@ -43,12 +43,20 @@ detail and must be ignored. Do not infer anything that is not printed.
 
 Return JSON only, no prose: {"items": [...]} where each item is one of
   {"kind": "section", "designation": "<as printed, e.g. 250UC73, 200PFC, 89x6SHS, 100x10EA>"}
-  {"kind": "plate", "dims_mm": [<every printed dimension of this steel plate, cleat, flat bar or stiffener>], "text": "<the printed label>"}
-  {"kind": "fastener", "size": "<M20, M12, 8G ...>", "qty": <number or null>, "grade": "<8.8/S, 4.6/S ... or null>", "text": "<the printed label>"}
+  {"kind": "plate", "dims_mm": [<the plate's own printed size only>], "spacing_mm": <number or null>, "text": "<the printed label>"}
+  {"kind": "fastener", "size": "<M20, M12, 8G ...>", "qty": <number or null>, "grade": "<8.8/S, 4.6/S ... or null>", "spacing_mm": <number or null>, "text": "<the printed label>"}
   {"kind": "weld", "size_mm": <number or null>, "type": "<fillet, fillet all round, plug ...>", "text": "<label or symbol>"}
   {"kind": "timber", "text": "<any timber member or timber plate, e.g. 190x45 SG8, 90x45 top plate>"}
-Rules: timber sizes are never steel plates. A bolt, anchor, chemset or screw is a fastener. A weld symbol with a
-number is a weld of that size. If a quantity or grade is not printed, use null."""
+Rules:
+- "plate" covers steel plates, cleats, flat bars, caps and stiffeners. dims_mm holds ONLY that part's own size as
+  printed (for "180x70x8 CLEAT - 600 CRS" it is [180, 70, 8]; for "10 STIFFENER" it is [10]). Centres, spacings,
+  gauges, edge distances and lengths of other things are NOT plate dimensions: put a "CRS" spacing in spacing_mm
+  and leave every other number out.
+- Timber sizes are never steel plates. Washers are not plates: leave them out.
+- A bolt, anchor, chemset or screw is a fastener. "size" is the diameter only ("M12-800 BOLTS" is size "M12",
+  spacing_mm 800). If a quantity or grade is not printed, use null.
+- A weld symbol with a number is a weld of that size. Drypack, mortar, cover and packing thicknesses are not welds.
+- Give ONE JSON object and nothing after it. If you change your mind, fix the object before you answer."""
 
 
 def _crop(pdf: Path, page: int, dpi: int, box: list[int], out: Path) -> Path:
@@ -59,15 +67,29 @@ def _crop(pdf: Path, page: int, dpi: int, box: list[int], out: Path) -> Path:
     return out
 
 
+def _parse_answer(text: str) -> dict:
+    """The LAST JSON object in ``text`` that has an "items" list ({} if none).
+
+    Models sometimes wrap the answer in a code fence, add a note, or give a corrected second object; the last
+    complete object is the one they stand by.  Line breaks inside strings are tolerated.
+    """
+    decoder = json.JSONDecoder(strict=False)
+    found: dict = {}
+    position = text.find("{")
+    while position != -1:
+        try:
+            value, end = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            position = text.find("{", position + 1)
+            continue
+        if isinstance(value, dict) and isinstance(value.get("items"), list):
+            found = value
+        position = text.find("{", end)
+    return found
+
+
 def _parse_items(text: str) -> list:
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
-        return []
-    try:
-        items = json.loads(match.group(0), strict=False).get("items", [])
-    except (json.JSONDecodeError, AttributeError):
-        return []
-    return items if isinstance(items, list) else []
+    return _parse_answer(text).get("items", [])
 
 
 def _ask(api_key: str, model: str, png: Path, max_tokens: int) -> tuple[str, dict]:
@@ -140,7 +162,8 @@ def cmd_models(args) -> None:
                 for n, d in details.items()}
     else:
         raise SystemExit("give --pdf or --crops-dir")
-    print(f"{len(pngs)} crops; {len(args.model)} model(s); {len(pngs) * len(args.model)} API calls")
+    print(f"{len(pngs)} crops; {len(args.model)} model(s) x {args.runs} run(s); "
+          f"{len(pngs) * len(args.model) * args.runs} API calls")
     if args.dry_run:
         return
     client = os.environ.get("ANTHROPIC_API_KEY") or _key_from_env_file()
@@ -148,7 +171,8 @@ def cmd_models(args) -> None:
         raise SystemExit("ANTHROPIC_API_KEY is not set: nothing was called")
     sub_key = {**key, "details": details}
     results = {}
-    for model in args.model:
+    names = [(m, f"{m} run {i}" if args.runs > 1 else m) for m in args.model for i in range(1, args.runs + 1)]
+    for model, name in names:
         reading, raw = {}, {}
         usage = {"input_tokens": 0, "output_tokens": 0, "seconds": 0.0, "failed": 0}
         started = time.time()
@@ -164,9 +188,9 @@ def cmd_models(args) -> None:
             for k in ("input_tokens", "output_tokens"):
                 usage[k] += used[k]
         usage["seconds"] = round(time.time() - started, 1)
-        (out_dir / f"raw-{re.sub(r'[^A-Za-z0-9.-]+', '_', model)}.json").write_text(
+        (out_dir / f"raw-{re.sub(r'[^A-Za-z0-9.-]+', '_', name)}.json").write_text(
             json.dumps({"raw": raw, "reading": reading}, indent=1))
-        results[model] = {**score_reading(reading, sub_key), "usage": usage}
+        results[name] = {**score_reading(reading, sub_key), "usage": usage}
     _write(results, out_dir, f"Reading test: vision models on {key.get('sheet', 'the key')} (one detail per call)")
 
 
@@ -185,6 +209,7 @@ def main() -> None:
     models.add_argument("--model", action="append", required=True)
     models.add_argument("--details", help="comma-separated detail numbers (default: all)")
     models.add_argument("--max-tokens", type=int, default=2000)
+    models.add_argument("--runs", type=int, default=1, help="repeat each model this many times (answers vary run to run)")
     models.add_argument("--dry-run", action="store_true")
     models.add_argument("--out-dir", required=True)
     models.set_defaults(func=cmd_models)

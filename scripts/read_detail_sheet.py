@@ -35,17 +35,21 @@ from app.drawing_reading.detail_sheet_reader import (  # noqa: E402
     reading_to_rows,
     windows_for_titles,
 )
-from scripts.eval_detail_reading import PROMPT, _ask, _parse_items  # noqa: E402
+from scripts.eval_detail_reading import PROMPT, _ask, _key_from_env_file, _parse_answer  # noqa: E402
 
 TARGET_PROMPT = """This crop is centred on ONE connection detail from a structural steel details sheet. Its title
-(the word DETAIL or SECTION with the numbered bubble) is inside the RED rectangle. Parts of neighbouring details may
-be visible at the edges: ignore them. A label belongs to the target detail only if its leader line points into the
-target detail's linework.
+(the word DETAIL or SECTION with the numbered bubble) is inside the RED rectangle. On this sheet a title sits BELOW
+its own detail: the target is the linework directly ABOVE the red rectangle, even if another title is visible
+elsewhere in the crop. Parts of neighbouring details may be visible at the sides: ignore them. A label belongs to
+the target only if its leader line points into the target's linework; a label that is cut by the image edge, or
+whose leader runs off the image or into a neighbouring drawing, is not the target's.
+If there is NO red rectangle, the title may be hidden by linework: the target is the detail nearest the centre of
+the crop, and its number is in the bubble below it. If there is no detail there, answer
+{"detail": null, "reference": null, "items": []}.
 
 First give the target's number and the sheet reference printed in its bubble, then its items.
-Return JSON only: {"detail": "<number>", "reference": "<e.g. S102>", "items": [...]} with items as described below.
-
-""" + PROMPT.split("Return JSON only, no prose:")[1]
+Return JSON only, no prose: {"detail": "<number>", "reference": "<e.g. S102>", "items": [...]}
+where each item is one of""" + PROMPT.split("where each item is one of")[1]
 
 
 def ocr_words(png: Path) -> list[dict]:
@@ -57,8 +61,10 @@ def ocr_words(png: Path) -> list[dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--pdf", required=True)
-    ap.add_argument("--page", type=int, required=True)
+    ap.add_argument("--pdf")
+    ap.add_argument("--page", type=int)
+    ap.add_argument("--crops-dir", help="use window-NN.png crops made by an earlier run (then only Python 3 is needed: "
+                    "no poppler, tesseract or Pillow)")
     ap.add_argument("--sheet", required=True)
     ap.add_argument("--dpi", type=int, default=150)
     ap.add_argument("--model")
@@ -68,60 +74,73 @@ def main() -> None:
     ap.add_argument("--max-tokens", type=int, default=2500)
     ap.add_argument("--out-dir", required=True)
     a = ap.parse_args()
-    from PIL import Image, ImageDraw
-
     out = Path(a.out_dir)
-    (out / "crops").mkdir(parents=True, exist_ok=True)
-    page_png = out / f"page-{a.page}.png"
-    subprocess.run(["pdftoppm", "-r", str(a.dpi), "-f", str(a.page), "-l", str(a.page), "-png", "-singlefile",
-                    a.pdf, str(page_png.with_suffix(""))], check=True)
-    Image.MAX_IMAGE_PIXELS = None
-    page = Image.open(page_png).convert("RGB")
-    titles = find_titles(ocr_words(page_png))
-    windows = windows_for_titles(titles, page.width, page.height)
-    report: dict = {"sheet": a.sheet, "page": a.page, "dpi": a.dpi, "titles_found": len(titles), "windows": []}
-    crops = []
-    for index, w in enumerate(windows, start=1):
-        crop = page.crop(w.box)
-        tx0, ty0, tx1, ty1 = w.target_box
-        ImageDraw.Draw(crop).rectangle([tx0 - w.box[0], ty0 - w.box[1], tx1 - w.box[0], ty1 - w.box[1]],
-                                       outline=(220, 0, 0), width=4)
-        path = out / "crops" / f"window-{index:02d}.png"
-        crop.save(path)
-        crops.append(path)
-        report["windows"].append({"index": index, "box": list(w.box), "row": w.row, "crop": path.name})
+    out.mkdir(parents=True, exist_ok=True)
+    report: dict = {"sheet": a.sheet, "page": a.page, "dpi": a.dpi, "windows": []}
+    windows: list = []
+    if a.crops_dir:
+        crops = sorted(Path(a.crops_dir).glob("window-*.png"))
+        if not crops:
+            raise SystemExit(f"no window-*.png crops in {a.crops_dir}")
+        report["crops_from"] = str(a.crops_dir)
+    else:
+        if not (a.pdf and a.page):
+            raise SystemExit("give --pdf and --page, or --crops-dir")
+        from PIL import Image, ImageDraw
+
+        (out / "crops").mkdir(parents=True, exist_ok=True)
+        page_png = out / f"page-{a.page}.png"
+        subprocess.run(["pdftoppm", "-r", str(a.dpi), "-f", str(a.page), "-l", str(a.page), "-png", "-singlefile",
+                        a.pdf, str(page_png.with_suffix(""))], check=True)
+        Image.MAX_IMAGE_PIXELS = None
+        page = Image.open(page_png).convert("RGB")
+        titles = find_titles(ocr_words(page_png))
+        windows = windows_for_titles(titles, page.width, page.height)
+        report["titles_found"] = len(titles)
+        crops = []
+        for index, w in enumerate(windows, start=1):
+            crop = page.crop(w.box)
+            tx0, ty0, tx1, ty1 = w.target_box
+            if not w.synthetic:
+                ImageDraw.Draw(crop).rectangle([tx0 - w.box[0], ty0 - w.box[1], tx1 - w.box[0], ty1 - w.box[1]],
+                                               outline=(220, 0, 0), width=4)
+            path = out / "crops" / f"window-{index:02d}.png"
+            crop.save(path)
+            crops.append(path)
+            report["windows"].append({"index": index, "box": list(w.box), "row": w.row, "crop": path.name,
+                                      "synthetic": w.synthetic})
     key = load_key(a.key) if a.key else None
-    if key:
+    if key and windows:
         scale = a.dpi / key["dpi"]
         report["coverage"] = coverage(windows, {n: [v * scale for v in d["box_px"]] for n, d in key["details"].items()})
     reading, reader = None, None
     if a.reading:
         reading, reader = json.loads(Path(a.reading).read_text()), a.reader_name or Path(a.reading).stem
     elif a.model:
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        api_key = os.environ.get("ANTHROPIC_API_KEY") or _key_from_env_file()
         if not api_key:
             raise SystemExit("ANTHROPIC_API_KEY is not set: nothing was called")
         import scripts.eval_detail_reading as harness
         harness.PROMPT = TARGET_PROMPT
-        reading, reader, raw, failed = {}, a.model, {}, 0
+        reading, reader, raw, failed, tokens = {}, a.model, {}, 0, {"input_tokens": 0, "output_tokens": 0}
         for path in crops:
             try:
-                text, _ = _ask(api_key, a.model, path, a.max_tokens)
+                text, used = _ask(api_key, a.model, path, a.max_tokens)
             except Exception as exc:
                 failed += 1
                 raw[path.name] = f"ERROR: {exc}"
                 continue
             raw[path.name] = text
-            import re
-            m = re.search(r"\{.*\}", text, re.DOTALL)
-            try:
-                answer = json.loads(m.group(0)) if m else {}
-            except json.JSONDecodeError:
-                answer = {}
+            tokens = {k: tokens[k] + used[k] for k in tokens}
+            answer = _parse_answer(text)
             number = str(answer.get("detail") or "").strip()
-            if number:
-                reading[number] = {"reference": answer.get("reference"), "items": _parse_items(text),
-                                   "crop": path.name}
+            if not number:
+                continue
+            if number in reading:     # two windows claimed the same detail: keep both visible, do not merge silently
+                report.setdefault("duplicate_details", []).append({"detail": number, "crop": path.name})
+                continue
+            reading[number] = {"reference": answer.get("reference"), "items": answer.get("items", []), "crop": path.name}
+        report["tokens"] = tokens
         (out / "raw-answers.json").write_text(json.dumps(raw, indent=1))
         report["failed_calls"] = failed
     if reading is not None:

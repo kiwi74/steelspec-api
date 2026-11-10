@@ -36,7 +36,7 @@ def test_windows_group_rows_overlap_neighbours_and_contain_their_title():
         assert 0 <= x0 < x1 <= 4967 and 0 <= y0 < y1 <= 3508
     row2 = sorted((w for w in windows if w.row == 1), key=lambda w: w.title.left)
     assert row2[0].box[2] > row2[1].box[0]                 # neighbours overlap on purpose
-    assert all(w.box[1] < 880 for w in row2)               # and reach up past the row above's titles
+    assert all(w.box[1] > 880 + 30 for w in row2)          # and start below the titles of the row above
     assert all(w.box[1] == 0 for w in windows if w.row == 0)
     assert windows_for_titles([], 100, 100) == []
 
@@ -75,3 +75,12 @@ def test_reading_becomes_unconfirmed_rows_and_nothing_is_assumed():
     assert rows["section_rows"][0]["designation"] == "250UC73"
     for row in (*plates, *bolts, *welds):
         assert row["read_status"] == READ_STATUS and row["read_by"] == "test-reader" and "CONFIRM" in row["remarks"]
+
+
+def test_an_unusually_wide_gap_gets_a_window_with_no_title_to_mark():
+    words = [_w("DETAIL", x, 900) for x in (300, 1000, 1700, 3900)] + [_w("DETAIL", x, 2400) for x in (300, 1000, 1700)]
+    windows = windows_for_titles(find_titles(words), 4967, 3508)
+    ghosts = [w for w in windows if w.synthetic]
+    assert len(ghosts) == 1 and ghosts[0].row == 0
+    x0, _, x1, _ = ghosts[0].box
+    assert x0 < (1700 + 3900) / 2 + 128 < x1 and len([w for w in windows if not w.synthetic]) == 7

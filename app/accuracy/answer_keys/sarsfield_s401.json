@@ -1,5 +1,5 @@
 {
- "about": "Answer key for the reading test: 60 Sarsfield St, MSC sheet S401 rev E (STEEL DETAILS SHEET), page 12 of '38958_60 Sarsfield Structural drawings.pdf'. Read by Claude on 2026-11-11 from 150 dpi renders; not confirmed by a person. Facts are the clear printed items only (not every note). 'forbidden' lists what the earlier automatic read wrongly attached to a detail, plus timber sizes that must not be read as steel plate. box_px is [x0, y0, x1, y1] on the page rendered at 'dpi'.",
+ "about": "Answer key for the reading test: 60 Sarsfield St, MSC sheet S401 rev E (STEEL DETAILS SHEET), page 12 of '38958_60 Sarsfield Structural drawings.pdf'. Read by Claude on 2026-11-11 from 150 dpi renders; not confirmed by a person. Facts are the clear printed items only (not every note). 'forbidden' lists what the earlier automatic read wrongly attached to a detail, plus timber sizes that must not be read as steel plate. box_px is [x0, y0, x1, y1] on the page rendered at 'dpi'. 2026-11-11: detail 36's box widened to the right so the '6 WEB STIFFENER' label is inside it (the first box cut it off, so no reader could have found that fact).",
  "pdf": "38958_60 Sarsfield Structural drawings.pdf",
  "page": 12,
  "dpi": 150,
@@ -553,8 +553,8 @@
    "reference": "S102",
    "box_px": [
     1145,
-    2530,
-    1810,
+    2500,
+    1975,
     3360
    ],
    "facts": [

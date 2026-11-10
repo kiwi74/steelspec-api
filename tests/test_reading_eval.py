@@ -69,3 +69,15 @@ def test_a_malformed_key_is_refused(tmp_path):
     bad.write_text('{"details": {"1": {"facts": [{"kind": "rivet"}]}}}')
     with pytest.raises(KeyError_):
         load_key(bad)
+
+
+def test_the_parser_takes_the_last_complete_answer_and_tolerates_fences_notes_and_line_breaks():
+    from scripts.eval_detail_reading import PROMPT, _parse_answer, _parse_items
+    two = ('```json\n{"items": [{"kind": "weld", "size_mm": 20}]}\n```\n\n> Note: correcting.\n\n'
+           '```json\n{"detail": "28", "items": [{"kind": "plate", "dims_mm": [10], "text": "10mm BASE\nPLATE"}]}\n```')
+    assert _parse_items(two) == [{"kind": "plate", "dims_mm": [10], "text": "10mm BASE\nPLATE"}]
+    assert _parse_answer(two)["detail"] == "28"
+    assert _parse_items('Here you go: {"items": []} thanks {not json}') == []
+    assert _parse_items("no json at all") == [] and _parse_items('{"other": 1}') == []
+    assert _parse_items('{"items": [{"kind": "plate", "dims_mm": [1, 2]') == []      # cut off: nothing usable
+    assert "spacing_mm" in PROMPT and "ONE JSON object" in PROMPT

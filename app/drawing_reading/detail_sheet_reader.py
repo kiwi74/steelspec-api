@@ -65,6 +65,9 @@ class Window:
     box: tuple[int, int, int, int]            # x0, y0, x1, y1 on the page
     target_box: tuple[int, int, int, int]     # the title group, to be marked on the crop
     row: int
+    #: True for a window placed in an unusually wide gap between two titles, where a title may be hidden by
+    #: linework.  It has no title to mark; the reader is asked for the detail nearest the centre, if any.
+    synthetic: bool = False
 
 
 def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0) -> list[Title]:
@@ -104,6 +107,7 @@ def _rows(titles: Sequence[Title]) -> list[list[Title]]:
 
 def windows_for_titles(
     titles: Sequence[Title], page_width: int, page_height: int, *, overlap: float = 0.35,
+    gap_factor: float = 1.6,
 ) -> list[Window]:
     """One generous window per title (see the module docstring).  ``overlap`` is how far past the midpoint to the
     neighbouring title a window reaches, as a fraction of the distance to that neighbour."""
@@ -115,7 +119,9 @@ def windows_for_titles(
     for r, row in enumerate(rows):
         row_y = sum(t.top for t in row) / len(row)
         above = (sum(t.top for t in rows[r - 1]) / len(rows[r - 1])) if r else None
-        top = 0.0 if above is None else above - 0.2 * (row_y - above)
+        # start just below the titles of the row above, so a title that is not this row's is never in view (two
+        # readers took a drawing for the detail titled above it when both titles were visible)
+        top = 0.0 if above is None else max(t.top for t in rows[r - 1]) + 2.5 * unit
         gaps = [b.cx - a.cx for a, b in zip(row, row[1:])]
         usual_gap = sorted(gaps)[len(gaps) // 2] if gaps else page_width / 3
         for i, title in enumerate(row):
@@ -128,6 +134,19 @@ def windows_for_titles(
             target = (int(title.left - 0.3 * unit), int(title.top - 1.0 * unit),
                       int(title.left + title.width + 4.2 * unit), int(title.top + title.height + 1.6 * unit))
             out.append(Window(title, box, target, r))
+    # a gap much wider than the sheet's usual spacing may hide a detail whose title OCR could not read
+    all_gaps = sorted(b.cx - a.cx for row in rows for a, b in zip(row, row[1:]))
+    if all_gaps:
+        usual = all_gaps[len(all_gaps) // 2]
+        for r, row in enumerate(rows):
+            for a, b in zip(row, row[1:]):
+                if b.cx - a.cx > gap_factor * usual:
+                    mid = (a.cx + b.cx) / 2
+                    ghost = Title("?", mid - a.width * 1.1, (a.top + b.top) / 2, a.width, a.height)
+                    same = next(w for w in out if w.title is a)
+                    half = usual * (0.5 + overlap)
+                    box = (max(0, int(mid - half)), same.box[1], min(page_width, int(mid + half)), same.box[3])
+                    out.append(Window(ghost, box, (0, 0, 0, 0), r, synthetic=True))
     return out
 
 
