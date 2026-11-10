@@ -104,6 +104,15 @@ def run_pipeline(
     else:
         report["stages"]["ingest"] = "skipped: no answers file given"
 
+    # rows that came from a model's reading of the details sheet say so on the sheets that use them --------------
+    readers = sorted({(str(r.get("read_by")), str(r.get("read_on"))) for table in ("bolt_rows", "weld_rows", "plate_rows")
+                      for r in (connection_rows or {}).get(table, []) if r.get("read_status")})
+    reading_notes = tuple(
+        f"CONNECTION ROWS WITH IDS STARTING SS-RD WERE READ FROM THE DETAILS SHEET BY {who} ON {when}, ONE DETAIL AT A "
+        "TIME, AND HAVE NOT BEEN CONFIRMED BY A PERSON." for who, when in readers)
+    if readers:
+        report["connection_rows_read_by"] = [{"reader": who, "read_on": when} for who, when in readers]
+
     # shop standards printed in the general notes of every drawing (confirmed values only) ------------------
     note_lines = tuple(drawing_notes(load_store(library_store), shop)) if shop and library_store else ()
     part_notes = [(text, "SS-STD-001") for text in note_lines]
@@ -149,7 +158,7 @@ def run_pipeline(
         conn = render_connection_schedules(
             inputs_dir / "connection-schedules.pdf", bolt_rows=connection_rows.get("bolt_rows", []),
             weld_rows=connection_rows.get("weld_rows", []), plate_rows=connection_rows.get("plate_rows", []),
-            package_id=package_id, project_id=project_id, issue_date=issue_date, notes=note_lines)
+            package_id=package_id, project_id=project_id, issue_date=issue_date, notes=tuple(reading_notes) + tuple(note_lines))
         sheets.append(PackageSheet("SS-SCH-C-001", "CONNECTION SCHEDULES: PLATES, BOLTS, WELDS (DRAFT)", conn,
                                    status_note="rebuilt from the connection rows given"))
         if connection_rows.get("bolt_rows"):
@@ -190,7 +199,8 @@ def run_pipeline(
     for asm in assemblies:
         asm_dir.mkdir(exist_ok=True)
         asm_path = render_assembly_sheet(asm, asm_dir / f"{asm['drawing_number']}.pdf", package_id=package_id,
-                                         project_id=project_id, issue_date=issue_date, general_notes=part_notes)
+                                         project_id=project_id, issue_date=issue_date,
+                                         general_notes=[(t, "SS-SCH-C-001") for t in reading_notes] + part_notes)
         ends = ", ".join(f"{m['run']} {m['side']}" for m in asm["members"])[:70]
         sheets.append(PackageSheet(asm["drawing_number"], f"FITTING / ASSEMBLY: DETAIL {asm['number']} ({asm['section']})",
                                    asm_path, status_note=f"member ends: {ends}"))

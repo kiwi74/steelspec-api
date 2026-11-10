@@ -170,6 +170,10 @@ def rows_to_reading(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str
             size = re.match(r"^(M\d+|\d+G)", str(row["size"]).upper()).group(1)
             out.setdefault(n, []).append({"kind": "fastener", "size": size, "qty": row.get("qty_per_detail"),
                                           "grade": grade if printed else None})
+    for row in rows.get("section_rows", []):
+        n = number_of(row)
+        if n and row.get("designation"):
+            out.setdefault(n, []).append({"kind": "section", "designation": row["designation"]})
     for row in rows.get("weld_rows", []):
         n = number_of(row)
         if n:

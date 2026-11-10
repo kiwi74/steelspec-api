@@ -113,11 +113,11 @@ def assemblies_from_manifest(
     out: list[dict[str, Any]] = []
     seen_numbers: dict[str, int] = {}
     for (number, _), group in sorted(groups.items(), key=lambda kv: (int(kv[0][0]), kv[0][1])):
-        here = [dict(r) for r in (*bolts, *plates) if _same_detail(r, number)]
+        here = [dict(r) for r in (*bolts, *plates, *welds) if _same_detail(r, number)]
         group["elsewhere"] = [r for r in here if r.get("at_member_end") is False]
         group["bolts"] = [dict(r) for r in bolts if _same_detail(r, number) and r.get("at_member_end") is not False]
         group["plates"] = [dict(r) for r in plates if _same_detail(r, number) and r.get("at_member_end") is not False]
-        group["welds"] = [dict(r) for r in welds if _same_detail(r, number)]
+        group["welds"] = [dict(r) for r in welds if _same_detail(r, number) and r.get("at_member_end") is not False]
         seen_numbers[number] = seen_numbers.get(number, 0) + 1
         suffix = "" if seen_numbers[number] == 1 else f"-{seen_numbers[number]}"
         group["drawing_number"] = f"{ASSEMBLY_PREFIX}-D{number}{suffix}"
@@ -282,7 +282,8 @@ def render_assembly_sheet(
                      f"{', '.join(record_labels)}.  SAME DETAIL NUMBER, DIFFERENT SHEET REFERENCE (ONE MAY BE THE SHEET THE "
                      "DETAIL IS DRAWN ON, THE OTHER THE SHEET IT IS CUT FROM).")
     for other in assembly.get("elsewhere", []):
-        what = other.get("part_id") or f"{other.get('connection_id')} {_group_text(other)}"
+        what = other.get("part_id") or (f"{other.get('connection_id')} weld {other.get('size')}" if "size_status" in other
+                                        else f"{other.get('connection_id')} {_group_text(other)}")
         where = other.get("location") or other.get("type") or "ELSEWHERE ON THE DETAIL"
         notes.append(f"ALSO ON THIS DETAIL BUT NOT AT THIS MEMBER END: {what} — {where}.")
     for r in (*assembly["bolts"], *assembly["plates"], *assembly["welds"]):

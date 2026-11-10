@@ -224,3 +224,16 @@ def test_assembly_sheets_are_built_for_used_ends_with_a_printed_detail_and_join_
     assert report["stages"]["assemblies"]["details"] == ["20"]
     assert (tmp_path / "assemblies" / "SS-ASM-D20.pdf").exists()
     assert report["stages"]["package"]["status"].startswith("NOT FOR FABRICATION")
+
+
+def test_rows_read_by_a_model_are_named_as_unconfirmed_in_the_report(tmp_path):
+    rows = {"bolt_rows": [{"connection_id": "SS-RD-S1-D20-B1", "detail": "20/S101", "type": "fastener", "parts": "—",
+                           "size": "M20", "grade": "8.8/S", "grade_status": "FACT", "qty_per_detail": 2,
+                           "hole": "NOT ESTABLISHED", "hole_status": "NOT_ESTABLISHED", "remarks": "",
+                           "read_status": "MODEL_READING_UNCONFIRMED", "read_by": "some-model", "read_on": "2026-11-11"}],
+            "weld_rows": [], "plate_rows": []}
+    report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path, project_id="PRJ", package_id="PKG", issue_date=DATE,
+                          connection_rows=rows)
+    assert report["connection_rows_read_by"] == [{"reader": "some-model", "read_on": "2026-11-11"}]
+    text = " ".join(p.extract_text() for p in PdfReader(str(tmp_path / "inputs" / "connection-schedules.pdf")).pages)
+    assert "HAVE NOT BEEN CONFIRMED BY A PERSON" in text

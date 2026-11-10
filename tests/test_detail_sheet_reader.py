@@ -65,8 +65,13 @@ def test_reading_becomes_unconfirmed_rows_and_nothing_is_assumed():
     assert [p["part_id"] for p in plates] == ["SS-RD-S401-D5-P1", "SS-RD-S401-D38-P1", "SS-RD-S401-D38-P2"]
     full = plates[1]
     assert (full["thickness"], full["width"], full["length"], full["detail"]) == ("10", "240", "250", "38/S101")
+    assert full["mass_kg"] == "4.71" and plates[2]["mass_kg"] is None      # 250 x 240 x 10 steel, derived
     two = plates[2]
-    assert two["thickness"] == two["width"] == "NOT ESTABLISHED" and two["printed_dims"] == [250.0, 10.0]
+    assert (two["thickness"], two["width"], two["length"]) == ("10", "250", "NOT ESTABLISHED")
+    assert two["printed_dims"] == [250.0, 10.0] and "SMALLER IS THE THICKNESS" in two["dims_basis"]
+    assert (plates[0]["thickness"], plates[0]["width"]) == ("10", "NOT ESTABLISHED")
+    many = reading_to_rows({"1": [{"kind": "plate", "dims_mm": [10, 35, 75, 35]}]}, sheet="S", reader="r", read_on="d")
+    assert many["plate_rows"][0]["thickness"] == "NOT ESTABLISHED" and len(many["plate_rows"][0]["printed_dims"]) == 4
     assert plates[0]["detail"] == "5/S401"
     assert bolts[0]["size"] == "M20" and bolts[0]["qty_per_detail"] == 4 and bolts[0]["grade_status"] == "FACT"
     assert bolts[1]["grade"] == "NOT ESTABLISHED" and bolts[1]["qty_per_detail"] is None and len(bolts) == 2
@@ -84,3 +89,16 @@ def test_an_unusually_wide_gap_gets_a_window_with_no_title_to_mark():
     assert len(ghosts) == 1 and ghosts[0].row == 0
     x0, _, x1, _ = ghosts[0].box
     assert x0 < (1700 + 3900) / 2 + 128 < x1 and len([w for w in windows if not w.synthetic]) == 7
+
+
+def test_holes_are_assumed_only_for_bolts_and_only_with_a_practice_profile():
+    from app.cad_engine.detailer_practice import R1_R2_R3_R4_R9_PROFILE
+    from app.drawing_reading.detail_sheet_reader import assume_holes
+    reading = {"1": [{"kind": "fastener", "size": "M20", "qty": 2, "grade": "8.8/S", "text": "2 - M20 8.8/S BOLTS"},
+                     {"kind": "fastener", "size": "M12", "qty": 2, "text": "2-M12 COACH SCREWS"},
+                     {"kind": "fastener", "size": "M16", "qty": 4, "text": "4 - M16 CHEMSETS"}]}
+    rows = reading_to_rows(reading, sheet="S", reader="r", read_on="d")
+    assert assume_holes(rows, None) == 0 and all(b["hole"] == "NOT ESTABLISHED" for b in rows["bolt_rows"])
+    assert assume_holes(rows, R1_R2_R3_R4_R9_PROFILE) == 1
+    assert rows["bolt_rows"][0]["hole"] == "22 (ASSUMED R1)" and rows["bolt_rows"][0]["hole_status"] == "ASSUMED_STANDARD_PRACTICE"
+    assert rows["bolt_rows"][1]["hole"] == rows["bolt_rows"][2]["hole"] == "NOT ESTABLISHED"

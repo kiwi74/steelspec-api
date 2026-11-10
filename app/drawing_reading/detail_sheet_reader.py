@@ -33,7 +33,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-__all__ = ["Title", "Window", "find_titles", "windows_for_titles", "coverage", "reading_to_rows",
+__all__ = ["Title", "Window", "find_titles", "windows_for_titles", "coverage", "reading_to_rows", "assume_holes",
            "TITLE_WORDS", "READ_STATUS"]
 
 TITLE_WORDS = ("DETAIL", "SECTION")
@@ -183,8 +183,10 @@ def reading_to_rows(
 ) -> dict[str, list[dict[str, Any]]]:
     """Connection rows from ``{"<detail>": {"reference": "S102", "items": [...]}}`` (or a bare item list per detail).
 
-    Plates: the smallest printed dimension is taken as the thickness only when three are printed; with fewer, which
-    figure is which is not stated, so they are kept in ``printed_dims`` and the columns stay NOT ESTABLISHED.
+    Plates: the printed figures are always kept in ``printed_dims``.  The smallest is taken as the thickness (a plate
+    or flat is always called up with its thickness as the smallest figure); with three figures the other two are
+    width and length, with two the larger is the width and the length stays NOT ESTABLISHED, with one only the
+    thickness is known.  ``dims_basis`` says which case applied.
     """
     rows: dict[str, list[dict[str, Any]]] = {"bolt_rows": [], "weld_rows": [], "plate_rows": [], "section_rows": []}
     for number in sorted(reading, key=lambda n: (len(str(n)), str(n))):
@@ -210,12 +212,21 @@ def reading_to_rows(
                 dims = _dims(item)
                 if not dims:
                     continue
-                three = len(dims) == 3
+                if len(dims) > 3:      # more than a size: not safe to say which figure is which
+                    thickness = width = length = _NOT
+                    basis = "MORE THAN THREE PRINTED FIGURES: NOT ASSIGNED"
+                else:
+                    thickness = f"{dims[-1]:g}"
+                    width = f"{dims[-2]:g}" if len(dims) >= 2 else _NOT
+                    length = f"{dims[0]:g}" if len(dims) == 3 else _NOT
+                    basis = {1: "ONE PRINTED FIGURE: THE THICKNESS", 2: "TWO PRINTED FIGURES: SMALLER IS THE THICKNESS",
+                             3: "THREE PRINTED FIGURES: SMALLEST IS THE THICKNESS"}[len(dims)]
+                mass = (f"{dims[0] * dims[1] * dims[2] * 7850e-9:.2f}" if len(dims) == 3 else None)  # derived, steel
                 rows["plate_rows"].append({
                     **base, "part_id": new_id("P"), "type": label or kind,
-                    "thickness": f"{dims[2]:g}" if three else _NOT, "width": f"{dims[1]:g}" if three else _NOT,
-                    "length": f"{dims[0]:g}" if three else _NOT, "printed_dims": dims,
-                    "grade": _NOT, "quantity": None, "mass_kg": None})
+                    "thickness": thickness, "width": width, "length": length, "printed_dims": dims,
+                    "dims_basis": basis,
+                    "grade": _NOT, "quantity": None, "mass_kg": mass})
             elif kind in ("fastener", "bolt", "anchor", "screw"):
                 size = str(item.get("size") or "").strip().upper()
                 if not size:
@@ -237,3 +248,27 @@ def reading_to_rows(
             elif kind == "section" and str(item.get("designation") or "").strip():
                 rows["section_rows"].append({**base, "designation": str(item["designation"]).strip()})
     return rows
+
+
+_NOT_A_BOLT = ("SCREW", "CHEMSET", "ANCHOR", "H.D", "HD BOLT", "NELSON", "STUD")
+
+
+def assume_holes(rows: Mapping[str, list[dict[str, Any]]], practice: Any) -> int:
+    """Fill each bolt row's hole from the practice profile's hole rule (R1), flagged ASSUMED, in place.
+
+    Only for rows whose printed label reads as a bolt: screws, chemsets, anchors and cast-in bolts are left NOT
+    ESTABLISHED.  Returns how many rows were filled.  With ``practice`` None nothing changes.
+    """
+    from app.cad_engine.detailer_practice import STATUS_ASSUMED, assume_hole_diameter
+
+    filled = 0
+    for row in rows.get("bolt_rows", []):
+        label = str(row.get("printed_text") or "").upper()
+        if any(word in label for word in _NOT_A_BOLT) or row.get("hole_status") != "NOT_ESTABLISHED":
+            continue
+        assumed = assume_hole_diameter(bolt_size=row.get("size"), printed_diameter_mm=None, conflicted_fields=(),
+                                       profile=practice)
+        if assumed is not None:
+            row["hole"], row["hole_status"] = f"{assumed.value:g} (ASSUMED {assumed.rule_id})", STATUS_ASSUMED
+            filled += 1
+    return filled
