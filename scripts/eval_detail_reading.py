@@ -121,8 +121,13 @@ def _parse_items(text: str) -> list:
     return _parse_answer(text).get("items", [])
 
 
-def _ask(api_key: str, model: str, png: Path, max_tokens: int) -> tuple[str, dict]:
-    """One Messages API call over plain HTTPS (no SDK needed, so the test runs anywhere Python does)."""
+def _ask(api_key: str, model: str, png: Path, max_tokens: int, *, retries: int = 1) -> tuple[str, dict]:
+    """One Messages API call over plain HTTPS (no SDK needed, so the test runs anywhere Python does).
+
+    A higher max_tokens means a longer-running call, which is more likely to hit a transient network drop
+    (read timeout, connection reset) with nothing wrong on the API side.  Those are retried once after a short
+    pause; an HTTP error from the API itself (4xx/5xx) is not retried and raises straight away.
+    """
     body = json.dumps({
         "model": model, "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": [
@@ -132,11 +137,19 @@ def _ask(api_key: str, model: str, png: Path, max_tokens: int) -> tuple[str, dic
     request = urllib.request.Request(
         "https://api.anthropic.com/v1/messages", data=body, method="POST",
         headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            message = json.loads(response.read())
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}") from None
+    attempt = 0
+    while True:
+        try:
+            with urllib.request.urlopen(request, timeout=240) as response:
+                message = json.loads(response.read())
+            break
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}") from None
+        except (urllib.error.URLError, OSError, TimeoutError):
+            if attempt >= retries:
+                raise
+            attempt += 1
+            time.sleep(2 * attempt)
     text = "".join(block.get("text", "") for block in message.get("content", []) if block.get("type") == "text")
     usage = message.get("usage", {})
     return text, {"input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0)}
