@@ -57,7 +57,11 @@ where each item is one of""" + PROMPT.split("where each item is one of")[1]
 
 
 def ocr_words(png: Path) -> list[dict]:
-    result = subprocess.run(["tesseract", str(png), "stdout", "--psm", "11", "tsv"], capture_output=True)
+    """Pipe the image bytes in on stdin rather than passing a path: on some tesseract/Leptonica builds a path
+    read intermittently fails (fopenReadStream errors) for reasons that don't reproduce on a manual re-run; stdin
+    sidesteps whatever filesystem-path handling that is."""
+    data = png.read_bytes()
+    result = subprocess.run(["tesseract", "-", "stdout", "--psm", "11", "tsv"], input=data, capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(
             f"tesseract failed ({result.returncode}): "
