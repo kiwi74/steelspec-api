@@ -18,7 +18,9 @@ THE STEPS (each one separate and testable)
    ``{"detail": "35", "reference": "S102", "items": [...]}`` in the reading-test item format.
 4. ``reading_to_rows``: the reading as SteelSpec connection rows.  Every row says who read it and when, carries
    CONFIRM in its remarks, and is never an engineer's approval.  A printed quantity or grade that was not read stays
-   NOT ESTABLISHED; nothing is assumed here.
+   NOT ESTABLISHED; nothing is assumed here.  Each row also carries the item's ``association`` (member, member end,
+   component, what it connects, the evidence and whether that association is explicit/derived/inferred/unresolved);
+   an item the drawing does not place keeps NOT ESTABLISHED and UNRESOLVED rather than an invented location.
 
 WHAT IT DOES NOT DO
 ===================
@@ -34,10 +36,11 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 __all__ = ["Title", "Window", "find_titles", "windows_for_titles", "coverage", "reading_to_rows", "assume_holes",
-           "TITLE_WORDS", "READ_STATUS"]
+           "TITLE_WORDS", "READ_STATUS", "ASSOCIATION_STATUSES"]
 
 TITLE_WORDS = ("DETAIL", "SECTION")
 READ_STATUS = "MODEL_READING_UNCONFIRMED"
+ASSOCIATION_STATUSES = ("EXPLICIT", "DERIVED", "INFERRED", "UNRESOLVED")
 _NOT = "NOT ESTABLISHED"
 
 
@@ -110,25 +113,41 @@ def windows_for_titles(
     gap_factor: float = 1.6,
 ) -> list[Window]:
     """One generous window per title (see the module docstring).  ``overlap`` is how far past the midpoint to the
-    neighbouring title a window reaches, as a fraction of the distance to that neighbour."""
+    neighbouring title a window reaches, as a fraction of the distance to that neighbour.
+
+    A window starts at the page top unless a title in an **earlier row** has its full displayed title group
+    (word plus numbered bubble) inside the window's horizontal span: only a title that can actually appear in the
+    crop constrains its top.  A row with a single title takes its missing side from the nearest title in another
+    row, reaching to that title's displayed group rather than to the middle of the gap, so a wide lone detail is
+    not clipped before the gutters can be measured.  Same-row neighbours keep the existing ``overlap``.
+    """
     if not titles:
         return []
     rows = _rows(titles)
     unit = sorted(t.height for t in titles)[len(titles) // 2]
     out: list[Window] = []
     for r, row in enumerate(rows):
-        row_y = sum(t.top for t in row) / len(row)
-        above = (sum(t.top for t in rows[r - 1]) / len(rows[r - 1])) if r else None
-        # start just below the titles of the row above, so a title that is not this row's is never in view (two
-        # readers took a drawing for the detail titled above it when both titles were visible)
-        top = 0.0 if above is None else max(t.top for t in rows[r - 1]) + 2.5 * unit
         gaps = [b.cx - a.cx for a, b in zip(row, row[1:])]
         usual_gap = sorted(gaps)[len(gaps) // 2] if gaps else page_width / 3
+        single = len(row) == 1
         for i, title in enumerate(row):
-            left_gap = (title.cx - row[i - 1].cx) if i else None
-            right_gap = (row[i + 1].cx - title.cx) if i + 1 < len(row) else None
-            x0 = title.cx - (left_gap * (0.5 + overlap) if left_gap else usual_gap)
-            x1 = title.cx + (right_gap * (0.5 + overlap) if right_gap else usual_gap * 1.3)
+            if single:
+                left_other = next((t for t in sorted(titles, key=lambda t: t.cx, reverse=True)
+                                   if t.cx < title.cx and t is not title), None)
+                right_other = next((t for t in sorted(titles, key=lambda t: t.cx)
+                                    if t.cx > title.cx and t is not title), None)
+                x0 = (left_other.left - 0.3 * unit) if left_other is not None else title.cx - usual_gap
+                x1 = (right_other.left + right_other.width + 4.2 * unit
+                      if right_other is not None else title.cx + usual_gap * 1.3)
+            else:
+                left_gap = (title.cx - row[i - 1].cx) if i else None
+                right_gap = (row[i + 1].cx - title.cx) if i + 1 < len(row) else None
+                x0 = title.cx - (left_gap * (0.5 + overlap) if left_gap else usual_gap)
+                x1 = title.cx + (right_gap * (0.5 + overlap) if right_gap else usual_gap * 1.3)
+            # only an earlier-row title whose word+bubble can fall inside this window may lower its top
+            above = [t for prev in rows[:r] for t in prev
+                     if t.left - 0.3 * unit < x1 and t.left + t.width + 4.2 * unit > x0]
+            top = max((t.top + t.height + 1.5 * unit for t in above), default=0.0)
             bottom = max(t.top + t.height for t in row) + 4.0 * unit
             box = (max(0, int(x0)), max(0, int(top)), min(page_width, int(x1)), min(page_height, int(bottom)))
             target = (int(title.left - 0.3 * unit), int(title.top - 1.0 * unit),
@@ -178,6 +197,38 @@ def _dims(item: Mapping[str, Any]) -> list[float]:
     return sorted(out, reverse=True)
 
 
+def _strings(value: Any) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(v).strip() for v in value if v is not None and str(v).strip()]
+
+
+def _association(item: Mapping[str, Any]) -> dict[str, Any]:
+    """What the drawing says the item belongs to, with every unstated part kept as NOT ESTABLISHED.
+
+    The reader may return no association at all (an older reading, or a general note): then the row says
+    UNRESOLVED rather than guessing.  A status outside the four accepted words is downgraded to UNRESOLVED, and an
+    association with no member, position, component or connection is UNRESOLVED whatever it claims.
+    """
+    raw = item.get("association")
+    raw = raw if isinstance(raw, Mapping) else {}
+    member = str(raw.get("member") or "").strip()
+    member_end = str(raw.get("member_end") or "").strip()
+    component = str(raw.get("component") or "").strip()
+    evidence = str(raw.get("evidence") or "").strip()
+    status = str(raw.get("status") or "").strip().upper()
+    if status not in ASSOCIATION_STATUSES:
+        status = "UNRESOLVED"
+    connects = _strings(raw.get("connects"))
+    conflicts = _strings(raw.get("conflicts"))
+    if not any((member, member_end, component, connects)):
+        status = "UNRESOLVED"
+    return {"member": member or _NOT, "member_end": member_end or _NOT,
+            "component": component or _NOT, "connects": connects,
+            "association_evidence": evidence or _NOT,
+            "association_status": status, "association_conflicts": conflicts}
+
+
 def reading_to_rows(
     reading: Mapping[str, Any], *, sheet: str, reader: str, read_on: str, id_prefix: str = "SS-RD",
 ) -> dict[str, list[dict[str, Any]]]:
@@ -207,7 +258,7 @@ def reading_to_rows(
             kind = str(item.get("kind") or "").lower()
             label = str(item.get("text") or "").strip()
             base = {"detail": detail, "read_status": READ_STATUS, "read_by": reader, "read_on": read_on,
-                    "printed_text": label, "remarks": remark}
+                    "printed_text": label, "remarks": remark, **_association(item)}
             if kind in ("plate", "cleat", "flat", "stiffener"):
                 dims = _dims(item)
                 if not dims:

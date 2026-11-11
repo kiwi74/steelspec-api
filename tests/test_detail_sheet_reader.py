@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from app.drawing_reading.detail_sheet_reader import (
     READ_STATUS,
+    Title,
+    Window,
     coverage,
     find_titles,
     reading_to_rows,
@@ -89,6 +91,199 @@ def test_an_unusually_wide_gap_gets_a_window_with_no_title_to_mark():
     assert len(ghosts) == 1 and ghosts[0].row == 0
     x0, _, x1, _ = ghosts[0].box
     assert x0 < (1700 + 3900) / 2 + 128 < x1 and len([w for w in windows if not w.synthetic]) == 7
+
+
+def _page(blocks, width=400, height=200):
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    for box in blocks:
+        draw.rectangle(box, fill="black")
+    return image
+
+
+def _window(title, box):
+    return Window(title, box, (0, 0, 0, 0), 0)
+
+
+def _trim(page, windows, titles):
+    from scripts.read_detail_sheet import trim_windows_to_gutters
+    return trim_windows_to_gutters(page, windows, titles)
+
+
+def _covers(window, block):
+    x0, y0, x1, y1 = window.box
+    bx0, by0, bx1, by1 = block
+    return x0 <= bx0 and y0 <= by0 and bx1 <= x1 and by1 <= y1
+
+
+def _overlap(window, block):
+    x0, y0, x1, y1 = window.box
+    bx0, by0, bx1, by1 = block
+    return max(0, min(x1, bx1) - max(x0, bx0)) * max(0, min(y1, by1) - max(y0, by0))
+
+
+def test_a_single_title_row_reaches_the_next_title_group_not_a_page_third():
+    words = [_w("DETAIL", 557, 586, 115, 30), _w("DETAIL", 1791, 841, 116, 29),
+             _w("DETAIL", 2594, 841, 116, 29)]
+    windows = windows_for_titles(find_titles(words), 4967, 3508)
+    by_left = {w.title.left: w for w in windows}
+    assert by_left[557].box[1] == 0          # no earlier title overlaps the lone window
+    assert by_left[1791].box[1] == 0         # 39 is above, but its title group is left of this window
+    assert by_left[2594].box[1] == 0         # 41's upper content is no longer clipped
+    # the lone title reaches 40's full displayed group (word + bubble), not a third of the page
+    assert by_left[557].box[2] >= int(1791 + 116 + 4.2 * 29) - 1
+    assert by_left[557].box[2] < 2835
+    for w in windows:
+        assert w.box[0] <= w.title.left and w.title.left + w.title.width <= w.box[2]
+        assert w.box[1] <= w.title.top and w.title.top + w.title.height <= w.box[3]
+
+
+def test_only_an_overlapping_title_in_an_earlier_row_lowers_the_top():
+    no_overlap = [_w("DETAIL", 500, 880), _w("DETAIL", 1900, 1200), _w("DETAIL", 2200, 1200)]
+    lower = next(w for w in windows_for_titles(find_titles(no_overlap), 4967, 3508)
+                 if w.title.left == 1900)
+    assert lower.box[1] == 0                 # the upper title is far to the left, outside this window
+    overlap = [_w("DETAIL", 1500, 880), _w("DETAIL", 1900, 1200), _w("DETAIL", 2200, 1200)]
+    lower = next(w for w in windows_for_titles(find_titles(overlap), 4967, 3508)
+                 if w.title.left == 1900)
+    assert lower.box[1] > 880                # this title group does overlap, so it lowers the top
+    # a title merely set higher in the SAME row is not a title above
+    same_row = [_w("DETAIL", 1500, 1150), _w("DETAIL", 1700, 1200)]
+    assert all(w.box[1] == 0 for w in windows_for_titles(find_titles(same_row), 4967, 3508))
+
+
+def test_gutter_trim_keeps_the_margin_on_the_target_side():
+    a_title = Title("DETAIL", 40, 120, 30, 12)
+    b_title = Title("DETAIL", 170, 120, 30, 12)
+    page = _page([(20, 20, 100, 100), (150, 20, 230, 100)])
+    trimmed = _trim(page, [_window(a_title, (0, 0, 200, 150)), _window(b_title, (120, 0, 300, 150))],
+                    [a_title, b_title])
+    assert 100 < trimmed[0].box[2] < 150      # the margin sits in the gutter, not inside A
+    assert 100 < trimmed[1].box[0] < 150      # and on the other side of the same gutter
+    assert _covers(trimmed[0], (20, 20, 100, 100))
+    assert _covers(trimmed[1], (150, 20, 230, 100))
+    assert not _overlap(trimmed[0], (150, 20, 230, 100))
+    assert not _overlap(trimmed[1], (20, 20, 100, 100))
+    for w in trimmed:
+        assert w.box[0] <= w.title.left and w.title.left + w.title.width <= w.box[2]
+
+
+def test_internal_whitespace_is_not_taken_for_the_neighbour_gutter():
+    a_title = Title("DETAIL", 50, 120, 30, 12)
+    b_title = Title("DETAIL", 280, 120, 30, 12)
+    page = _page([(20, 20, 80, 100), (120, 20, 200, 100), (260, 20, 340, 100)])
+    trimmed = _trim(page, [_window(a_title, (0, 0, 250, 150)), _window(b_title, (200, 0, 400, 150))],
+                    [a_title, b_title])
+    assert 200 < trimmed[0].box[2] < 260      # the 200-260 separation, not the 80-120 internal gap
+    assert 200 < trimmed[1].box[0] < 260
+    assert _covers(trimmed[0], (20, 20, 80, 100))
+    assert _covers(trimmed[0], (120, 20, 200, 100))
+    assert _covers(trimmed[1], (260, 20, 340, 100))
+
+
+def test_a_narrow_gutter_is_left_alone():
+    a_title = Title("DETAIL", 40, 120, 30, 12)
+    b_title = Title("DETAIL", 170, 120, 30, 12)
+    page = _page([(20, 20, 100, 100), (110, 20, 230, 100)])       # 10 px gutter, below the minimum
+    trimmed = _trim(page, [_window(a_title, (0, 0, 200, 150)), _window(b_title, (120, 0, 300, 150))],
+                    [a_title, b_title])
+    assert [w.box for w in trimmed] == [(0, 0, 200, 150), (120, 0, 300, 150)]
+
+
+def test_a_leader_crossing_the_gutter_prevents_the_trim():
+    from PIL import ImageDraw
+    a_title = Title("DETAIL", 40, 120, 30, 12)
+    b_title = Title("DETAIL", 170, 120, 30, 12)
+    page = _page([(20, 20, 100, 100), (150, 20, 230, 100)])
+    ImageDraw.Draw(page).line([(100, 60), (150, 60)], fill="black", width=1)
+    trimmed = _trim(page, [_window(a_title, (0, 0, 200, 150)), _window(b_title, (120, 0, 300, 150))],
+                    [a_title, b_title])
+    assert [w.box for w in trimmed] == [(0, 0, 200, 150), (120, 0, 300, 150)]
+
+
+def test_synthetic_hidden_title_windows_are_not_trimmed():
+    a_title = Title("DETAIL", 40, 120, 30, 12)
+    ghost = Title("?", 120, 120, 30, 12)
+    page = _page([(20, 20, 100, 100), (150, 20, 230, 100)])
+    real = _window(a_title, (0, 0, 200, 150))
+    hidden = Window(ghost, (120, 0, 300, 150), (0, 0, 0, 0), 0, synthetic=True)
+    trimmed = _trim(page, [real, hidden], [a_title])
+    assert trimmed[1].box == (120, 0, 300, 150)
+
+
+def test_the_trim_never_crosses_the_target_title_word():
+    target = Title("DETAIL", 100, 120, 60, 12)
+    left = Title("DETAIL", 20, 120, 30, 12)
+    page = _page([(10, 20, 40, 100), (150, 20, 230, 100)])
+    window = _window(target, (0, 0, 260, 150))
+    trimmed = _trim(page, [window], [left, target])
+    assert trimmed[0].box[0] == 0             # the only gutter would have crossed the title word
+    assert trimmed[0].box[0] <= target.left and target.left + target.width <= trimmed[0].box[2]
+
+
+def test_dense_layout_windows_keep_their_own_ink_and_exclude_their_neighbours():
+    blocks = {
+        "A": (20, 20, 120, 100), "B": (200, 20, 300, 100), "C": (380, 20, 480, 100),
+        "D": (20, 180, 120, 280), "E": (200, 180, 300, 280), "F": (380, 180, 480, 280),
+        "G": (240, 360, 360, 440),
+    }
+    page = _page(list(blocks.values()), 600, 520)
+    words = [_w("DETAIL", 40, 120, 30, 12), _w("DETAIL", 220, 120, 30, 12),
+             _w("DETAIL", 400, 120, 30, 12), _w("DETAIL", 40, 300, 30, 12),
+             _w("DETAIL", 220, 300, 30, 12), _w("DETAIL", 400, 300, 30, 12),
+             _w("DETAIL", 270, 460, 30, 12)]
+    titles = find_titles(words)
+    windows = _trim(page, windows_for_titles(titles, 600, 520), titles)
+    by_title = {(w.title.left, w.title.top): w for w in windows}
+    mapping = {(40, 120): "A", (220, 120): "B", (400, 120): "C", (40, 300): "D",
+               (220, 300): "E", (400, 300): "F", (270, 460): "G"}
+    for position, name in mapping.items():
+        window = by_title[position]
+        assert _covers(window, blocks[name]), (name, window.box)
+        for other, block in blocks.items():
+            if other != name:
+                assert _overlap(window, block) == 0, (name, other, window.box)
+
+
+def test_an_items_association_is_carried_onto_the_row_with_its_evidence():
+    reading = {"38": [{"kind": "fastener", "size": "M20", "qty": 4, "grade": "8.8/S",
+                       "text": "4 - M20 8.8/S BOLTS",
+                       "association": {"member": "B15", "member_end": "AT GRID J", "component": "250x10 PL",
+                                       "connects": ["B15 250UC73", "250x10 PL"],
+                                       "evidence": "leader from '250x10 PL / 4 - M20 8.8/S BOLTS' to the plate "
+                                                   "under B15 at grid J",
+                                       "status": "explicit", "conflicts": []}}]}
+    row = reading_to_rows(reading, sheet="S401", reader="r", read_on="d")["bolt_rows"][0]
+    assert (row["member"], row["member_end"], row["component"]) == ("B15", "AT GRID J", "250x10 PL")
+    assert row["connects"] == ["B15 250UC73", "250x10 PL"]
+    assert row["association_status"] == "EXPLICIT" and "grid J" in row["association_evidence"]
+
+
+def test_a_missing_status_is_unresolved_and_competing_readings_are_kept():
+    reading = {"1": [{"kind": "plate", "dims_mm": [10], "text": "10 PL",
+                      "association": {"member": "B15", "component": "10 PL", "conflicts": ["could be B16"]}}]}
+    row = reading_to_rows(reading, sheet="S", reader="r", read_on="d")["plate_rows"][0]
+    assert row["member"] == "B15" and row["association_status"] == "UNRESOLVED"
+    assert row["association_conflicts"] == ["could be B16"]
+
+
+def test_an_item_with_no_association_stays_unresolved():
+    row = reading_to_rows({"1": [{"kind": "plate", "dims_mm": [10]}]}, sheet="S", reader="r",
+                          read_on="d")["plate_rows"][0]
+    assert (row["member"], row["member_end"], row["component"]) == (
+        "NOT ESTABLISHED", "NOT ESTABLISHED", "NOT ESTABLISHED")
+    assert row["connects"] == [] and row["association_status"] == "UNRESOLVED"
+
+
+def test_the_prompt_asks_for_evidence_and_keeps_uncertainty():
+    from scripts.eval_detail_reading import PROMPT
+    for field in ('"member"', '"member_end"', '"component"', '"connects"', '"evidence"', '"status"',
+                  '"conflicts"'):
+        assert field in PROMPT
+    for phrase in ("EXPLICIT", "DERIVED", "INFERRED", "UNRESOLVED", "Nearness is not evidence",
+                   "Do not force START/END/TOP/BOTTOM/LEFT/RIGHT"):
+        assert phrase in PROMPT
 
 
 def test_holes_are_assumed_only_for_bolts_and_only_with_a_practice_profile():

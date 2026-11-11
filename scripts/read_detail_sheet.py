@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import datetime
 import io
 import json
@@ -30,6 +31,9 @@ os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "practice-placeholder-not-a-c
 
 from app.accuracy.reading_eval import load_key, score_reading  # noqa: E402
 from app.drawing_reading.detail_sheet_reader import (  # noqa: E402
+    Title,
+    Window,
+    _rows,
     coverage,
     find_titles,
     reading_to_rows,
@@ -57,6 +61,93 @@ def ocr_words(png: Path) -> list[dict]:
                          check=True).stdout
     return [r for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE)
             if (r.get("text") or "").strip()]
+
+
+def _ink_image(page):
+    """The page as an ink mask: 255 where there is ink, 0 on white.  PIL only."""
+    return page.convert("L").point(lambda value: 255 if value < 200 else 0)
+
+
+def _empty_runs(ink, x0: float, x1: float, y0: float, y1: float, min_width: int) -> list[tuple[int, int]]:
+    """Empty column runs in ``[x0, x1)`` over the vertical range ``[y0, y1)``, page coordinates."""
+    x0, x1 = max(0, int(x0)), min(ink.width, int(x1))
+    y0, y1 = max(0, int(y0)), min(ink.height, int(y1))
+    if x1 - x0 < min_width or y1 <= y0:
+        return []
+    strip = ink.crop((x0, y0, x1, y1))
+    if strip.getbbox() is None:                     # the whole range is white
+        return [(x0, x1)]
+    runs: list[tuple[int, int]] = []
+    start = None
+    for offset in range(strip.width):
+        empty = strip.crop((offset, 0, offset + 1, strip.height)).getbbox() is None
+        if empty and start is None:
+            start = offset
+        elif not empty and start is not None:
+            if offset - start >= min_width:
+                runs.append((x0 + start, x0 + offset))
+            start = None
+    if start is not None and strip.width - start >= min_width:
+        runs.append((x0 + start, x0 + strip.width))
+    return runs
+
+
+def trim_windows_to_gutters(page, windows: list[Window], titles: list[Title]) -> list[Window]:
+    """Pull each window edge back to a wide, genuinely empty ink gutter between it and the neighbouring title.
+
+    The gutter is chosen as the widest empty run (ties go to the run nearer the neighbour) in the window's
+    vertical range, between the target title and the nearest title on that side.  The margin stays on the target's
+    side of the gutter: a right edge becomes ``gutter_start + margin`` and a left edge ``gutter_end - margin``.
+    The trim never crosses the target title word, never grows a window, and leaves a window unchanged when no
+    sufficiently wide empty run exists or when the window is synthetic (a hidden-title window has no real title).
+    """
+    if not windows or not titles:
+        return list(windows)
+    ink = _ink_image(page)
+    unit = sorted(t.height for t in titles)[len(titles) // 2]
+    min_gutter = max(20, int(2 * unit))
+    margin = max(1, int(unit))
+    rows = _rows(titles)
+    row_of = {id(t): row for row in rows for t in row}
+    by_cx_desc = sorted(titles, key=lambda t: t.cx, reverse=True)
+    by_cx = sorted(titles, key=lambda t: t.cx)
+    out: list[Window] = []
+    for window in windows:
+        if window.synthetic:
+            out.append(window)
+            continue
+        title = window.title
+        bx0, by0, bx1, by1 = window.box
+        x0, x1 = bx0, bx1
+        # the visual neighbour is in the target's own title row; only a lone title looks to another row
+        same_ids = {id(t) for t in row_of.get(id(title), []) if t is not title}
+        left = next((t for t in by_cx_desc if id(t) in same_ids and t.cx < title.cx), None)
+        if left is None:
+            left = next((t for t in by_cx_desc if t.cx < title.cx and t is not title), None)
+        right = next((t for t in by_cx if id(t) in same_ids and t.cx > title.cx), None)
+        if right is None:
+            right = next((t for t in by_cx if t.cx > title.cx and t is not title), None)
+        if left is not None:
+            runs = _empty_runs(ink, left.cx, title.cx + 1, by0, by1, min_gutter)
+            candidates = [r for r in runs if left.cx <= r[1] <= title.cx]
+            if candidates:
+                _start, end = min(candidates, key=lambda r: (-(r[1] - r[0]), r[0]))
+                edge = end - margin
+                if x0 < edge < title.left:
+                    x0 = edge
+        if right is not None:
+            runs = _empty_runs(ink, title.cx, right.cx + 1, by0, by1, min_gutter)
+            candidates = [r for r in runs if title.cx <= r[0] <= right.cx]
+            if candidates:
+                start, _end = min(candidates, key=lambda r: (-(r[1] - r[0]), -r[1]))
+                edge = start + margin
+                if title.left + title.width < edge < x1:
+                    x1 = edge
+        if x1 > x0 and (x0, x1) != (bx0, bx1):
+            out.append(dataclasses.replace(window, box=(x0, by0, x1, by1)))
+        else:
+            out.append(window)
+    return out
 
 
 def main() -> None:
@@ -96,6 +187,10 @@ def main() -> None:
         page = Image.open(page_png).convert("RGB")
         titles = find_titles(ocr_words(page_png))
         windows = windows_for_titles(titles, page.width, page.height)
+        untrimmed = windows
+        windows = trim_windows_to_gutters(page, windows, titles)
+        report["windows_trimmed"] = sum(1 for before, after in zip(untrimmed, windows)
+                                        if before.box != after.box)
         report["titles_found"] = len(titles)
         crops = []
         for index, w in enumerate(windows, start=1):

@@ -38,8 +38,9 @@ os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "practice-placeholder-not-a-c
 from app.accuracy.reading_eval import load_key, render_markdown, rows_to_reading, score_reading  # noqa: E402
 
 PROMPT = """This image is ONE connection detail cropped from a structural engineer's steel details sheet.
-List what is PRINTED on this detail. Read only this detail; text cut off at the image edge belongs to a neighbouring
-detail and must be ignored. Do not infer anything that is not printed.
+List what is PRINTED on this detail and, where the drawing establishes it, what each printed item belongs to.
+Read only this detail; text cut off at the image edge belongs to a neighbouring detail and must be ignored.
+Do not infer anything that is not printed or unambiguously drawn.
 
 Return JSON only, no prose: {"items": [...]} where each item is one of
   {"kind": "section", "designation": "<as printed, e.g. 250UC73, 200PFC, 89x6SHS, 100x10EA>"}
@@ -56,6 +57,34 @@ Rules:
 - A bolt, anchor, chemset or screw is a fastener. "size" is the diameter only ("M12-800 BOLTS" is size "M12",
   spacing_mm 800). If a quantity or grade is not printed, use null.
 - A weld symbol with a number is a weld of that size. Drypack, mortar, cover and packing thicknesses are not welds.
+- Every item may carry an "association" saying what it belongs to. Omit it only when the item is a general note
+  with no member, plate or component:
+  "association": {
+    "member": "<member mark or section as printed, e.g. B15, 150UB18; null if not established>",
+    "member_end": "<position on that member in the drawing's own words, e.g. END, TOP, BOTTOM, LEFT, RIGHT, AT GRID J, AT THE SLAB EDGE; null if not established>",
+    "component": "<the plate, cleat, stiffener or other part the item passes through or attaches to, using its printed label; null if not established>",
+    "connects": ["<printed name of one connected component>", "<printed name of the other>"],
+    "evidence": "<the leader, label, callout, dimension, section reference or view that ties the item to it, and where it points>",
+    "status": "EXPLICIT | DERIVED | INFERRED | UNRESOLVED",
+    "conflicts": ["<a competing association and the evidence for it>"]
+  }
+Association rules:
+- EXPLICIT: a leader, label, callout, section reference or unambiguous drawn connection geometry ties the item to
+  the member or component.
+- DERIVED: the tie follows from printed dimensions or geometry without a leader; say how in evidence.
+- INFERRED: the drawing suggests but does not establish the tie. It is not a design fact.
+- UNRESOLVED: the drawing does not establish it. Leave the unknown fields null and say what is missing in evidence.
+- Use the drawing's own terms. Do not force START/END/TOP/BOTTOM/LEFT/RIGHT on a detail whose orientation the
+  drawing does not establish.
+- Physical location is not a connection: "component" is what the item passes through or attaches to; "member" is
+  what it sits on or joins.
+- Nearness is not evidence. A bolt symbol beside a plate is not thereby bolted to it; a label's proximity is not
+  proof. Follow the leader or the drawn hole and connection geometry.
+- Put a component in "connects" only when BOTH connected components are identified on this detail; otherwise leave
+  it empty and explain in evidence.
+- If two associations are possible, record both in conflicts, use UNRESOLVED and do not choose one without evidence.
+- Do not invent a member mark, plate identity, bolt quantity, hole size, grade, weld or connection arrangement.
+- A fabricator's or shop drawing's interpretation is not design evidence.
 - Give ONE JSON object and nothing after it. If you change your mind, fix the object before you answer."""
 
 
