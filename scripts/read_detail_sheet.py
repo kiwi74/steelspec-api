@@ -42,11 +42,12 @@ from app.drawing_reading.detail_sheet_reader import (  # noqa: E402
 from scripts.eval_detail_reading import PROMPT, _ask, _key_from_env_file, _parse_answer  # noqa: E402
 
 TARGET_PROMPT = """This crop is centred on ONE connection detail from a structural steel details sheet. Its title
-(the word DETAIL or SECTION with the numbered bubble) is inside the RED rectangle. On this sheet a title sits BELOW
-its own detail: the target is the linework directly ABOVE the red rectangle, even if another title is visible
-elsewhere in the crop. Parts of neighbouring details may be visible at the sides: ignore them. A label belongs to
-the target only if its leader line points into the target's linework; a label that is cut by the image edge, or
-whose leader runs off the image or into a neighbouring drawing, is not the target's.
+(a short caption -- a DETAIL or SECTION bubble with a number, or an underlined line with no such word, whatever
+this sheet's own convention is) is inside the RED rectangle. On this sheet a title sits BELOW its own detail: the
+target is the linework directly ABOVE the red rectangle, even if another title is visible elsewhere in the crop.
+Parts of neighbouring details may be visible at the sides: ignore them. A label belongs to the target only if its
+leader line points into the target's linework; a label that is cut by the image edge, or whose leader runs off the
+image or into a neighbouring drawing, is not the target's.
 If there is NO red rectangle, the title may be hidden by linework: the target is the detail nearest the centre of
 the crop, and its number is in the bubble below it. If there is no detail there, answer
 {"detail": null, "reference": null, "items": []}.
@@ -193,7 +194,7 @@ def main() -> None:
                         a.pdf, str(page_png.with_suffix(""))], check=True)
         Image.MAX_IMAGE_PIXELS = None
         page = Image.open(page_png).convert("RGB")
-        titles = find_titles(ocr_words(page_png))
+        titles = find_titles(ocr_words(page_png), ink=_ink_image(page))
         windows = windows_for_titles(titles, page.width, page.height)
         untrimmed = windows
         windows = trim_windows_to_gutters(page, windows, titles)

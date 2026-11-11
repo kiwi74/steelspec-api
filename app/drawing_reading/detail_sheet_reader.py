@@ -9,8 +9,11 @@ tied a label to its own detail.  This module makes the detail the unit of readin
 
 THE STEPS (each one separate and testable)
 ==========================================
-1. ``find_titles``: detail titles ("DETAIL", "SECTION") from OCR word boxes.  Pure function over word boxes, so it
-   does not care which OCR produced them.
+1. ``find_titles``: detail titles from OCR word boxes, found two ways -- a "DETAIL"/"SECTION" keyword with a
+   numbered bubble (this office's own convention), or a whole caption line set apart by an underline rather than a
+   keyword (a different office's convention; needs the page as an ink mask, see ``_ink_image`` in
+   ``scripts/read_detail_sheet.py``).  Pure function over word boxes (and, for the underline check, the ink mask),
+   so it does not care which OCR produced them.
 2. ``windows_for_titles``: one deliberately GENEROUS window per title: sideways to beyond the midpoint to the next
    title in its row, upward to the row above.  Windows overlap their neighbours on purpose: a tight box that clips a
    wide detail loses facts silently, while an overlap is visible and the reader is told which detail is its target.
@@ -51,9 +54,17 @@ class Title:
     top: float
     width: float
     height: float
+    #: "keyword" (an OCR word reading DETAIL or SECTION, with a bubble number to its right -- this box is just the
+    #: word, not the title's full displayed width) or "line" (a whole caption line found by its underline, whose
+    #: box already covers the title's full displayed width -- see ``find_titles``).  Only changes how far past this
+    #: title's own box its displayed group reaches (``_group_left``/``_group_right``) and where its centre falls.
+    kind: str = "keyword"
 
     @property
     def cx(self) -> float:
+        if self.kind == "line":
+            # the whole caption is the title; its own box is already the full displayed group
+            return self.left + self.width / 2
         # the bubble with the number sits to the right of the word; the group's middle is about there
         return self.left + self.width * 1.1
 
@@ -73,11 +84,20 @@ class Window:
     synthetic: bool = False
 
 
-def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0) -> list[Title]:
+def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0, ink: Any = None) -> list[Title]:
     """Title words among OCR words (``text``, ``left``, ``top``, ``width``, ``height``, optional ``conf``).
 
-    Only the title-sized ones are kept: a title is set much larger than note text, so words shorter than 70% of the
-    tallest matching word are dropped (this removes "DETAIL" inside a note or the sheet's own name).
+    Two ways a title is found, kept side by side (neither replaces the other):
+      - a **keyword** title: an OCR word reading DETAIL or SECTION, this office's own convention (a short word with
+        a numbered bubble to its right).  Only the title-sized ones are kept: a title is set much larger than note
+        text, so words shorter than 70% of the tallest matching word are dropped (this removes "DETAIL" inside a
+        note or the sheet's own name).
+      - a **line** title: a whole caption line, found from ``ink`` (the page as a 255/0 mask -- see
+        ``_ink_image``) rather than from any particular word, because a different office's convention sets a title
+        apart from body notes with a rule underneath it instead of a keyword (``_underlined_titles``; a plain
+        caption like "CONCRETE WALL BASE PLATE" or "ENGINEERS REFERENCE: 1-SD10 BRACE TO REAR OF FIREPLACE"
+        contains neither DETAIL nor SECTION).  Only checked when ``ink`` is given: a caller with OCR words alone --
+        a hand-built test fixture, say -- gets keyword titles only, exactly as before.
     """
     hits = []
     for w in words:
@@ -89,12 +109,117 @@ def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0) -
             continue
         if text in TITLE_WORDS and conf >= min_conf and box[2] > 0 and box[3] > 0:
             hits.append(Title(text, *box))
-    if not hits:
-        return []
-    heights = sorted(t.height for t in hits)
-    usual = heights[len(heights) // 2]
-    # the usual title height; an OCR box swollen by touching linework is still a title
-    return sorted((t for t in hits if t.height >= 0.7 * usual), key=lambda t: (t.top, t.left))
+    if hits:
+        heights = sorted(t.height for t in hits)
+        usual = heights[len(heights) // 2]
+        # the usual title height; an OCR box swollen by touching linework is still a title
+        hits = [t for t in hits if t.height >= 0.7 * usual]
+    if ink is not None:
+        hits = hits + _underlined_titles(words, ink, exclude=hits)
+    return sorted(hits, key=lambda t: (t.top, t.left))
+
+
+def _lines(words: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """OCR words grouped into text lines using tesseract's own block/paragraph/line numbering (present in the TSV
+    this reader actually runs on).  A caller whose words lack that numbering -- a hand-built test fixture, say --
+    gets no lines back: a no-op, not an error, since the underline-based title check just finds nothing to add."""
+    groups: dict[tuple[int, int, int], list[Mapping[str, Any]]] = {}
+    for w in words:
+        try:
+            key = (int(w["block_num"]), int(w["par_num"]), int(w["line_num"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        groups.setdefault(key, []).append(w)
+    lines = []
+    for ws in groups.values():
+        boxes = []
+        for w in ws:
+            try:
+                boxes.append([float(w[k]) for k in ("left", "top", "width", "height")])
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not boxes:
+            continue
+        left = min(b[0] for b in boxes)
+        top = min(b[1] for b in boxes)
+        right = max(b[0] + b[2] for b in boxes)
+        bottom = max(b[1] + b[3] for b in boxes)
+        text = " ".join(str(w.get("text") or "").strip() for w in ws if str(w.get("text") or "").strip())
+        if text:
+            lines.append({"text": text, "left": left, "top": top, "width": right - left, "height": bottom - top})
+    return lines
+
+
+def _underline_coverage(ink: Any, left: float, top: float, width: float, height: float) -> float:
+    """The widest share of ``width`` covered by one continuous ink run just below a text line: an underline is a
+    single solid rule, where ordinary text leaves gaps between words and letters.  0 when there is no ink there."""
+    band_top = max(0, int(top + height * 0.85))
+    band_bottom = min(ink.height, int(top + height * 1.6))
+    x0, x1 = max(0, int(left)), min(ink.width, int(left + width))
+    if band_bottom <= band_top or x1 <= x0:
+        return 0.0
+    strip = ink.crop((x0, band_top, x1, band_bottom))
+    if strip.getbbox() is None:
+        return 0.0
+    best = run = 0
+    for col in range(strip.width):
+        inked = strip.crop((col, 0, col + 1, strip.height)).getbbox() is not None
+        run = run + 1 if inked else 0
+        best = max(best, run)
+    return best / strip.width
+
+
+def _isolated(lines: Sequence[Mapping[str, Any]], index: int, *, min_ratio: float = 1.1) -> bool:
+    """Whether ``lines[index]`` has a real gap (at least ``min_ratio`` line-heights) to the nearest other line that
+    shares any horizontal span, directly above it and directly below it.  A table row -- a revision-history entry,
+    a firm's address block -- sits hard against its neighbours on both sides; a one-off caption does not.  This is
+    what tells a title apart from the sheet's own title block, which can otherwise pass every other check here (it
+    is short, underlined-looking and wide relative to its height, the same as a real caption)."""
+    line = lines[index]
+    l, t, w, h = line["left"], line["top"], line["width"], line["height"]
+    if h <= 0:
+        return False
+    above = below = None
+    for j, other in enumerate(lines):
+        if j == index or other["left"] + other["width"] < l or other["left"] > l + w:
+            continue
+        if other["top"] + other["height"] <= t:
+            gap = t - (other["top"] + other["height"])
+            above = gap if above is None else min(above, gap)
+        elif other["top"] >= t + h:
+            gap = other["top"] - (t + h)
+            below = gap if below is None else min(below, gap)
+    return (above is None or above >= min_ratio * h) and (below is None or below >= min_ratio * h)
+
+
+def _underlined_titles(
+    words: Sequence[Mapping[str, Any]], ink: Any, *, exclude: Sequence[Title],
+    min_run: float = 0.9, min_chars: int = 18, min_ratio: float = 15.0, min_isolation: float = 1.1,
+) -> list[Title]:
+    """Title lines found by their underline rather than by a DETAIL/SECTION keyword (see ``find_titles``).
+
+    Four checks, each catching a different kind of look-alike, all needed together (checked against both Sarsfield
+    S401/S402 and a details sheet from a different office, Rowe Baetens' Cheltenham job, 15 December 2026): the
+    line must be reasonably long (``min_chars``) and wide for its height (``min_ratio`` -- this is what tells a
+    caption from a short dimension figure sitting over a continuous dimension line, which is otherwise a perfect
+    underline look-alike), mostly covered by one solid ink run just below it (``min_run``), and isolated from the
+    nearest other text line above and below (``min_isolation`` -- this is what tells a caption from the sheet's own
+    title block: a revision-history row or a firm's address passes every other check here, but sits hard against
+    its neighbouring rows, where a one-off caption does not).
+    """
+    lines = _lines(words)
+    out = []
+    for index, line in enumerate(lines):
+        if line["height"] <= 0 or len(line["text"]) < min_chars or line["width"] / line["height"] < min_ratio:
+            continue
+        if any(not (line["left"] + line["width"] < t.left or t.left + t.width < line["left"]
+                    or line["top"] + line["height"] < t.top or t.top + t.height < line["top"]) for t in exclude):
+            continue  # the same physical title, already found by its keyword
+        if not _isolated(lines, index, min_ratio=min_isolation):
+            continue
+        if _underline_coverage(ink, line["left"], line["top"], line["width"], line["height"]) >= min_run:
+            out.append(Title(line["text"], line["left"], line["top"], line["width"], line["height"], kind="line"))
+    return out
 
 
 def _rows(titles: Sequence[Title]) -> list[list[Title]]:
@@ -108,6 +233,19 @@ def _rows(titles: Sequence[Title]) -> list[list[Title]]:
     return [sorted(r, key=lambda t: t.left) for r in rows]
 
 
+def _group_left(title: Title, unit: float) -> float:
+    """Left edge of a title's own displayed group: a small margin before its text, either kind."""
+    return title.left - 0.3 * unit
+
+
+def _group_right(title: Title, unit: float) -> float:
+    """Right edge of a title's own displayed group.  A "keyword" title's box is just the word, with its bubble
+    number further right still, so this reaches well past it; a "line" title's box is already the full caption, so
+    only a small margin is added."""
+    pad = 4.2 * unit if title.kind == "keyword" else 0.3 * unit
+    return title.left + title.width + pad
+
+
 def windows_for_titles(
     titles: Sequence[Title], page_width: int, page_height: int, *, overlap: float = 0.35,
     gap_factor: float = 1.6,
@@ -116,10 +254,11 @@ def windows_for_titles(
     neighbouring title a window reaches, as a fraction of the distance to that neighbour.
 
     A window starts at the page top unless a title in an **earlier row** has its full displayed title group
-    (word plus numbered bubble) inside the window's horizontal span: only a title that can actually appear in the
-    crop constrains its top.  A row with a single title takes its missing side from the nearest title in another
-    row, reaching to that title's displayed group rather than to the middle of the gap, so a wide lone detail is
-    not clipped before the gutters can be measured.  Same-row neighbours keep the existing ``overlap``.
+    (its own text, plus a trailing bubble number for a keyword title) inside the window's horizontal span: only a
+    title that can actually appear in the crop constrains its top.  A row with a single title takes its missing
+    side from the nearest title in another row, reaching to that title's displayed group rather than to the middle
+    of the gap, so a wide lone detail is not clipped before the gutters can be measured.  Same-row neighbours keep
+    the existing ``overlap``.
     """
     if not titles:
         return []
@@ -136,22 +275,22 @@ def windows_for_titles(
                                    if t.cx < title.cx and t is not title), None)
                 right_other = next((t for t in sorted(titles, key=lambda t: t.cx)
                                     if t.cx > title.cx and t is not title), None)
-                x0 = (left_other.left - 0.3 * unit) if left_other is not None else title.cx - usual_gap
-                x1 = (right_other.left + right_other.width + 4.2 * unit
+                x0 = _group_left(left_other, unit) if left_other is not None else title.cx - usual_gap
+                x1 = (_group_right(right_other, unit)
                       if right_other is not None else title.cx + usual_gap * 1.3)
             else:
                 left_gap = (title.cx - row[i - 1].cx) if i else None
                 right_gap = (row[i + 1].cx - title.cx) if i + 1 < len(row) else None
                 x0 = title.cx - (left_gap * (0.5 + overlap) if left_gap else usual_gap)
                 x1 = title.cx + (right_gap * (0.5 + overlap) if right_gap else usual_gap * 1.3)
-            # only an earlier-row title whose word+bubble can fall inside this window may lower its top
+            # only an earlier-row title whose displayed group can fall inside this window may lower its top
             above = [t for prev in rows[:r] for t in prev
-                     if t.left - 0.3 * unit < x1 and t.left + t.width + 4.2 * unit > x0]
+                     if _group_left(t, unit) < x1 and _group_right(t, unit) > x0]
             top = max((t.top + t.height + 1.5 * unit for t in above), default=0.0)
             bottom = max(t.top + t.height for t in row) + 4.0 * unit
             box = (max(0, int(x0)), max(0, int(top)), min(page_width, int(x1)), min(page_height, int(bottom)))
-            target = (int(title.left - 0.3 * unit), int(title.top - 1.0 * unit),
-                      int(title.left + title.width + 4.2 * unit), int(title.top + title.height + 1.6 * unit))
+            target = (int(_group_left(title, unit)), int(title.top - 1.0 * unit),
+                      int(_group_right(title, unit)), int(title.top + title.height + 1.6 * unit))
             out.append(Window(title, box, target, r))
     # a gap much wider than the sheet's usual spacing may hide a detail whose title OCR could not read
     all_gaps = sorted(b.cx - a.cx for row in rows for a, b in zip(row, row[1:]))

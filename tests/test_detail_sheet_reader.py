@@ -5,6 +5,9 @@ from app.drawing_reading.detail_sheet_reader import (
     READ_STATUS,
     Title,
     Window,
+    _isolated,
+    _lines,
+    _underline_coverage,
     coverage,
     find_titles,
     reading_to_rows,
@@ -297,3 +300,112 @@ def test_holes_are_assumed_only_for_bolts_and_only_with_a_practice_profile():
     assert assume_holes(rows, R1_R2_R3_R4_R9_PROFILE) == 1
     assert rows["bolt_rows"][0]["hole"] == "22 (ASSUMED R1)" and rows["bolt_rows"][0]["hole_status"] == "ASSUMED_STANDARD_PRACTICE"
     assert rows["bolt_rows"][1]["hole"] == rows["bolt_rows"][2]["hole"] == "NOT ESTABLISHED"
+
+
+class _FakeInk:
+    """A minimal page-ink stand-in: only what ``_underline_coverage`` needs (``width``, ``height``, ``crop``,
+    ``getbbox``), over a small 2D grid of booleans, so these tests don't need a real rendered page."""
+
+    def __init__(self, grid):
+        self.grid = grid
+        self.height = len(grid)
+        self.width = len(grid[0]) if grid else 0
+
+    def crop(self, box):
+        x0, y0, x1, y1 = box
+        x0, y0 = max(0, x0), max(0, y0)
+        rows = self.grid[y0:max(y0, y1)]
+        return _FakeInk([row[x0:max(x0, x1)] for row in rows])
+
+    def getbbox(self):
+        return (0, 0, 1, 1) if any(any(row) for row in self.grid) else None
+
+
+def _blank_ink(width=1200, height=400):
+    return _FakeInk([[False] * width for _ in range(height)])
+
+
+def _rule(ink, y, x0, x1):
+    for x in range(x0, x1):
+        ink.grid[y][x] = True
+
+
+def _line_words(text_parts, top, *, left=100, height=12, gap=10, block, line=1):
+    """OCR word dicts for one text line split across several words, tesseract TSV style."""
+    words = []
+    x = left
+    for i, part in enumerate(text_parts):
+        width = len(part) * 15
+        words.append({"text": part, "left": str(x), "top": str(top), "width": str(width), "height": str(height),
+                      "conf": "90", "block_num": str(block), "par_num": "1", "line_num": str(line)})
+        x += width + gap
+    return words
+
+
+def test_find_titles_without_ink_is_unchanged():
+    # a caller with OCR words alone (no page image) gets exactly the old keyword-only behaviour
+    assert find_titles(WORDS, ink=None) == find_titles(WORDS)
+
+
+def test_underlined_caption_with_no_keyword_is_found_as_a_line_title():
+    words = _line_words(["ENGINEERS", "REFERENCE:", "1-SD10", "BRACE", "TO", "REAR", "OF", "FIREPLACE"],
+                        top=100, block=1)
+    ink = _blank_ink()
+    left = int(words[0]["left"])
+    right = int(words[-1]["left"]) + int(words[-1]["width"])
+    _rule(ink, y=110, x0=left, x1=right)          # a continuous rule just below the whole line
+    titles = find_titles(words, ink=ink)
+    assert len(titles) == 1
+    title = titles[0]
+    assert title.kind == "line" and "FIREPLACE" in title.word
+    assert title.left == left and title.width == right - left
+
+
+def test_a_caption_with_a_keyword_is_not_double_counted():
+    # "...SECTION..." is itself a keyword hit; the underline check must not also add a "line" title for the
+    # same physical caption
+    words = _line_words(["ENGINEERS", "REFERENCE:", "2-SD11", "SECTION", "TRANSOM", "BEAMS", "TO", "POST"],
+                        top=100, block=1)
+    ink = _blank_ink()
+    left = int(words[0]["left"])
+    right = int(words[-1]["left"]) + int(words[-1]["width"])
+    _rule(ink, y=110, x0=left, x1=right)
+    titles = find_titles(words, ink=ink)
+    assert len(titles) == 1 and titles[0].kind == "keyword" and titles[0].word == "SECTION"
+
+
+def test_a_tightly_packed_row_with_a_look_alike_underline_is_not_a_title():
+    # same shape as a real caption (long, wide-for-its-height, fully underlined) but packed hard against another
+    # row on both sides, the way a revision-history entry or a firm's address sits in the sheet's title block
+    row_a = _line_words(["REVISED", "FOR", "BUILDING", "CONSENT", "SOMETHING"], top=100, block=1)
+    row_b = _line_words(["REVISED", "FOR", "BUILDING", "CONSENT", "AGAINST"], top=114, block=2)   # 2px gap: packed
+    words = row_a + row_b
+    ink = _blank_ink()
+    for row in (row_a, row_b):
+        left = int(row[0]["left"])
+        right = int(row[-1]["left"]) + int(row[-1]["width"])
+        _rule(ink, y=int(row[0]["top"]) + 10, x0=left, x1=right)
+    assert find_titles(words, ink=ink) == []
+
+
+def test_a_short_figure_over_a_continuous_dimension_line_is_not_a_title():
+    # a single short number sitting over a continuous ink run (a dimension line) is a perfect underline look-alike,
+    # but it is nowhere near long or wide-for-its-height enough to be a caption
+    words = _line_words(["3000"], top=100, block=1)
+    ink = _blank_ink()
+    _rule(ink, y=110, x0=0, x1=1200)      # a long dimension line running the width of the page
+    assert find_titles(words, ink=ink) == []
+
+
+def test_underline_coverage_and_isolation_helpers():
+    ink = _blank_ink()
+    _rule(ink, y=10, x0=100, x1=500)
+    assert _underline_coverage(ink, left=100, top=0, width=400, height=10) == 1.0
+    assert _underline_coverage(ink, left=100, top=0, width=400, height=10) >= 0.9
+    gapped = _blank_ink()
+    _rule(gapped, y=10, x0=100, x1=250)
+    _rule(gapped, y=10, x0=260, x1=400)    # two short runs, not one continuous one
+    assert _underline_coverage(gapped, left=100, top=0, width=300, height=10) < 0.6
+
+    lines = _lines(_line_words(["ALONE", "ON", "ITS", "OWN", "ROW", "HERE"], top=200, block=1))
+    assert len(lines) == 1 and _isolated(lines, 0)        # nothing else on the page: isolated by default
