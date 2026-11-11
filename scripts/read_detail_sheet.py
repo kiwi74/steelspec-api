@@ -57,8 +57,12 @@ where each item is one of""" + PROMPT.split("where each item is one of")[1]
 
 
 def ocr_words(png: Path) -> list[dict]:
-    out = subprocess.run(["tesseract", str(png), "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
-                         check=True).stdout
+    result = subprocess.run(["tesseract", str(png), "stdout", "--psm", "11", "tsv"], capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"tesseract failed ({result.returncode}): "
+            f"{result.stderr.decode('utf-8', errors='replace')[:500]}")
+    out = result.stdout.decode("utf-8", errors="replace")
     return [r for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE)
             if (r.get("text") or "").strip()]
 
