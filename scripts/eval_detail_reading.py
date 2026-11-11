@@ -237,7 +237,7 @@ def main() -> None:
     models.add_argument("--crops-dir", help="use detail-<n>.png crops made earlier instead of rendering the PDF")
     models.add_argument("--model", action="append", required=True)
     models.add_argument("--details", help="comma-separated detail numbers (default: all)")
-    models.add_argument("--max-tokens", type=int, default=2000)
+    models.add_argument("--max-tokens", type=int, default=4000)
     models.add_argument("--runs", type=int, default=1, help="repeat each model this many times (answers vary run to run)")
     models.add_argument("--dry-run", action="store_true")
     models.add_argument("--out-dir", required=True)

@@ -170,7 +170,7 @@ def main() -> None:
     ap.add_argument("--reading", help="a recorded reading JSON {detail: {reference, items}} to use instead of a model")
     ap.add_argument("--reader-name", help="who made --reading (printed on every row)")
     ap.add_argument("--key")
-    ap.add_argument("--max-tokens", type=int, default=2500)
+    ap.add_argument("--max-tokens", type=int, default=6000)
     ap.add_argument("--out-dir", required=True)
     a = ap.parse_args()
     out = Path(a.out_dir)
@@ -238,6 +238,11 @@ def main() -> None:
             answer = _parse_answer(text)
             number = str(answer.get("detail") or "").strip()
             if not number:
+                # no complete {"items": [...]} object was found; most often the response hit --max-tokens
+                # mid-object, which looks just like "nothing on this detail" unless we say otherwise
+                cut_off = not text.rstrip().endswith("}")
+                report.setdefault("unparsed_crops", []).append(
+                    {"crop": path.name, "likely_truncated": cut_off, "response_chars": len(text)})
                 continue
             if number in reading:     # two windows claimed the same detail: keep both visible, do not merge silently
                 report.setdefault("duplicate_details", []).append({"detail": number, "crop": path.name})
