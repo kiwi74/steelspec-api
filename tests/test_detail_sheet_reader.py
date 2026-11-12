@@ -409,3 +409,25 @@ def test_underline_coverage_and_isolation_helpers():
 
     lines = _lines(_line_words(["ALONE", "ON", "ITS", "OWN", "ROW", "HERE"], top=200, block=1))
     assert len(lines) == 1 and _isolated(lines, 0)        # nothing else on the page: isolated by default
+
+
+def test_a_keyword_title_with_a_glued_scale_note_is_still_found():
+    # this office's own convention: a short scale note ("1:10") sits with no gap at all directly under every
+    # DETAIL/SECTION bubble.  A plain reuse of _isolated would read that as "crowded" and drop every real keyword
+    # title on a sheet like this one; the keyword path must tolerate it.
+    title_words = _line_words(["DETAIL"], top=100, block=1)
+    scale_words = _line_words(["1:10"], top=112, block=2)   # 0px gap: glued directly underneath
+    ink = _blank_ink()
+    titles = find_titles(title_words + scale_words, ink=ink)
+    assert len(titles) == 1 and titles[0].kind == "keyword" and titles[0].word == "DETAIL"
+
+
+def test_a_keyword_said_in_passing_inside_a_wrapped_note_is_not_a_title():
+    # a different office's note, wrapped over three lines, happens to contain the literal word DETAIL on its
+    # middle line -- "REFER TO ARCHITECTURAL DETAIL 42/A.1005 FOR JOINERY FIXING." -- but it is not a caption: its
+    # neighbouring lines are themselves full sentences, not a short scale note.
+    line1 = _line_words(["REFER", "TO", "ARCHITECTURAL"], top=100, block=1)
+    line2 = _line_words(["DETAIL", "42/A.1005", "FOR"], top=112, block=2)   # 0px gap, same left margin
+    line3 = _line_words(["JOINERY", "FIXING."], top=124, block=3)
+    ink = _blank_ink()
+    assert find_titles(line1 + line2 + line3, ink=ink) == []

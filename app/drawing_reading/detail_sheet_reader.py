@@ -91,7 +91,11 @@ def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0, i
       - a **keyword** title: an OCR word reading DETAIL or SECTION, this office's own convention (a short word with
         a numbered bubble to its right).  Only the title-sized ones are kept: a title is set much larger than note
         text, so words shorter than 70% of the tallest matching word are dropped (this removes "DETAIL" inside a
-        note or the sheet's own name).
+        note or the sheet's own name).  When ``ink`` is given, a further check drops a keyword hit whose own OCR
+        line is crowded by a real neighbouring line of prose (``_keyword_isolated``) -- "DETAIL" said in passing
+        inside a wrapped note, "REFER TO ARCHITECTURAL DETAIL 42/A.1005 FOR JOINERY FIXING.", rather than used as a
+        caption.  This tolerates the short scale note ("1:10") this office glues directly under every real bubble,
+        which a plain isolation check would otherwise mistake for crowding and use to drop every real title.
       - a **line** title: a whole caption line, found from ``ink`` (the page as a 255/0 mask -- see
         ``_ink_image``) rather than from any particular word, because a different office's convention sets a title
         apart from body notes with a rule underneath it instead of a keyword (``_underlined_titles``; a plain
@@ -115,7 +119,14 @@ def find_titles(words: Sequence[Mapping[str, Any]], *, min_conf: float = 60.0, i
         # the usual title height; an OCR box swollen by touching linework is still a title
         hits = [t for t in hits if t.height >= 0.7 * usual]
     if ink is not None:
-        hits = hits + _underlined_titles(words, ink, exclude=hits)
+        lines = _lines(words)
+        # a real keyword title is its own isolated line (the bubble number sits beside it, not more OCR text);
+        # "DETAIL"/"SECTION" said in passing inside a multi-line note -- "REFER TO ARCHITECTURAL DETAIL 42/A.1005
+        # FOR JOINERY FIXING." -- sits on a line packed against the note's other lines, and is dropped by the same
+        # isolation test a line title has to pass (see ``_isolated``).  A fixture with OCR words but no tesseract
+        # block/par/line numbering gets no lines back (see ``_lines``), so every keyword hit is kept unchanged.
+        hits = [t for t in hits if _keyword_isolated(t, lines)]
+        hits = hits + _underlined_titles(words, ink, exclude=hits, lines=lines)
     return sorted(hits, key=lambda t: (t.top, t.left))
 
 
@@ -148,6 +159,45 @@ def _lines(words: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if text:
             lines.append({"text": text, "left": left, "top": top, "width": right - left, "height": bottom - top})
     return lines
+
+
+def _keyword_isolated(
+    title: Title, lines: Sequence[Mapping[str, Any]], *, min_isolation: float = 1.1, ignore_max_chars: int = 12,
+) -> bool:
+    """Whether a keyword title's own OCR line is free of a crowding neighbour -- a different check from
+    ``_isolated``, and not a reuse of it, because this office's own convention glues a short scale note ("1:10",
+    "N.T.S.") directly under every DETAIL/SECTION bubble with no gap at all, which ``_isolated`` would read as
+    "crowded" and wrongly drop every real keyword title on a Sarsfield-style sheet.  So a neighbouring line within
+    ``ignore_max_chars`` characters -- the scale note, or a stray OCR read of nearby linework -- does not count as
+    crowding; only a real line of surrounding prose does.  This is what tells a bubble caption with its scale note
+    apart from a sentence that happens to contain the word DETAIL or SECTION -- "REFER TO ARCHITECTURAL DETAIL
+    42/A.1005 FOR JOINERY FIXING." -- whose neighbouring lines are themselves full of other words.  ``True`` when
+    the word's line cannot be found at all (no tesseract line numbering, or an odd case where boxes do not line
+    up): this check only ever removes a hit, never requires one, so "can't tell" keeps the keyword-only behaviour.
+    """
+    cx, cy = title.left + title.width / 2, title.top + title.height / 2
+    index = next((i for i, line in enumerate(lines)
+                  if line["left"] <= cx <= line["left"] + line["width"]
+                  and line["top"] <= cy <= line["top"] + line["height"]), None)
+    if index is None:
+        return True
+    line = lines[index]
+    l, t, w, h = line["left"], line["top"], line["width"], line["height"]
+    if h <= 0:
+        return True
+    above = below = None
+    for j, other in enumerate(lines):
+        if j == index or other["left"] + other["width"] < l or other["left"] > l + w:
+            continue
+        if len(other["text"].strip()) <= ignore_max_chars:
+            continue
+        if other["top"] + other["height"] <= t:
+            gap = t - (other["top"] + other["height"])
+            above = gap if above is None else min(above, gap)
+        elif other["top"] >= t + h:
+            gap = other["top"] - (t + h)
+            below = gap if below is None else min(below, gap)
+    return (above is None or above >= min_isolation * h) and (below is None or below >= min_isolation * h)
 
 
 def _underline_coverage(ink: Any, left: float, top: float, width: float, height: float) -> float:
@@ -193,7 +243,7 @@ def _isolated(lines: Sequence[Mapping[str, Any]], index: int, *, min_ratio: floa
 
 
 def _underlined_titles(
-    words: Sequence[Mapping[str, Any]], ink: Any, *, exclude: Sequence[Title],
+    words: Sequence[Mapping[str, Any]], ink: Any, *, exclude: Sequence[Title], lines: Sequence[Mapping[str, Any]] | None = None,
     min_run: float = 0.9, min_chars: int = 18, min_ratio: float = 15.0, min_isolation: float = 1.1,
 ) -> list[Title]:
     """Title lines found by their underline rather than by a DETAIL/SECTION keyword (see ``find_titles``).
@@ -207,7 +257,7 @@ def _underlined_titles(
     title block: a revision-history row or a firm's address passes every other check here, but sits hard against
     its neighbouring rows, where a one-off caption does not).
     """
-    lines = _lines(words)
+    lines = _lines(words) if lines is None else lines
     out = []
     for index, line in enumerate(lines):
         if line["height"] <= 0 or len(line["text"]) < min_chars or line["width"] / line["height"] < min_ratio:
