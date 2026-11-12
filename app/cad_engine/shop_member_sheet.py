@@ -28,8 +28,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from reportlab.lib import colors
-
 from app.cad_engine.shop_part_sheet import (
     BANNER_INCOMPLETE,
     STAMP_FOR_APPROVAL,
@@ -40,9 +38,9 @@ from app.cad_engine.shop_part_sheet import (
     _dim_v,
     _scale_label,
     _table,
-    _wrap,
     open_items,
 )
+from app.drawing_generator.sheet_layout import SheetMetadata, draw_notes_area, draw_sheet_frame
 
 __all__ = ["member_issue_status", "render_shop_member_sheet", "profile_is_complete"]
 
@@ -142,19 +140,33 @@ def render_shop_member_sheet(
     scaled = None if length else _valid_scaled(scaled_length)
     draw_len = length or (scaled["length_mm"] if scaled else None)
     status = member_issue_status(model, scaled)
-    cv = _Canvas(path)
     section = model.section or "SECTION NOT ESTABLISHED"
     resolution = section_resolution if getattr(section_resolution, "is_assumption", False) else None
     section_value = (f"{section} (read as {resolution.resolved}, {resolution.rule_id})"
                      if resolution else section)
 
-    cv.rect(6, 6, 408, 285, width=1.2)
-    cv.rect(9, 9, 402, 279, width=0.35)
-    cv.text(14, 281, f"MEMBER {model.source_mark} — {section}", size=11, bold=True)
-    cv.text(300, 281, f"DRAWING {model.drawing_number}", size=8, bold=True)
-    cv.text(300, 276, f"REV {model.revision}   {issue_date.isoformat()}", size=7)
-    cv.text(14, 274, status, size=10, bold=True,
-            color=_RED if status == BANNER_INCOMPLETE else _BLUE)
+    quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
+    finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
+    metadata = SheetMetadata(
+        project_name=project_id,
+        package_id=package_id,
+        drawing_number=str(model.drawing_number),
+        drawing_title=f"MEMBER {model.source_mark} — {section}",
+        revision=str(model.revision),
+        date=issue_date.isoformat(),
+        scale=_scale_label(_scale_for(draw_len, 170.0)) if draw_len else "NTS",
+        units="mm",
+        status=status,
+        drawn_by="STEELSPEC",
+        checked_by="NOT CHECKED",
+        approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+        sheet_number=1,
+        sheet_count=1,
+        sheet_class="MEMBER",
+        source="; ".join(model.citations) if model.citations else "NOT RECORDED",
+    )
+    cv = _Canvas(path)
+    zones = draw_sheet_frame(cv, metadata)
 
     # ---------------------------------------------------------------- elevation
     ex, ey = 40.0, 205.0
@@ -224,9 +236,9 @@ def render_shop_member_sheet(
                 size=6)
 
     # ------------------------------------------------------------ right tables
-    tx = 232.0
-    y = 262.0
-    quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
+    tx = zones.tables[0]
+    y = zones.tables[3]
+    table_bottom = zones.tables[1] + 2.0
     rows = [
         ("SECTION", section_value, "FACT" if model.section else "NOT_ESTABLISHED"),
         ("MEMBER TYPE", model.member_type or "NOT ESTABLISHED",
@@ -245,14 +257,17 @@ def render_shop_member_sheet(
          "FACT" if model.detail_reference else "NOT_ESTABLISHED"),
     ]
     y = _table(cv, tx, y, (36, 80, 62), ("PROPERTY", "VALUE", "STATUS"), rows,
-               title="TABLE C — MEMBER PROPERTIES (AS ESTABLISHED FROM THE DESIGN DRAWINGS)")
+               title="TABLE C — MEMBER PROPERTIES (AS ESTABLISHED FROM THE DESIGN DRAWINGS)",
+               size=5.6, line_mm=2.6, bottom=table_bottom)
     y -= 5
     if resolution:
         y = _table(cv, tx, y, (28, 46, 104), ("FIELD", "RULE", "ASSUMPTION"),
                    [("section", f"{resolution.rule_id} ASSUMED",
                      f"{resolution.printed} read as {resolution.resolved}: "
                      f"{resolution.reason}. {resolution.review_requirement}.")],
-                   title="TABLE A — ASSUMPTIONS (STANDARD PRACTICE, FLAGGED FOR APPROVAL)")
+                   title="TABLE A — ASSUMPTIONS (STANDARD PRACTICE, FLAGGED FOR APPROVAL)",
+                   size=5.6, line_mm=2.6,
+                   bottom=table_bottom)
         y -= 5
     items = list(open_items(model))
     if scaled:
@@ -265,7 +280,9 @@ def render_shop_member_sheet(
             + "; not a printed dimension. Confirm before fabrication."))
     if items:
         y = _table(cv, tx, y, (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), items,
-                   title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)")
+                   title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)",
+                   size=5.6, line_mm=2.6,
+                   bottom=table_bottom)
 
     if ends:
         y -= 5
@@ -284,19 +301,24 @@ def render_shop_member_sheet(
                        "SCALED_UNCONFIRMED" if cut else "—",
                        str(ends.get("arithmetic") or ends.get("reason") or "")))
         y = _table(cv, tx, y, (28, 50, 36, 64), ("ITEM", "END TYPE / VALUE", "BASIS", "DEDUCTION / HOW"), rows_d,
-                   title="TABLE D — ENDS AND CUT LENGTH (GRID LENGTH LESS THE DEDUCTION AT EACH END)")
+                   title="TABLE D — ENDS AND CUT LENGTH (GRID LENGTH LESS THE DEDUCTION AT EACH END)",
+                   size=5.6, line_mm=2.6,
+                   bottom=table_bottom)
 
     if end_bolts:
         y -= 5
         y = _table(cv, tx, y, (16, 38, 20, 62, 42), ("END", "END TYPE", "DETAIL", "BOLT GROUP AS PRINTED", "HOLE (MM)"),
                    [(b["side"], b["end_type"], b["detail"], b["group"], b["hole"]) for b in end_bolts],
-                   title="TABLE E — BOLTS AT THE ENDS (FROM THE PRINTED DETAIL AT EACH END; LENGTH NOT ESTABLISHED)")
+                   title="TABLE E — BOLTS AT THE ENDS (FROM THE PRINTED DETAIL AT EACH END; LENGTH NOT ESTABLISHED)",
+                   size=5.6, line_mm=2.6,
+                   bottom=table_bottom)
 
     # ------------------------------------------------------------------- notes
     notes = [
         "ALL DIMENSIONS IN MILLIMETRES.",
         f"SOURCE: {'; '.join(model.citations) if model.citations else 'NOT RECORDED'}.",
-        f"DESIGN MARK {model.source_mark}; FABRICATION MARK NOT ASSIGNED.",
+        f"DESIGN MARK {model.source_mark}; FABRICATION MARK NOT ASSIGNED; "
+        f"FINISH: {finish or 'NOT ESTABLISHED'}.",
     ]
     if profile_is_complete(profile):
         if profile.get("shape") == "TUBE":
@@ -321,45 +343,7 @@ def render_shop_member_sheet(
             "WHICH ARE NOT ESTABLISHED.")
     for text, citation in general_notes:
         notes.append(f"{text} [{citation}]")
-    cv.text(14, 84, "GENERAL NOTES", size=7.5, bold=True)
-    cv.line(14, 82.6, 226, 82.6, width=0.5)
-    cursor = 79.0
-    for index, note in enumerate(notes, start=1):
-        for line in _wrap(f"{index}. {note}", "Helvetica", 6.0, 210):
-            cv.text(14, cursor, line, size=6.0)
-            cursor -= 2.9
-        cursor -= 0.8
-    rev_y = 24.0
-    cv.text(14, rev_y + 8, "REVISIONS", size=7.5, bold=True)
-    cv.rect(14, rev_y - 5, 150, 11, width=0.4)
-    cv.line(14, rev_y + 1, 164, rev_y + 1, width=0.3)
-    for label, x in (("REV", 16), ("DATE", 28), ("DESCRIPTION", 52), ("BY", 150)):
-        cv.text(x, rev_y + 2.5, label, size=5.8, bold=True)
-    cv.text(16, rev_y - 3.2, str(model.revision), size=6)
-    cv.text(28, rev_y - 3.2, issue_date.isoformat(), size=6)
-    cv.text(52, rev_y - 3.2, "GENERATED FIRST ISSUE — FOR REVIEW", size=6)
-    cv.text(150, rev_y - 3.2, "STEELSPEC", size=6)
-
-    # -------------------------------------------------------------- title block
-    bx, by, bw, bh = 232.0, 10.0, 178.0, 52.0
-    cv.rect(bx, by, bw, bh, width=0.7)
-    finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
-    block = [
-        ("PROJECT", project_id), ("PACKAGE", package_id),
-        ("MEMBER", f"{model.source_mark}   {section}"),
-        ("FABRICATION MARK", "NOT ASSIGNED"),
-        ("GRADE / QUANTITY", f"{model.grade or 'NOT ESTABLISHED'}  /  {quantity}"),
-        ("FINISH", finish or "NOT ESTABLISHED"),
-        ("STATUS", status),
-    ]
-    step = bh / (len(block) + 0.5)
-    cursor = by + bh - step * 0.8
-    for label, value in block:
-        cv.text(bx + 2, cursor, label, size=5.8, bold=True)
-        cv.text(bx + 40, cursor, _wrap(str(value), "Helvetica", 6.4, bw - 44)[0], size=6.4,
-                color=_RED if label == "STATUS" and status == BANNER_INCOMPLETE
-                else colors.black)
-        cursor -= step
+    draw_notes_area(cv, notes, zones.notes)
     cv.save()
     return Path(path)
 

@@ -1,0 +1,8 @@
+{
+ "sheet": "part",
+ "package_id": "SS-38958-DRAFT",
+ "project_id": "38958 60 Sarsfield Street",
+ "date": "2026-11-13",
+ "dpi": 100,
+ "source": "tests/test_shop_part_sheet_layout.py::_model"
+}

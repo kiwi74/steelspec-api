@@ -20,7 +20,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _RED, _Canvas, _table, _wrap
+from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, _Canvas, _table
+from app.drawing_generator.sheet_layout import SheetMetadata, draw_notes_area, draw_sheet_frame
 
 __all__ = ["render_member_schedule", "schedule_status", "ROWS_PER_PAGE"]
 
@@ -86,46 +87,49 @@ def render_member_schedule(
         "section_unresolved": sum(1 for r in rows if r.get("section_status") == "UNRESOLVED"),
     }
     for page_no, chunk in enumerate(pages, start=1):
-        cv.rect(6, 6, 408, 285, width=1.2)
-        cv.rect(9, 9, 402, 279, width=0.35)
-        cv.text(14, 281, "MEMBER SCHEDULE (DRAFT)", size=11, bold=True)
-        cv.text(300, 281, f"DRAWING {drawing_number}", size=8, bold=True)
-        cv.text(300, 276, f"REV {revision}   {issue_date.isoformat()}   SHEET {page_no} OF {len(pages)}",
-                size=7)
-        cv.text(14, 274, status, size=10, bold=True,
-                color=_RED if status == BANNER_INCOMPLETE else colors_blue())
-        y = _table(cv, 14, 262, _WIDTHS, _HEADERS, [_row_cells(r) for r in chunk],
-                   title=f"MEMBER RUNS — {project_id}", size=6.2, line_mm=3.0)
+        metadata = SheetMetadata(
+            project_name=project_id,
+            package_id=package_id,
+            drawing_number=str(drawing_number),
+            drawing_title="MEMBER SCHEDULE (DRAFT)",
+            revision=str(revision),
+            date=issue_date.isoformat(),
+            scale="NTS",
+            units="mm",
+            status=status,
+            drawn_by="STEELSPEC",
+            checked_by="NOT CHECKED",
+            approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+            sheet_number=page_no,
+            sheet_count=len(pages),
+            sheet_class="SCHEDULE",
+            source="MEMBER-RUN MANIFEST",
+        )
+        zones = draw_sheet_frame(cv, metadata, title="MEMBER SCHEDULE (DRAFT)")
+        table_bottom = max(zones.notes[3] + 4.0, zones.title_block[3] + 10.0)
+        _table(cv, 14, zones.tables[3], _WIDTHS, _HEADERS, [_row_cells(r) for r in chunk],
+               title=f"MEMBER RUNS — {project_id}", size=5.6, line_mm=2.6,
+               bottom=table_bottom)
         if page_no == len(pages):
-            y -= 6
             summary = (f"{counts['runs']} RUNS.  LENGTH: {counts['length_fact']} ESTABLISHED, "
                        f"{counts['length_scaled']} SCALED FROM THE DESIGN PLAN (NOT CONFIRMED), "
                        f"{counts['runs'] - counts['length_fact'] - counts['length_scaled']} "
                        f"NOT ESTABLISHED.  SECTION: {counts['section_assumed']} READ FROM "
                        f"SHORTHAND (ASSUMED, CONFIRM AT APPROVAL), "
                        f"{counts['section_unresolved']} NOT RESOLVED.")
-            cv.text(14, y, summary, size=6.8, bold=True)
-            y -= 6
-            for index, note in enumerate((
-                    "ALL DIMENSIONS IN MILLIMETRES.  A BRACKETED \"~\" LENGTH IS SCALED FROM "
-                    "THE DESIGN PLAN AGAINST THE GRID, NOT PRINTED AND NOT CONFIRMED; THE "
-                    "DESIGN SHEETS STATE DO NOT SCALE.",
-                    "NO TOTAL LENGTH OR MASS IS GIVEN: IT WOULD ADD LENGTHS THAT ARE NOT "
-                    "ESTABLISHED.",
-                    f"PACKAGE {package_id}.  FABRICATION MARKS, GRADES AND QUANTITIES ARE NOT "
-                    "ASSIGNED."), start=1):
-                cv.text(14, y, f"{index}. {note}", size=6.2)
-                y -= 3.4
-            for index, note in enumerate(notes, start=4):
-                for line in _wrap(f"{index}. {note}", "Helvetica", 6.2, 385):
-                    cv.text(14, y, line, size=6.2)
-                    y -= 3.4
+            schedule_notes = [
+                f"SUMMARY: {summary}",
+                "ALL DIMENSIONS IN MILLIMETRES.  A BRACKETED \"~\" LENGTH IS SCALED FROM "
+                "THE DESIGN PLAN AGAINST THE GRID, NOT PRINTED AND NOT CONFIRMED; THE "
+                "DESIGN SHEETS STATE DO NOT SCALE.",
+                "NO TOTAL LENGTH OR MASS IS GIVEN: IT WOULD ADD LENGTHS THAT ARE NOT "
+                "ESTABLISHED.",
+                f"PACKAGE {package_id}.  FABRICATION MARKS, GRADES AND QUANTITIES ARE NOT "
+                "ASSIGNED.",
+                *notes,
+            ]
+            draw_notes_area(cv, schedule_notes, zones.notes)
         if page_no < len(pages):
             cv.c.showPage()
     cv.save()
     return Path(path)
-
-
-def colors_blue():
-    from app.cad_engine.shop_part_sheet import _BLUE
-    return _BLUE

@@ -161,3 +161,26 @@ def test_exact_or_unresolved_designation_adds_no_table_a(package, tmp_path):
             model, out, package_id="PKG", project_id="PRJ", issue_date=DATE,
             profile=_section_profile(model.section)[0], section_resolution=res)
         assert b"TABLE A" not in out.read_bytes()
+
+
+def test_shared_title_block_and_tables_do_not_truncate(package, tmp_path):
+    import dataclasses
+    model = dataclasses.replace(_model(package, "B7"), length_mm=3600.0)
+    ends = {
+        "start": {"type": "TIMBER_FRAMING", "basis": "PRINTED_DETAIL", "deduction_mm": 10},
+        "end": {"type": "END_PLATE_TO_SHS_FACE", "basis": "PRINTED_DETAIL", "deduction_mm": 10},
+        "grid_length_mm": 3600, "cut_length_mm": 3580, "arithmetic": "3600 - 10 - 10",
+        "reason": "",
+    }
+    end_bolts = [{"side": "START", "end_type": "TIMBER_FRAMING", "detail": "35/S102",
+                  "group": "2-M12 8.8/S", "hole": "NOT ESTABLISHED"}]
+    out = tmp_path / "member-layout.pdf"
+    sheet.render_shop_member_sheet(
+        model, out, package_id="PKG", project_id="PRJ", issue_date=DATE,
+        profile=_section_profile(model.section)[0], ends=ends, end_bolts=end_bolts,
+        general_notes=[("ALL STEELWORK HOT DIP GALVANISED", "S001 general note 3")])
+    data = out.read_bytes()
+    for text in (b"STEELSPEC", b"MEMBER SHOP DRAWING", b"PROJECT", b"DRAWING NO.",
+                 b"APPROVAL", b"NOT APPROVED", b"TABLE E", b"START"):
+        assert text in data
+    assert b"TABLE CONTINUED" not in data

@@ -30,6 +30,9 @@ def test_renders_banner_scaled_length_and_do_not_scale(tmp_path):
     assert data.startswith(b"%PDF")
     assert b"NOT FOR FABRICATION" in data and b"DO NOT SCALE" in data
     assert b"B2" in data and b"~4600" in data
+    for field in (b"STEELSPEC", b"PLAN SHOP DRAWING", b"PROJECT", b"DRAWING NO.",
+                  b"APPROVAL", b"NOT APPROVED", b"CHECKED", b"STATUS"):
+        assert field in data, field
 
 
 def test_missing_length_is_labelled_not_established_never_a_number(tmp_path):
@@ -85,3 +88,34 @@ def test_output_is_deterministic(tmp_path):
     ga.render_arrangement_plan([_sheet()], GRID, a, **KW)
     ga.render_arrangement_plan([_sheet()], GRID, b, **KW)
     assert a.read_bytes().split(b"trailer")[0] == b.read_bytes().split(b"trailer")[0]
+
+
+def _text_runs(path):
+    from pypdf import PdfReader
+
+    runs = []
+
+    def visit(text, cm, tm, font_dict, font_size):
+        if text.strip():
+            runs.append((text.strip(), float(tm[4]), float(tm[5]), float(font_size)))
+
+    PdfReader(str(path)).pages[0].extract_text(visitor_text=visit)
+    return runs
+
+
+def test_legend_lines_are_spaced_not_superimposed(tmp_path):
+    """A long key used to print the 'PLAN = SLOPED MEMBER' and 'THIS SHEET' lines on top
+    of each other because the cursor was decremented twice before the second line."""
+    out = tmp_path / "ga.pdf"
+    ga.render_arrangement_plan([_sheet()], GRID, out, **KW)
+    runs = _text_runs(out)
+    plan = next(run for run in runs if run[0].startswith("PLAN = SLOPED MEMBER"))
+    this = next(run for run in runs if run[0].startswith("THIS SHEET:"))
+    assert plan[1] == this[1]          # same left edge: the lines do overlap horizontally
+    assert plan[2] - this[2] >= 8.0    # at least one 6.2 pt line box apart
+
+
+def test_plan_drawing_floor_clears_the_shared_title_block():
+    from app.drawing_generator.sheet_layout import TITLE_BLOCK_BOX
+
+    assert ga._Y0 >= TITLE_BLOCK_BOX[3]

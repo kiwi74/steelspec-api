@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 
 import pytest
+from pypdf import PdfReader
 
 from app.cad_engine import shop_member_schedule as sched
 
@@ -80,3 +81,14 @@ def test_output_is_deterministic(tmp_path):
     sched.render_member_schedule([_row()], a, **KW)
     sched.render_member_schedule([_row()], b, **KW)
     assert a.read_bytes().split(b"trailer")[0] == b.read_bytes().split(b"trailer")[0]
+
+
+def test_shared_title_block_and_bounded_table(tmp_path):
+    out = tmp_path / "s.pdf"
+    sched.render_member_schedule([_row()], out, **KW)
+    text = " ".join(page.extract_text() or "" for page in PdfReader(str(out)).pages)
+    for value in ("STEELSPEC — SCHEDULE SHOP DRAWING", "PROJECT", "DRAWING NO.", "REV",
+                  "DATE", "PACKAGE", "SCALE", "UNITS", "SHEET", "TITLE", "DRAWN",
+                  "CHECKED", "APPROVAL", "NOT APPROVED", "STATUS", "NOT FOR FABRICATION"):
+        assert value in text, value
+    assert "TABLE CONTINUED" not in text

@@ -172,3 +172,27 @@ def test_without_standing_notes_the_package_is_unchanged(tmp_path):
     out = pa.assemble_package(sheets, tmp_path / "pkg.pdf", package_id="P", project_id="J", issue_date=DATE)
     assert len(_text(out)) == 3 + 1
     assert not any("SHOP STANDING NOTES" in t for t in _text(out))
+
+
+def test_front_matter_uses_the_shared_title_block_and_keeps_the_banner(tmp_path):
+    sheets = _sheets(tmp_path, [("SS-A", "PLATES", 1, False)])
+    out = pa.assemble_package(sheets, tmp_path / "pkg.pdf", package_id="P", project_id="J", issue_date=DATE,
+                              standing_notes=_notes(), shop="Urban")
+    pages = _text(out)
+    for page, sheet_class in zip(pages[:4], ("PACKAGE", "REGISTER", "SUMMARY", "NOTES")):
+        for field in (f"STEELSPEC — {sheet_class} SHOP DRAWING", "PROJECT", "DRAWING NO.",
+                      "REV", "DATE", "PACKAGE", "SCALE", "UNITS", "SHEET", "TITLE",
+                      "DRAWN", "CHECKED", "APPROVAL", "NOT APPROVED", "STATUS",
+                      "NOT FOR FABRICATION"):
+            assert field in page, (sheet_class, field)
+    assert "TABLE CONTINUED" not in " ".join(pages[:4])
+
+
+def test_cover_keeps_a_long_project_name_readable(tmp_path):
+    long_name = "PROJECT " * 24
+    sheets = _sheets(tmp_path, [("SS-A", "PLATES", 1, False)])
+    out = pa.assemble_package(sheets, tmp_path / "pkg.pdf", package_id="P", project_id=long_name,
+                              issue_date=DATE)
+    cover = " ".join(_text(out)[0].split())
+    assert " ".join(long_name.split()) in cover
+    assert "…" not in cover

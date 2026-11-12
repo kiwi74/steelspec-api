@@ -88,6 +88,11 @@ def test_render_has_banner_no_job_total_and_not_established(package, tmp_path):
     assert b"NOT FOR FABRICATION" in data and b"ASSUMED R1" in data
     assert b"NO JOB TOTAL IS GIVEN" in data and b"PLATE CUTTING LIST" in data
     assert b"BOLT SCHEDULE" in data and b"WELD SCHEDULE" in data
+    assert b"SCHEDULE SHOP DRAWING" in data and b"STEELSPEC" in data
+    for field in (b"PROJECT", b"DRAWING NO.", b"PACKAGE", b"APPROVAL", b"NOT APPROVED",
+                  b"CHECKED", b"STATUS"):
+        assert field in data, field
+    assert b"TABLE CONTINUED" not in data
 
 
 def test_paginates_long_tables(package, tmp_path):

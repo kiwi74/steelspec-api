@@ -30,8 +30,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from reportlab.lib import colors
-
 from app.cad_engine.bolt_list import _group_text, _row_detail, detail_number
 from app.cad_engine.shop_member_sheet import _STANDARD_SCALES, _draw_end_view, profile_is_complete
 from app.cad_engine.shop_part_sheet import (
@@ -45,6 +43,7 @@ from app.cad_engine.shop_part_sheet import (
     _table,
     _wrap,
 )
+from app.drawing_generator.sheet_layout import SheetMetadata, draw_notes_area, draw_sheet_frame
 
 __all__ = ["ASSEMBLY_PREFIX", "assemblies_from_manifest", "render_assembly_sheet"]
 
@@ -150,17 +149,9 @@ def render_assembly_sheet(
     profile = assembly.get("profile")
     drawn_profile = profile if profile_is_complete(profile) else None
     plates = assembly["plates"]
-    cv = _Canvas(path)
     number = assembly["number"]
     label = _evidence_label(assembly) or f"{number}"
-    cv.c.setTitle(f"SteelSpec draft assembly detail {label}")
-    cv.rect(6, 6, 408, 285, width=1.2)
-    cv.rect(9, 9, 402, 279, width=0.35)
     section = assembly["section"]
-    cv.text(14, 281, f"FITTING / ASSEMBLY — DETAIL {label} — {section}", size=11, bold=True)
-    cv.text(300, 281, f"DRAWING {assembly['drawing_number']}", size=8, bold=True)
-    cv.text(300, 276, f"REV {revision}   {issue_date.isoformat()}", size=7)
-    cv.text(14, 274, BANNER_INCOMPLETE, size=10, bold=True, color=_RED)
 
     # ------------------------------------------------------------------ views
     sized = [(_num(p.get("width")), _num(p.get("length"))) for p in plates[:_MAX_PLATES_DRAWN]]
@@ -172,6 +163,27 @@ def render_assembly_sheet(
     total_w = sum(widths) + gap_mm * max(len(widths) - 1, 0) * 1.0
     denominator = _denominator(heights or [100.0], total_w)
     scale = 1.0 / denominator
+    metadata = SheetMetadata(
+        project_name=project_id,
+        package_id=package_id,
+        drawing_number=str(assembly["drawing_number"]),
+        drawing_title=f"FITTING / ASSEMBLY — DETAIL {label} — {section}",
+        revision=str(revision),
+        date=issue_date.isoformat(),
+        scale=_scale_label(denominator),
+        units="mm",
+        status=BANNER_INCOMPLETE,
+        drawn_by="STEELSPEC",
+        checked_by="NOT CHECKED",
+        approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+        sheet_number=1,
+        sheet_count=1,
+        sheet_class="ASSEMBLY",
+        source="MEMBER-END EVIDENCE IN THE NOTES",
+    )
+    cv = _Canvas(path)
+    cv.c.setTitle(f"SteelSpec draft assembly detail {label}")
+    zones = draw_sheet_frame(cv, metadata)
     base_y = 205.0
     cursor_x = 40.0
     cv.text(14, 258, f"VIEWS   SCALE {_scale_label(denominator)}   (SECTION AND PLATE FACES SIDE BY SIDE, NOT FITTED)",
@@ -188,11 +200,14 @@ def render_assembly_sheet(
     else:
         cv.text(cursor_x, base_y, "SECTION PROFILE NOT RESOLVED — NOT DRAWN", size=8, bold=True, color=_RED)
         cursor_x += 70.0
-    for plate, (pw, pl) in zip(plates[:_MAX_PLATES_DRAWN], sized):
+    not_drawn: list[tuple[str, str]] = []
+    for plate_index, (plate, (pw, pl)) in enumerate(
+            zip(plates[:_MAX_PLATES_DRAWN], sized), start=1):
         part = str(plate.get("part_id") or "PART")
+        tag = f"P{plate_index}"
         if pw is None and pl is None:
-            cv.text(cursor_x, base_y, f"{part}: NO ESTABLISHED SIZE — NOT DRAWN", size=6.5, bold=True, color=_RED)
-            cursor_x += 60.0
+            not_drawn.append((tag, f"{part} — {plate.get('type') or 'PART'}"))
+            cursor_x += 42.0
             continue
         ref_h = float(drawn_profile["depth"]) if drawn_profile else 100.0
         draw_w_mm = pw if pw else (pl if pl and not pw else 60.0)
@@ -212,14 +227,9 @@ def render_assembly_sheet(
             _dim_v(cv, y0, y0 + h, x0 - 8, f"{pl:g}", ref_x=x0)
         else:
             cv.text_c(x0 + w / 2, y0 - 4.5, "LENGTH NOT ESTABLISHED", size=5.5, bold=True, color=_RED)
-        thk = _num(plate.get("thickness"))
-        cv.text_c(x0 + w / 2, y0 - 9.5, f"{part}  {plate.get('type') or ''}  " + (f"{thk:g} PL" if thk else f"THK {_NOT}"),
-                  size=6.2, bold=True)
-        cv.text_c(x0 + w / 2, y0 - 13.8, "FACE VIEW; HOLES AND POSITION NOT ESTABLISHED", size=5.0, color=_BLUE)
+        cv.text_c(x0 + w / 2, y0 - 9.5, tag, size=7.0, bold=True)
+        cv.text_c(x0 + w / 2, y0 - 14.0, "FACE VIEW", size=5.0, color=_BLUE)
         cursor_x += w + gap_mm
-    if len(plates) > _MAX_PLATES_DRAWN:
-        cv.text(14, 163, f"{len(plates) - _MAX_PLATES_DRAWN} MORE PART(S) ARE LISTED IN TABLE A BUT NOT DRAWN.", size=6.5,
-                bold=True, color=_RED)
 
     # --------------------------------------------- the register's reading of each end (quoted, not a part record)
     ry = 148.0
@@ -238,25 +248,28 @@ def render_assembly_sheet(
         ry -= 0.8
 
     # ----------------------------------------------------------------- right tables
-    tx, y = 232.0, 262.0
+    tx, y = zones.tables[0], zones.tables[3]
+    table_bottom = zones.tables[1] + 2.0
     rows_a = [(str(p.get("part_id")), str(p.get("type") or ""), str(p.get("thickness")), str(p.get("width")),
                str(p.get("length")), str(p.get("grade"))) for p in plates[:_MAX_ROWS]] or [("NONE RECORDED", "", "", "", "", "")]
     y = _table(cv, tx, y, (28, 30, 22, 22, 22, 54), ("PART", "TYPE", "THK", "WIDTH", "LENGTH", "GRADE"), rows_a,
-               title="TABLE A — PARTS AT THIS DETAIL (CONNECTION RECORD; SEE THEIR PLATE SHEETS)", size=5.8)
+               title="TABLE A — PARTS AT THIS DETAIL (CONNECTION RECORD; SEE THEIR PLATE SHEETS)",
+               size=5.6, line_mm=2.6, bottom=table_bottom)
     y -= 4
     rows_b = [(str(b.get("connection_id")), _group_text(b), str(b.get("hole")), "BOLT LENGTH " + _NOT)
               for b in assembly["bolts"][:_MAX_ROWS]] or [("NONE RECORDED", "", "", "")]
     y = _table(cv, tx, y, (26, 58, 40, 54), ("CONNECTION", "BOLT GROUP AS PRINTED", "HOLE (MM)", "LENGTH"), rows_b,
-               title="TABLE B — BOLTS", size=5.8)
+               title="TABLE B — BOLTS", size=5.6, line_mm=2.6, bottom=table_bottom)
     y -= 4
     rows_c = [(str(w.get("connection_id")), str(w.get("type")), str(w.get("size")), str(w.get("length")))
               for w in assembly["welds"][:_MAX_ROWS]] or [("NO WELD RECORD FOR THIS DETAIL", "", "", "")]
     y = _table(cv, tx, y, (50, 40, 44, 44), ("CONNECTION", "TYPE", "SIZE", "LENGTH"), rows_c,
-               title="TABLE C — WELDS (FROM WELD RECORDS ONLY)", size=5.8)
+               title="TABLE C — WELDS (FROM WELD RECORDS ONLY)", size=5.6, line_mm=2.6, bottom=table_bottom)
     y -= 4
     rows_d = [(f"{m['run']} {m['side']}", m["end_type"], m["basis"]) for m in members[:_MAX_ROWS]]
     y = _table(cv, tx, y, (40, 78, 60), ("MEMBER END", "END TYPE", "BASIS"), rows_d,
-               title="TABLE D — MEMBER ENDS THIS DETAIL APPLIES TO", size=5.8)
+               title="TABLE D — MEMBER ENDS THIS DETAIL APPLIES TO", size=5.6, line_mm=2.6,
+               bottom=table_bottom)
     if len(members) > _MAX_ROWS:
         cv.text(tx, y - 1.5, f"+ {len(members) - _MAX_ROWS} MORE MEMBER END(S) NOT LISTED", size=5.8, bold=True, color=_RED)
 
@@ -270,7 +283,12 @@ def render_assembly_sheet(
         "(TABLE C).",
         "BOLT LENGTH IS NOT ESTABLISHED.  A HOLE MARKED ASSUMED R1 OR A GRADE MARKED ASSUMED R4 WAS FILLED FROM STATED "
         "STANDARD PRACTICE: CONFIRM AT ENGINEER APPROVAL.",
+        "PLATE FACES ARE TAGGED P1, P2, ... IN TABLE A ORDER; FULL PART IDENTIFICATION IS IN TABLE A.",
     ]
+    for tag, description in not_drawn:
+        notes.append(f"PART {tag} ({description}) HAS NO ESTABLISHED SIZE AND IS NOT DRAWN.")
+    if len(plates) > _MAX_PLATES_DRAWN:
+        notes.append(f"{len(plates) - _MAX_PLATES_DRAWN} MORE PART(S) ARE LISTED IN TABLE A BUT NOT DRAWN.")
     if drawn_profile:
         notes.append("SECTION DIMENSIONS ARE PUBLISHED CATALOGUE VALUES FOR THE DESIGNATION"
                      + (f" (READ AS {assembly['read_as']}, ASSUMED)" if assembly.get("read_as") else "")
@@ -299,28 +317,7 @@ def render_assembly_sheet(
     for text, citation in general_notes:
         notes.append(f"{text} [{citation}]")
     notes.append(f"PACKAGE {package_id}.  NOTHING ON THIS SHEET IS ENGINEER APPROVAL AND FABRICATION MARKS ARE NOT ASSIGNED.")
-    cv.text(14, 84, "GENERAL NOTES", size=7.5, bold=True)
-    cv.line(14, 82.6, 226, 82.6, width=0.5)
-    cursor = 79.0
-    for index, note in enumerate(notes, start=1):
-        for line in _wrap(f"{index}. {note}", "Helvetica", 6.0, 210):
-            cv.text(14, cursor, line, size=6.0)
-            cursor -= 2.9
-        cursor -= 0.8
-
-    # -------------------------------------------------------------- title block
-    bx, by, bw, bh = 232.0, 10.0, 178.0, 52.0
-    cv.rect(bx, by, bw, bh, width=0.7)
-    block = [("PROJECT", project_id), ("PACKAGE", package_id), ("ASSEMBLY", f"DETAIL {label}   {section}"),
-             ("MEMBER ENDS", ", ".join(f"{m['run']} {m['side']}" for m in members)[:70]),
-             ("FABRICATION MARK", "NOT ASSIGNED"), ("STATUS", BANNER_INCOMPLETE)]
-    step = bh / (len(block) + 0.5)
-    cursor = by + bh - step * 0.8
-    for name, value in block:
-        cv.text(bx + 2, cursor, name, size=5.8, bold=True)
-        cv.text(bx + 40, cursor, _wrap(str(value), "Helvetica", 6.4, bw - 44)[0], size=6.4,
-                color=_RED if name == "STATUS" else colors.black)
-        cursor -= step
+    draw_notes_area(cv, notes, zones.notes)
     cv.save()
     return Path(path)
 

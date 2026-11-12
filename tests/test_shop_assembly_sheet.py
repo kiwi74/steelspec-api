@@ -100,3 +100,23 @@ def test_an_unusually_large_bolt_is_flagged_but_not_changed(tmp_path):
     text = PdfReader(str(render_assembly_sheet(asm, tmp_path / "d.pdf", package_id="P", project_id="J",
                                                issue_date=DATE))).pages[0].extract_text()
     assert "UNUSUALLY LARGE" in text and "M45" in text
+
+
+def test_shared_title_block_and_tables_do_not_truncate(tmp_path):
+    rows = {
+        "bolt_rows": [dict(ROWS["bolt_rows"][0])],
+        "plate_rows": [dict(ROWS["plate_rows"][0], part_id=f"SS-PT-{index}", width=str(60 + index * 10))
+                       for index in range(1, 5)],
+        "weld_rows": [{"connection_id": f"SS-CX-W{index}", "detail": "38/S101", "type": "fillet",
+                       "size": "6", "length": "NOT ESTABLISHED"} for index in range(1, 7)],
+    }
+    (asm,) = assemblies_from_manifest([_run("B15-top", "250UC73", end=_end("38/S101"))], rows)
+    out = tmp_path / "assembly-layout.pdf"
+    render_assembly_sheet(asm, out, package_id="PKG", project_id="J", issue_date=DATE,
+                          general_notes=[("SHOP NOTE", "SS-STD-001")])
+    data = out.read_bytes()
+    for text in (b"STEELSPEC", b"ASSEMBLY SHOP DRAWING", b"PROJECT", b"DRAWING NO.",
+                 b"APPROVAL", b"NOT APPROVED", b"TABLE A", b"TABLE B", b"TABLE C",
+                 b"TABLE D", b"NOT FOR FABRICATION"):
+        assert text in data, text
+    assert b"TABLE CONTINUED" not in data

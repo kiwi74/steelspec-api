@@ -34,12 +34,11 @@ from app.cad_engine.detailer_practice import (
 )
 from app.cad_engine.shop_part_sheet import (
     BANNER_INCOMPLETE,
-    _RED,
     _Canvas,
     _table,
-    _wrap,
     plate_mass_kg,
 )
+from app.drawing_generator.sheet_layout import SheetMetadata, draw_notes_area, draw_sheet_frame
 
 __all__ = [
     "ROWS_PER_PAGE",
@@ -207,29 +206,41 @@ def render_connection_schedules(
     cv = _Canvas(path)
     cv.c.setTitle("SteelSpec draft connection schedules")
     for index, (title, widths, headers, chunk) in enumerate(pages, start=1):
-        cv.rect(6, 6, 408, 285, width=1.2)
-        cv.rect(9, 9, 402, 279, width=0.35)
-        cv.text(14, 281, "CONNECTION SCHEDULES (DRAFT)", size=11, bold=True)
-        cv.text(300, 281, f"DRAWING {drawing_number}", size=8, bold=True)
-        cv.text(300, 276, f"REV {revision}   {issue_date.isoformat()}   SHEET {index} OF {len(pages)}",
-                size=7)
-        cv.text(14, 274, BANNER_INCOMPLETE, size=10, bold=True, color=_RED)
-        y = _table(cv, 14, 262, widths, headers, chunk, title=f"{title} — {project_id}",
-                   size=6.2, line_mm=3.0)
-        y -= 6
-        for n, note in enumerate((
-                "ALL DIMENSIONS IN MILLIMETRES.  A VALUE IS SHOWN ONLY WHERE THE PACKAGE HOLDS IT; "
-                "OTHERWISE NOT ESTABLISHED.",
-                "BOLT QUANTITIES ARE PER DETAIL AS SHOWN.  HOW MANY TIMES EACH DETAIL OCCURS ON THE "
-                "JOB IS NOT ESTABLISHED, SO NO JOB TOTAL IS GIVEN.",
-                "A HOLE DIAMETER MARKED ASSUMED R1 IS THE STANDARD HOLE FOR THE BOLT SIZE; A GRADE MARKED "
-                "ASSUMED R4 IS 8.8/S WHERE NONE IS PRINTED: CONFIRM BOTH AT ENGINEER APPROVAL.",
-                "A WELD SIZE MARKED ASSUMED R2 IS THE S001 DEFAULT 6 MM CONTINUOUS FILLET WHERE A FILLET WELD "
-                "PRINTS NO SIZE; R3 DESCRIBES 8.8 BOLTS AS HIGH-STRENGTH TO AS 1252: CONFIRM AT ENGINEER APPROVAL.",
-                f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED.", *notes), start=1):
-            for line in _wrap(f"{n}. {note}", "Helvetica", 6.2, 385):
-                cv.text(14, y, line, size=6.2)
-                y -= 3.4
+        metadata = SheetMetadata(
+            project_name=project_id,
+            package_id=package_id,
+            drawing_number=str(drawing_number),
+            drawing_title=title,
+            revision=str(revision),
+            date=issue_date.isoformat(),
+            scale="NTS",
+            units="mm",
+            status=BANNER_INCOMPLETE,
+            drawn_by="STEELSPEC",
+            checked_by="NOT CHECKED",
+            approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+            sheet_number=index,
+            sheet_count=len(pages),
+            sheet_class="SCHEDULE",
+            source="CONNECTION RECORD",
+        )
+        zones = draw_sheet_frame(cv, metadata, title="CONNECTION SCHEDULES (DRAFT)")
+        table_bottom = max(zones.notes[3] + 4.0, zones.title_block[3] + 10.0)
+        _table(cv, 14, zones.tables[3], widths, headers, chunk, title=f"{title} — {project_id}",
+               size=5.6, line_mm=2.6, bottom=table_bottom)
+        schedule_notes = [
+            "ALL DIMENSIONS IN MILLIMETRES.  A VALUE IS SHOWN ONLY WHERE THE PACKAGE HOLDS IT; "
+            "OTHERWISE NOT ESTABLISHED.",
+            "BOLT QUANTITIES ARE PER DETAIL AS SHOWN.  HOW MANY TIMES EACH DETAIL OCCURS ON THE "
+            "JOB IS NOT ESTABLISHED, SO NO JOB TOTAL IS GIVEN.",
+            "A HOLE DIAMETER MARKED ASSUMED R1 IS THE STANDARD HOLE FOR THE BOLT SIZE; A GRADE MARKED "
+            "ASSUMED R4 IS 8.8/S WHERE NONE IS PRINTED: CONFIRM BOTH AT ENGINEER APPROVAL.",
+            "A WELD SIZE MARKED ASSUMED R2 IS THE S001 DEFAULT 6 MM CONTINUOUS FILLET WHERE A FILLET WELD "
+            "PRINTS NO SIZE; R3 DESCRIBES 8.8 BOLTS AS HIGH-STRENGTH TO AS 1252: CONFIRM AT ENGINEER APPROVAL.",
+            f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED.",
+            *notes,
+        ]
+        draw_notes_area(cv, schedule_notes, zones.notes)
         if index < len(pages):
             cv.c.showPage()
     cv.save()

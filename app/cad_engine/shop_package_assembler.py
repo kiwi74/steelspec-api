@@ -30,7 +30,13 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.lib.pagesizes import A3, landscape
 from reportlab.pdfgen import canvas
 
-from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, STAMP_FOR_APPROVAL, _RED, _Canvas, _table
+from app.cad_engine.shop_part_sheet import BANNER_INCOMPLETE, STAMP_FOR_APPROVAL, _Canvas, _table
+from app.drawing_generator.sheet_layout import (
+    SheetMetadata,
+    draw_notes_area,
+    draw_sheet_frame,
+    fit_text,
+)
 
 __all__ = [
     "PackageSheet",
@@ -94,14 +100,27 @@ def issues_for_summary(issues_json: Mapping[str, Any]) -> list[dict[str, str]]:
     return out
 
 
-def _frame(cv: _Canvas, title: str, number: str, banner: str, issue_date: datetime.date,
-           sheet_no: int, of: int) -> None:
-    cv.rect(6, 6, 408, 285, width=1.2)
-    cv.rect(9, 9, 402, 279, width=0.35)
-    cv.text(14, 281, title, size=11, bold=True)
-    cv.text(300, 281, f"DRAWING {number}", size=8, bold=True)
-    cv.text(300, 276, f"{issue_date.isoformat()}   FRONT SHEET {sheet_no} OF {of}", size=7)
-    cv.text(14, 274, banner, size=10, bold=True, color=_RED)
+def _front_metadata(*, number: str, title: str, sheet_no: int, sheet_class: str,
+                    package_id: str, project_id: str, issue_date: datetime.date,
+                    revision: str, banner: str, front_pages: int) -> SheetMetadata:
+    return SheetMetadata(
+        project_name=project_id,
+        package_id=package_id,
+        drawing_number=number,
+        drawing_title=title,
+        revision=revision,
+        date=issue_date.isoformat(),
+        scale="NTS",
+        units="mm",
+        status=banner,
+        drawn_by="STEELSPEC",
+        checked_by="NOT CHECKED",
+        approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+        sheet_number=sheet_no,
+        sheet_count=front_pages,
+        sheet_class=sheet_class,
+        source="PACKAGE FRONT MATTER",
+    )
 
 
 def _front_matter(
@@ -115,10 +134,31 @@ def _front_matter(
     cv = _Canvas(path)
     cv.c.setTitle(f"SteelSpec shop drawing package {package_id}")
     # --- cover sheet
-    _frame(cv, "SHOP DRAWING PACKAGE", "SS-COV-001", banner, issue_date, 1, front_pages)
-    cv.text(14, 235, project_id, size=18, bold=True)
-    cv.text(14, 222, f"PACKAGE {package_id}", size=11)
-    cv.text(14, 214, f"REVISION {revision}    ISSUED {issue_date.isoformat()}", size=11)
+    draw_sheet_frame(cv, _front_metadata(
+        number="SS-COV-001", title="SHOP DRAWING PACKAGE", sheet_no=1, sheet_class="PACKAGE",
+        package_id=package_id, project_id=project_id, issue_date=issue_date, revision=revision,
+        banner=banner, front_pages=front_pages), title="SHOP DRAWING PACKAGE")
+    project_lines, project_pt = fit_text(
+        project_id, "Helvetica-Bold", 380.0, 1, max_pt=18.0, min_pt=12.0, step_pt=1.0)
+    if "…" in project_lines[-1]:
+        # The project name is too long for one legible line; use two and move the
+        # package/revision lines down so they cannot collide with it.
+        project_lines, project_pt = fit_text(
+            project_id, "Helvetica-Bold", 380.0, 2, max_pt=16.0, min_pt=11.0, step_pt=1.0)
+        package_y = 218.0
+    else:
+        package_y = 222.0
+    for index, line in enumerate(project_lines):
+        cv.text(14, 235 - index * (project_pt * 0.45), line, size=project_pt, bold=True)
+    package_lines, package_pt = fit_text(
+        f"PACKAGE {package_id}", "Helvetica", 380.0, 2, max_pt=11.0, min_pt=8.0, step_pt=0.5)
+    for index, line in enumerate(package_lines):
+        cv.text(14, package_y - index * (package_pt * 0.45), line, size=package_pt)
+    revision_y = package_y - (len(package_lines) - 1) * (package_pt * 0.45) - 8.0
+    revision_lines, revision_pt = fit_text(
+        f"REVISION {revision}    ISSUED {issue_date.isoformat()}", "Helvetica", 380.0, 1,
+        max_pt=11.0, min_pt=8.0, step_pt=0.5)
+    cv.text(14, revision_y, revision_lines[0], size=revision_pt)
     cv.text(14, 200, f"{len(sheets)} DRAWINGS, {total_pages} PAGES INCLUDING THESE FRONT SHEETS", size=10)
     cv.text(14, 186, "CONTENTS", size=9, bold=True)
     cv.text(14, 180, f"FRONT SHEETS: COVER, DRAWING REGISTER, ASSUMPTIONS AND OPEN QUESTIONS{', SHOP STANDING NOTES' if standing_notes else ''}", size=8)
@@ -137,7 +177,10 @@ def _front_matter(
     chunks = [list(sheets[i:i + REGISTER_ROWS_PER_PAGE])
               for i in range(0, len(sheets), REGISTER_ROWS_PER_PAGE)] or [[]]
     for n, chunk in enumerate(chunks, start=1):
-        _frame(cv, "DRAWING REGISTER", "SS-REG-001", banner, issue_date, 1 + n, front_pages)
+        zones = draw_sheet_frame(cv, _front_metadata(
+            number="SS-REG-001", title="DRAWING REGISTER", sheet_no=1 + n, sheet_class="REGISTER",
+            package_id=package_id, project_id=project_id, issue_date=issue_date, revision=revision,
+            banner=banner, front_pages=front_pages), title="DRAWING REGISTER")
         rows = []
         for sheet in chunk:
             index = sheets.index(sheet)
@@ -147,20 +190,26 @@ def _front_matter(
             rows.append((sheet.drawing_number, sheet.title, sheet.revision, pages,
                          "FOR ENGINEER APPROVAL" if sheet.ready else "NOT FOR FABRICATION",
                          sheet.status_note))
-        _table(cv, 14, 262, (34, 150, 14, 24, 52, 116),
+        _table(cv, 14, zones.tables[3], (34, 150, 14, 24, 52, 116),
                ("DRAWING", "TITLE", "REV", "PACKAGE PAGES", "STATUS", "NOTE"), rows,
-               title=f"{project_id}", size=6.8, line_mm=3.2)
+               title=f"{project_id}", size=6.4, line_mm=2.8,
+               bottom=zones.title_block[3] + 10.0)
         cv.c.showPage()
     # --- assumptions and open questions
     sheet_no = 2 + register_pages
-    _frame(cv, "ASSUMPTIONS AND OPEN QUESTIONS", "SS-SUM-001", banner, issue_date, sheet_no, front_pages)
+    zones = draw_sheet_frame(cv, _front_metadata(
+        number="SS-SUM-001", title="ASSUMPTIONS AND OPEN QUESTIONS", sheet_no=sheet_no,
+        sheet_class="SUMMARY", package_id=package_id, project_id=project_id, issue_date=issue_date,
+        revision=revision, banner=banner, front_pages=front_pages),
+        title="ASSUMPTIONS AND OPEN QUESTIONS")
+    front_table_bottom = zones.title_block[3] + 10.0
     rule_rows = [(str(r.get("rule_id", "")), str(r.get("title", "")), str(r.get("citation", "")),
                   "YES" if r.get("reviewed") else "NO", str(r.get("uses", "")))
                  for r in rules_used[:_MAX_RULE_LINES]]
-    y = _table(cv, 14, 262, (14, 62, 220, 24, 18),
+    y = _table(cv, 14, zones.tables[3], (14, 62, 220, 24, 18),
                ("RULE", "WHAT IT ASSUMES", "SOURCE", "REVIEWED", "USES"), rule_rows,
                title="PRACTICE RULES APPLIED IN THIS PACKAGE (EACH ASSUMED VALUE IS MARKED ON ITS SHEET)",
-               size=6.2, line_mm=3.0)
+               size=5.8, line_mm=2.6, bottom=front_table_bottom)
     if len(rules_used) > _MAX_RULE_LINES:
         cv.text(14, y, f"+ {len(rules_used) - _MAX_RULE_LINES} MORE RULES NOT SHOWN", size=6.5)
         y -= 4
@@ -172,23 +221,30 @@ def _front_matter(
     q_rows = [(q.get("id", ""), q.get("owner", ""), q.get("blocking", ""), q.get("title", ""))
               for q in questions[:_MAX_QUESTION_LINES]]
     y = _table(cv, 14, y, (28, 28, 18, 228), ("ID", "OWNER", "BLOCKING", "QUESTION"), q_rows,
-               title=f"OPEN QUESTIONS: {len(questions)} WAITING ({by_owner})", size=6.2, line_mm=3.0)
+               title=f"OPEN QUESTIONS: {len(questions)} WAITING ({by_owner})", size=5.8, line_mm=2.6,
+               bottom=front_table_bottom)
     if len(questions) > _MAX_QUESTION_LINES:
         cv.text(14, y, f"+ {len(questions) - _MAX_QUESTION_LINES} MORE: SEE THE ISSUES LIST", size=6.5)
     cv.c.showPage()
     # --- shop standing notes (only when a shop library was given)
     if standing_notes:
-        _frame(cv, "SHOP STANDING NOTES", "SS-STD-001", banner, issue_date, sheet_no + 1, front_pages)
+        zones = draw_sheet_frame(cv, _front_metadata(
+            number="SS-STD-001", title="SHOP STANDING NOTES", sheet_no=sheet_no + 1,
+            sheet_class="NOTES", package_id=package_id, project_id=project_id,
+            issue_date=issue_date, revision=revision, banner=banner, front_pages=front_pages),
+            title="SHOP STANDING NOTES")
         rows = [(n["item"], n["value"], n["status"], n["detail"], n["used_by"]) for n in standing_notes]
-        y = _table(cv, 14, 262, (78, 56, 40, 160, 28),
-                   ("ITEM", "VALUE", "STATUS", "DETAIL", "USED BY"), rows,
-                   title=f"WHAT THE SHOP LIBRARY HOLDS FOR {shop.upper() or 'THIS SHOP'}", size=6.4, line_mm=3.1)
-        for i, line in enumerate((
-                "CONFIRMED = THE SHOP'S NAMED FABRICATOR CONFIRMED IT.  IT IS STILL SHOP PRACTICE, NOT ENGINEER APPROVAL.",
-                "OBSERVED = SEEN ON REAL JOBS; IT CHANGES NOTHING IN THIS PACKAGE UNTIL THE SHOP CONFIRMS IT.",
-                "USED BY R1 / R2 = THE VALUE WAS APPLIED WHERE THE DESIGN DRAWINGS PRINT NONE AND IS MARKED ASSUMED.",
-                "SHOWN ONLY = RECORDED FOR THE READER; NO RULE APPLIES IT TO ANY DRAWING YET.")):
-            cv.text(14, y - 6 - i * 4.5, line, size=6.5)
+        standing_table_bottom = max(zones.notes[3] + 4.0, zones.title_block[3] + 10.0)
+        _table(cv, 14, zones.tables[3], (78, 56, 40, 160, 28),
+               ("ITEM", "VALUE", "STATUS", "DETAIL", "USED BY"), rows,
+               title=f"WHAT THE SHOP LIBRARY HOLDS FOR {shop.upper() or 'THIS SHOP'}",
+               size=6.0, line_mm=2.8, bottom=standing_table_bottom)
+        draw_notes_area(cv, [
+            "CONFIRMED = THE SHOP'S NAMED FABRICATOR CONFIRMED IT.  IT IS STILL SHOP PRACTICE, NOT ENGINEER APPROVAL.",
+            "OBSERVED = SEEN ON REAL JOBS; IT CHANGES NOTHING IN THIS PACKAGE UNTIL THE SHOP CONFIRMS IT.",
+            "USED BY R1 / R2 = THE VALUE WAS APPLIED WHERE THE DESIGN DRAWINGS PRINT NONE AND IS MARKED ASSUMED.",
+            "SHOWN ONLY = RECORDED FOR THE READER; NO RULE APPLIES IT TO ANY DRAWING YET.",
+        ], zones.notes, title="NOTES")
         cv.c.showPage()
     cv.c.save()
 

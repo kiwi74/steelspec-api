@@ -30,6 +30,8 @@ from reportlab.lib.pagesizes import A3, landscape
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
+from app.drawing_generator.sheet_layout import SheetMetadata, draw_notes_area, draw_sheet_frame
+
 __all__ = [
     "BANNER_INCOMPLETE",
     "STAMP_FOR_APPROVAL",
@@ -222,7 +224,8 @@ def _inner_chain(values: Sequence[float], extent: float) -> list[tuple[float, fl
     return chain if len(chain) > 1 else []
 
 
-def _table(cv: _Canvas, x, y, widths, headers, rows, *, title, size=6.0, line_mm=2.9):
+def _table(cv: _Canvas, x, y, widths, headers, rows, *, title, size=6.0, line_mm=2.9,
+           bottom: float | None = None):
     cv.text(x, y, title, size=7.5, bold=True)
     y -= 2.5
     cv.line(x, y, x + sum(widths), y, width=0.5)
@@ -238,6 +241,10 @@ def _table(cv: _Canvas, x, y, widths, headers, rows, *, title, size=6.0, line_mm
         wrapped = [_wrap(cell, "Helvetica", size, width - 1.6)
                    for cell, width in zip(row, widths)]
         height = max(len(lines) for lines in wrapped)
+        if bottom is not None and y - height * line_mm - 1.2 < bottom:
+            cv.text(x, y, "TABLE CONTINUED — SEE THE SOURCE DATA", size=size, bold=True,
+                    color=_RED)
+            return y
         cursor = x
         for lines, width in zip(wrapped, widths):
             for offset, text in enumerate(lines):
@@ -268,30 +275,45 @@ def render_shop_part_sheet(
     holes = tuple(model.holes)
     assumed = any(view.holes_assumed for view in model.views)
     status = issue_status(model)
+    denominator = choose_scale(length, width)
+    scale = 1.0 / denominator
+    mass = plate_mass_kg(length, width, thickness)
+    material = model.material or "NOT ESTABLISHED"
+    quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
+    finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
+    metadata = SheetMetadata(
+        project_name=project_id,
+        package_id=package_id,
+        drawing_number=str(model.drawing_number),
+        drawing_title=f"PART {model.part_id} — {thickness:g} PL  {length:g} x {width:g}",
+        revision=str(model.revision),
+        date=issue_date.isoformat(),
+        scale=_scale_label(denominator),
+        units="mm",
+        status=status,
+        drawn_by="STEELSPEC",
+        checked_by="NOT CHECKED",
+        approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
+        sheet_number=1,
+        sheet_count=1,
+        sheet_class="PART",
+        source="; ".join(model.citations) if model.citations else "NOT RECORDED",
+    )
     cv = _Canvas(path)
-
-    # ----------------------------------------------------------------- frame and banner
-    cv.rect(6, 6, 408, 285, width=1.2)
-    cv.rect(9, 9, 402, 279, width=0.35)
-    cv.text(14, 281, f"PART {model.part_id} — {thickness:g} PL  {length:g} x {width:g}",
-            size=11, bold=True)
-    cv.text(300, 281, f"DRAWING {model.drawing_number}", size=8, bold=True)
-    cv.text(300, 276, f"REV {model.revision}   {issue_date.isoformat()}", size=7)
-    stamp_color = _RED if status == BANNER_INCOMPLETE else _BLUE
-    cv.text(14, 274, status, size=10, bold=True, color=stamp_color)
+    zones = draw_sheet_frame(cv, metadata)
     if assumed:
-        cv.text(14, 269.5, "ASSUMPTIONS ARE FLAGGED A1... AND LISTED IN TABLE A — "
+        cv.text(14, min(269.5, zones.masthead_bottom - 2.0),
+                "ASSUMPTIONS ARE FLAGGED A1... AND LISTED IN TABLE A — "
                 "EACH TO BE CONFIRMED AT ENGINEER APPROVAL", size=6.5, color=_BLUE)
 
     # ---------------------------------------------------------------------- plate view
-    denominator = choose_scale(length, width)
-    scale = 1.0 / denominator
-    ox, oy = 46.0, 122.0
+    x0, _y0, x1, y1 = zones.drawing
     pw, ph = length * scale, width * scale
-    cv.text(ox - 30, oy + ph + 7, f"PLATE VIEW   SCALE {_scale_label(denominator)}",
+    ox = x0 + (x1 - x0 - pw) / 2.0
+    oy = y1 - ph - 6.0
+    cv.text(x0, y1 - 2.0, f"PLATE VIEW   SCALE {_scale_label(denominator)}",
             size=8.5, bold=True)
     cv.rect(ox, oy, pw, ph, width=1.0)
-    # datum
     cv.line(ox - 4, oy, ox + 3, oy, width=0.5, color=_BLUE)
     cv.line(ox, oy - 4, ox, oy + 3, width=0.5, color=_BLUE)
     cv.text(ox + 2, oy + 1.5, "DATUM (0,0) — DETAIL-LOCAL, AS PRINTED", size=4.8, color=_BLUE)
@@ -306,8 +328,9 @@ def render_shop_part_sheet(
             callout = f"{len(holes)} HOLES Ø{diameters[0]:g}"
             hx, hy, _ = holes[-1]
             tip_x, tip_y = ox + hx * scale, oy + hy * scale
-            text_x, text_y = ox + pw * 0.62, oy + ph * 0.60
             text_w = stringWidth(callout, "Helvetica-Bold", 7.5) / _MM
+            text_x = min(max(x0 + 2, ox + pw * 0.62), x1 - text_w - 2)
+            text_y = oy + ph * 0.60
             cv.line(tip_x - 1.6, tip_y - 1.6, text_x + text_w + 1, text_y + 1.2, width=0.3)
             cv.text(text_x, text_y, callout, size=7.5, bold=True)
             if assumed:
@@ -325,31 +348,60 @@ def render_shop_part_sheet(
     _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox)
 
     # ------------------------------------------------------------------ side elevation
-    sx, sy = ox, 78.0
-    cv.text(sx - 30, sy + 10, f"SIDE ELEVATION   SCALE {_scale_label(denominator)}",
+    sx, sy = ox, oy - 18.0
+    cv.text(x0, sy - 6.0, f"SIDE ELEVATION   SCALE {_scale_label(denominator)}",
             size=8.5, bold=True)
     cv.rect(sx, sy, pw, max(thickness * scale, 0.6), width=1.0)
     _dim_v(cv, sy, sy + max(thickness * scale, 0.6), sx + pw + 8, f"{thickness:g}",
            ref_x=sx + pw)
-    cv.text(sx, sy - 5.5, f"{thickness:g} PL", size=7)
+    cv.text(sx + pw + 12, sy, f"{thickness:g} PL", size=7)
 
     # ------------------------------------------------------------ tables (right column)
-    tx = 232.0
-    y = 262.0
+    tx0, ty0, _tx1, ty1 = zones.tables
+    table_bottom = ty0 + 2.0
+    y = ty1
+    data_rows = [
+        ("PART ID", model.part_id),
+        ("DESCRIPTION", f"{thickness:g} PL  {length:g} x {width:g}"),
+        ("MATERIAL", material),
+        ("QUANTITY", str(quantity)),
+        ("MASS", f"{mass:.1f} kg   (DERIVED: {length:g} x {width:g} x {thickness:g} mm x "
+                 f"{STEEL_DENSITY_KG_M3:g} kg/m3)"),
+        ("FINISH", finish if finish else "NOT ESTABLISHED"),
+        ("FABRICATION MARK", "NOT ASSIGNED"),
+        ("DETAIL", model.detail_reference or "NOT STATED"),
+    ]
+    y = _table(cv, tx0, y, (34, 144), ("ITEM", "VALUE"), data_rows,
+               title="TABLE C — PART DATA (AS ESTABLISHED FROM THE DESIGN DRAWINGS)",
+               bottom=table_bottom)
+    y -= 5
+    if holes:
+        basis = "ASSUMED R1" if assumed else "AS PRINTED"
+        hole_rows = [(str(index), f"{hx:g}", f"{hy:g}", f"{diameter:g}", basis)
+                     for index, (hx, hy, diameter) in enumerate(holes, start=1)]
+        y = _table(cv, tx0, y, (14, 40, 40, 40, 44), ("NO", "X", "Y", "Ø", "BASIS"),
+                   hole_rows, title="TABLE D — HOLES (DETAIL-LOCAL FRAME)", bottom=table_bottom)
+    else:
+        y = _table(cv, tx0, y, (178,), ("HOLES",),
+                   [("NO ESTABLISHED HOLES — WITHHELD (SEE TABLE B)",)],
+                   title="TABLE D — HOLES", bottom=table_bottom)
+    y -= 5
     if model.assumptions:
         rows = []
         for index, item in enumerate(model.assumptions, start=1):
             rows.append((f"A{index}", f"{item.field.title()} {item.value:g} {item.unit}",
                          f"{item.rule_id}: {item.rule_title}", item.source_citation))
-        y = _table(cv, tx, y, (9, 40, 52, 77),
+        y = _table(cv, tx0, y, (9, 40, 52, 77),
                    ("ID", "ASSUMED VALUE", "RULE", "SOURCE (CONFIRM AT APPROVAL)"),
-                   rows, title="TABLE A — ASSUMPTIONS (NOT PRINTED ON THE DESIGN DRAWING)")
+                   rows, title="TABLE A — ASSUMPTIONS (NOT PRINTED ON THE DESIGN DRAWING)",
+                   bottom=table_bottom)
         y -= 5
     rows = [(field, status_text, statement)
             for field, status_text, statement in open_items(model)]
     if rows:
-        y = _table(cv, tx, y, (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), rows,
-                   title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)")
+        y = _table(cv, tx0, y, (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), rows,
+                   title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)",
+                   bottom=table_bottom)
 
     # ------------------------------------------------------------------ notes / revision
     notes = [
@@ -362,53 +414,6 @@ def render_shop_part_sheet(
     ]
     for text, citation in general_notes:
         notes.append(f"{text} [{citation}]")
-    cv.text(14, 64, "GENERAL NOTES", size=7.5, bold=True)
-    cv.line(14, 62.6, 226, 62.6, width=0.5)
-    cursor = 59.0
-    for index, note in enumerate(notes, start=1):
-        for offset, line in enumerate(_wrap(f"{index}. {note}", "Helvetica", 6.0, 210)):
-            cv.text(14, cursor, line, size=6.0)
-            cursor -= 2.9
-        cursor -= 0.8
-    rev_y = 24.0
-    cv.text(14, rev_y + 8, "REVISIONS", size=7.5, bold=True)
-    cv.rect(14, rev_y - 5, 150, 11, width=0.4)
-    cv.line(14, rev_y + 1, 164, rev_y + 1, width=0.3)
-    for label, x in (("REV", 16), ("DATE", 28), ("DESCRIPTION", 52), ("BY", 150)):
-        cv.text(x, rev_y + 2.5, label, size=5.8, bold=True)
-    cv.text(16, rev_y - 3.2, str(model.revision), size=6)
-    cv.text(28, rev_y - 3.2, issue_date.isoformat(), size=6)
-    cv.text(52, rev_y - 3.2, "GENERATED FIRST ISSUE — FOR REVIEW", size=6)
-    cv.text(150, rev_y - 3.2, "STEELSPEC", size=6)
-
-    # ------------------------------------------------------------------- title block
-    bx, by, bw, bh = 232.0, 10.0, 178.0, 66.0
-    cv.rect(bx, by, bw, bh, width=0.7)
-    mass = plate_mass_kg(length, width, thickness)
-    material = model.material or "NOT ESTABLISHED"
-    quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
-    finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
-    rows = [
-        ("PROJECT", project_id),
-        ("PACKAGE", package_id),
-        ("PART / DESCRIPTION", f"{model.part_id}   {thickness:g} PL  {length:g} x {width:g}"),
-        ("FABRICATION MARK", "NOT ASSIGNED"),
-        ("MATERIAL", material),
-        ("QUANTITY", quantity),
-        ("MASS (DERIVED)",
-         f"{mass:.1f} kg   ({length:g} x {width:g} x {thickness:g} mm x "
-         f"{STEEL_DENSITY_KG_M3:g} kg/m3)"),
-        ("FINISH", finish if finish else "NOT ESTABLISHED"),
-        ("SCALE / SHEET", f"{_scale_label(denominator)}   A3"),
-        ("STATUS", status),
-    ]
-    step = bh / (len(rows) + 0.5)
-    cursor = by + bh - step * 0.8
-    for label, value in rows:
-        cv.text(bx + 2, cursor, label, size=5.8, bold=True)
-        shown = _wrap(str(value), "Helvetica", 6.4, bw - 44)[0]
-        cv.text(bx + 40, cursor, shown, size=6.4,
-                color=_RED if label == "STATUS" and status == BANNER_INCOMPLETE else colors.black)
-        cursor -= step
+    draw_notes_area(cv, notes, zones.notes)
     cv.save()
     return Path(path)
