@@ -33,6 +33,7 @@ from app.cad_engine.field_evidence_status import (
     CONFLICTED,
     DECIDED_STATUSES,
     DERIVED,
+    ENGINEERING_APPROVAL_REQUIRED,
     FACT,
     INFERENCE,
     NOT_ESTABLISHED,
@@ -45,6 +46,7 @@ from app.cad_engine.geometry_evidence import (
     GeometrySource,
     conflicted_field,
     derived_field,
+    engineering_approval_required_field,
     fact_field,
     not_established_field,
     unresolved_field,
@@ -466,7 +468,8 @@ def _field_from_entry(
     source = _source_from_evidence(
         entry.get("source"), source_files=source_files,
         source_roles=source_roles, annotation_reference=field)
-    status = translate_component_status(entry.get("status"))
+    raw_status = entry.get("status")
+    status = translate_component_status(raw_status)
     classification = str(entry.get("classification") or "")
     note = entry.get("note")
     value = entry.get("value")
@@ -483,7 +486,30 @@ def _field_from_entry(
             conflict_id=str(conflict_id),
             reason=str(note or "competing admitted readings are not resolved"),
             recorded_value=value, source=source, unit=unit,
-            evidence_status=entry.get("status"))
+            evidence_status=raw_status)
+
+    if status is None:
+        # Unknown/unsupported/missing evidence status: never fall through to FACT.
+        unknown_reason = (
+            f"unknown evidence status {raw_status!r}; not admitted as design "
+            "evidence"
+            if raw_status else
+            "missing evidence status; not admitted as design evidence")
+        if note:
+            unknown_reason = f"{note}; {unknown_reason}"
+        if value is None:
+            return not_established_field(
+                entity_type, entity_id, field,
+                reason=unknown_reason, unit=unit)
+        return unresolved_field(
+            entity_type, entity_id, field, value,
+            reason=unknown_reason,
+            source=source, unit=unit, evidence_status=raw_status)
+
+    if status == ENGINEERING_APPROVAL_REQUIRED:
+        return engineering_approval_required_field(
+            entity_type, entity_id, field, value=value,
+            reason=str(note or "engineering approval required"))
 
     if not admitted or status in (UNRESOLVED, NOT_ESTABLISHED):
         if value is None:
@@ -493,7 +519,7 @@ def _field_from_entry(
         return unresolved_field(
             entity_type, entity_id, field, value,
             reason=str(note or "observed but not admitted as design evidence"),
-            source=source, unit=unit, evidence_status=entry.get("status"))
+            source=source, unit=unit, evidence_status=raw_status)
 
     calculation = _calculation_from(entry)
     if status == DERIVED:
@@ -501,10 +527,10 @@ def _field_from_entry(
             entity_type, entity_id, field, value, source=source,
             calculation=calculation
             or "derived in the admitted M34 component evidence matrix",
-            unit=unit, evidence_status=entry.get("status"))
+            unit=unit, evidence_status=raw_status)
     if status == INFERENCE:
         return _inference(field, entity_type, entity_id, value, source, note)
-    # FACT (or an unrecognised but admitted status) is only accepted with a source.
+    # Only a recognised FACT reaches here; unknown statuses were refused above.
     if source is None:
         return not_established_field(
             entity_type, entity_id, field,
@@ -514,7 +540,7 @@ def _field_from_entry(
             unit=unit)
     return fact_field(
         entity_type, entity_id, field, value, source=source, unit=unit,
-        calculation=calculation, evidence_status=entry.get("status"))
+        calculation=calculation, evidence_status=raw_status)
 
 
 def _inference(

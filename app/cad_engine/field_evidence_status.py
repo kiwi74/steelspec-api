@@ -40,6 +40,11 @@ __all__ = [
     "STATUSES",
     "DECIDED_STATUSES",
     "NON_DECIDED_STATUSES",
+    "OBSERVED",
+    "ASSUMED",
+    "CONFIRMED",
+    "USER_FACING_STATUSES",
+    "validate_user_facing_status",
     "COMPONENT_CLASSIFICATION_MAP",
     "COMPONENT_STATUS_MAP",
     "COMPLETENESS_CLASSIFICATION_MAP",
@@ -71,6 +76,20 @@ STATUSES = (
     CONFLICTED,
     ENGINEERING_APPROVAL_REQUIRED,
 )
+
+# ---------------------------------------------------------------------------
+# M2.0 user-facing vocabulary
+# ---------------------------------------------------------------------------
+# The five statuses below are the user-facing evidence vocabulary introduced by
+# M2.0.  They are deliberately separate from ``STATUSES`` so every existing
+# consumer, validator and test keeps its current behaviour.  ``DERIVED`` and
+# ``UNRESOLVED`` are shared with the legacy vocabulary; ``OBSERVED``, ``ASSUMED``
+# and ``CONFIRMED`` are new.  ``FACT`` remains the legacy internal status and is
+# never automatically ``CONFIRMED``: see ``app.cad_engine.evidence_vocabulary``.
+OBSERVED = "OBSERVED"
+ASSUMED = "ASSUMED"
+CONFIRMED = "CONFIRMED"
+USER_FACING_STATUSES = (OBSERVED, DERIVED, ASSUMED, UNRESOLVED, CONFIRMED)
 
 #: Only these two statuses may be presented as a decided value.  INFERENCE and
 #: ENGINEERING_APPROVAL_REQUIRED are explicitly not decided values.
@@ -124,6 +143,15 @@ def validate_status(value: Any) -> str:
     if not isinstance(value, str) or value not in STATUSES:
         raise ValueError(
             f"field status must be one of {list(STATUSES)} (got {value!r}).")
+    return value
+
+
+def validate_user_facing_status(value: Any) -> str:
+    """Return one of the five M2.0 user-facing statuses."""
+    if not isinstance(value, str) or value not in USER_FACING_STATUSES:
+        raise ValueError(
+            f"user-facing status must be one of {list(USER_FACING_STATUSES)} "
+            f"(got {value!r}).")
     return value
 
 
@@ -205,16 +233,23 @@ def status_for_value(
 ) -> str:
     """Conservative status for a field with a value and optional existing evidence.
 
-    The caller's existing status/classification wins where it is recognised.  A value with
-    no recognised evidence is ``FACT`` only when it is explicitly stated; otherwise the field
-    is ``NOT_ESTABLISHED``.  This helper never promotes an unknown status.
+    A recognised status/classification wins.  A supplied but unrecognised status or
+    classification is **never** promoted to ``FACT`` merely because a value exists: the
+    field is ``NOT_ESTABLISHED`` until the evidence class is known.  A value with no
+    supplied status/classification keeps the legacy behaviour (``FACT`` when present,
+    ``NOT_ESTABLISHED`` when absent), so existing callers that simply pass a value are
+    unchanged.  This helper never promotes an unknown status.
     """
     if stated_status:
         translated = translate_component_status(stated_status)
         if translated is not None:
             return translated
+        # Do not let a recognised classification rescue an unrecognised status:
+        # a supplied status that the vocabulary cannot interpret fails closed.
+        return NOT_ESTABLISHED
     if classification:
         translated = translate_component_classification(classification)
         if translated is not None:
             return translated
+        return NOT_ESTABLISHED
     return NOT_ESTABLISHED if value is None else FACT

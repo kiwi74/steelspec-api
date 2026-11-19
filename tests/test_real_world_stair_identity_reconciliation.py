@@ -96,6 +96,8 @@ from app.drawing_reading.source_document import (  # noqa: E402
     source_document_sha256_of_bytes,
 )
 
+from tests.source_paths import sarsfield_candidates
+
 SOURCE_ROOT_ENV = "STEELSPEC_SARSFIELD_SOURCE_DIR"
 _A1_NAME = "CONSTRUCTION PLANS/SAR16_construction_A1sheets_160318.pdf"
 _A3_NAME = "CONSTRUCTION PLANS/SAR16_construction_A3sheets_160318.pdf"
@@ -103,15 +105,7 @@ _STRUCTURAL_NAME = "38958_60 Sarsfield Structural drawings.pdf"
 
 
 def _candidate_roots() -> tuple[Path, ...]:
-    roots: list[Path] = []
-    env = os.environ.get(SOURCE_ROOT_ENV)
-    if env:
-        roots.append(Path(env).expanduser())
-    roots.extend((
-        Path("/Users/chad/Downloads/Blair docs/60 Sarsfield"),
-        Path.home() / "Downloads" / "Blair docs" / "60 Sarsfield",
-    ))
-    return tuple(roots)
+    return sarsfield_candidates()
 
 
 def _registered_bytes(name: str, source_id: str) -> bytes:

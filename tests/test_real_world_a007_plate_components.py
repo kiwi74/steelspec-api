@@ -60,10 +60,11 @@ from app.cad_engine.drawing_output_verification import (
     _single_part_identity_check,
 )
 from app.drawing_generator.interface import source_references_from_refs
+from tests.source_paths import sarsfield_path
 
-SOURCE_ROOT = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield")
-ASSY_PDF = SOURCE_ROOT / "ASSY.pdf"
-FABS_PDF = SOURCE_ROOT / "FABS.pdf"
+ASSY_PDF = sarsfield_path("ASSY.pdf")
+FABS_PDF = sarsfield_path("FABS.pdf")
+SOURCE_ROOT = ASSY_PDF.parent
 CAPTURE = Path(__file__).resolve().parents[1] / "tests" / "data" / "sarsfield_fabs_page_extractions.json"
 
 DATE = datetime.date(2026, 10, 25)

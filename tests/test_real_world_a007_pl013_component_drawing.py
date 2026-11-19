@@ -55,7 +55,9 @@ from app.cad_engine.drawing_output_verification import (
 )
 from app.drawing_generator.interface import source_references_from_refs
 
-SOURCE_ROOT = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield")
+from tests.source_paths import sarsfield_candidates, sarsfield_source_dir
+
+SOURCE_ROOT = sarsfield_source_dir() or sarsfield_candidates()[0]
 ASSY_PDF = SOURCE_ROOT / "ASSY.pdf"
 FABS_PDF = SOURCE_ROOT / "FABS.pdf"
 CAPTURE = Path(__file__).resolve().parents[1] / "tests" / "data" / "sarsfield_fabs_page_extractions.json"

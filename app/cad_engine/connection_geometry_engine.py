@@ -54,6 +54,7 @@ from app.cad_engine.geometry_evidence import (
     derived_field,
     engineering_approval_required_field,
     fact_field,
+    inference_field,
     not_established_field,
     unresolved_field,
 )
@@ -502,14 +503,24 @@ def _part_field(
     source = _source_from_part_entry(
         entry, source_files=source_files, source_roles=source_roles,
         annotation_reference=field)
-    status = translate_component_status(entry.get("status"))
+    raw_status = entry.get("status")
+    status = translate_component_status(raw_status)
     note = entry.get("note")
     value = entry.get("value")
     admitted = bool(entry.get("admitted"))
+    unknown_reason = (
+        f"unknown evidence status {raw_status!r}; not admitted as design evidence"
+        if raw_status else
+        "missing evidence status; not admitted as design evidence")
+    if note:
+        unknown_reason = f"{note}; {unknown_reason}"
     if value in (None, [], ()) and status != FACT:
+        reason = (
+            unknown_reason
+            if status is None and raw_status
+            else str(note or missing_reason))
         return not_established_field(
-            "PART", component_id, field, reason=str(note or missing_reason),
-            unit=unit)
+            "PART", component_id, field, reason=reason, unit=unit)
     if status == CONFLICTED or entry.get("classification") == "CONFLICTED":
         conflict_id = entry.get("conflict_id")
         if not conflict_id:
@@ -520,7 +531,17 @@ def _part_field(
             "PART", component_id, field, conflict_id=str(conflict_id),
             reason=str(note or "competing admitted readings are not resolved"),
             recorded_value=value, source=source, unit=unit,
-            evidence_status=entry.get("status"))
+            evidence_status=raw_status)
+    if status is None:
+        # Unknown/unsupported evidence status: never fall through to FACT.
+        return unresolved_field(
+            "PART", component_id, field, value, source=source,
+            reason=unknown_reason, unit=unit,
+            evidence_status=raw_status)
+    if status == ENGINEERING_APPROVAL_REQUIRED:
+        return engineering_approval_required_field(
+            "PART", component_id, field, value=value,
+            reason=str(note or "engineering approval required"))
     if not admitted or status in (UNRESOLVED, NOT_ESTABLISHED):
         if value is None:
             return not_established_field(
@@ -529,21 +550,26 @@ def _part_field(
         return unresolved_field(
             "PART", component_id, field, value, source=source,
             reason=str(note or "observed but not admitted"), unit=unit,
-            evidence_status=entry.get("status"))
+            evidence_status=raw_status)
     if status == DERIVED:
         return derived_field(
             "PART", component_id, field, value, source=source,
             calculation=str(
                 (entry.get("source") or {}).get("interpretation")
                 or "derived in the admitted M34 component evidence matrix"),
-            unit=unit, evidence_status=entry.get("status"))
+            unit=unit, evidence_status=raw_status)
+    if status == INFERENCE:
+        return inference_field(
+            "PART", component_id, field, value,
+            reason=str(note or "observed context only; not admitted geometry"),
+            source=source, unit=unit)
     if source is None:
         return not_established_field(
             "PART", component_id, field,
             reason="admitted capture has no traceable design source", unit=unit)
     return fact_field(
         "PART", component_id, field, value, source=source, unit=unit,
-        evidence_status=entry.get("status"))
+        evidence_status=raw_status)
 
 
 def _bolt_group(

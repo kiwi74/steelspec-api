@@ -46,6 +46,14 @@ from app.cad_engine.field_evidence_status import (
     UNRESOLVED,
     validate_status,
 )
+from app.cad_engine.evidence_vocabulary import (
+    OBSERVED,
+    Assumption,
+    ConfirmationRecord,
+    ConfirmationRefused,
+    EvidenceDisposition,
+    legacy_to_user_facing,
+)
 
 __all__ = [
     "GeometryRefused",
@@ -53,12 +61,15 @@ __all__ = [
     "GeometryField",
     "CoordinateFrame",
     "fact_field",
+    "observed_field",
     "derived_field",
     "inference_field",
     "unresolved_field",
     "not_established_field",
     "conflicted_field",
     "engineering_approval_required_field",
+    "confirmed_field",
+    "assumed_field",
     "dimension_chain_total",
     "transform_point",
     "transform_points",
@@ -182,6 +193,18 @@ class GeometryField:
     coordinates: tuple[float, float] | None = None
     evidence_status: str | None = None
     candidates: tuple[Any, ...] = ()
+    #: M2.0 — a named-person confirmation.  Optional and additive: a legacy
+    #: ``FACT`` without one remains source-supported (OBSERVED), never
+    #: automatically CONFIRMED.
+    confirmation: ConfirmationRecord | None = None
+    #: M2.0 — the rule-backed assumption, when the field is an assumption.
+    #: The assumption itself enforces rule ID, citation and visible flag.
+    assumption: Assumption | None = None
+    #: M2.0 — the project identity.  Optional for fields without a confirmation;
+    #: when a valid confirmation is attached, this is required and must match the
+    #: confirmation's ``project_id``.  Omission therefore fails closed for a
+    #: confirmed field rather than acting as a wildcard.
+    project_id: str | None = None
 
     def __post_init__(self) -> None:
         if not _text(self.entity_type):
@@ -244,6 +267,38 @@ class GeometryField:
                     f"{self.status}_WITHOUT_REASON",
                     f"{self.entity_id}.{self.field} must state its limitation")
 
+        # M2.0.1 — a valid confirmation is bound to exactly one project, entity,
+        # field and value.  This check lives in __post_init__ so direct
+        # construction, dataclasses.replace() and with_confirmation() all fail
+        # closed.  An invalid confirmation is retained only so the field can
+        # report UNRESOLVED; it never reports CONFIRMED.
+        if self.confirmation is not None and self.confirmation.valid:
+            if not _text(self.project_id):
+                raise ConfirmationRefused(
+                    "CONFIRMATION_PROJECT_REQUIRED",
+                    f"{self.entity_id}.{self.field} needs a project_id to hold "
+                    "a confirmation.")
+            if self.project_id != self.confirmation.project_id:
+                raise ConfirmationRefused(
+                    "CONFIRMATION_PROJECT_MISMATCH",
+                    f"confirmation is for project "
+                    f"{self.confirmation.project_id!r}, not {self.project_id!r}.")
+            if self.entity_id != self.confirmation.entity_id:
+                raise ConfirmationRefused(
+                    "CONFIRMATION_ENTITY_MISMATCH",
+                    f"confirmation is for entity "
+                    f"{self.confirmation.entity_id!r}, not {self.entity_id!r}.")
+            if self.confirmation.field != self.field:
+                raise ConfirmationRefused(
+                    "CONFIRMATION_FIELD_MISMATCH",
+                    f"confirmation is for {self.confirmation.field!r}, not "
+                    f"{self.field!r}.")
+            if self.confirmation.value != self.value:
+                raise ConfirmationRefused(
+                    "CONFIRMATION_VALUE_MISMATCH",
+                    f"confirmation value {self.confirmation.value!r} does not "
+                    f"match {self.value!r}.")
+
     @property
     def established(self) -> bool:
         """True only for FACT/DERIVED with an admitted value."""
@@ -258,10 +313,54 @@ class GeometryField:
     def is_missing(self) -> bool:
         return self.status in (UNRESOLVED, NOT_ESTABLISHED)
 
+    @property
+    def confirmation_disposition(self) -> EvidenceDisposition:
+        """The five-status M2.0 view of this field, without changing ``status``."""
+        return legacy_to_user_facing(
+            self.status,
+            source_present=self.source is not None,
+            value_present=self.value is not None,
+            confirmation=self.confirmation,
+            assumption=self.assumption,
+            calculation_present=(
+                bool(self.calculation) if self.status == DERIVED else None),
+            reason=self.reason,
+            conflict_id=self.conflict_id,
+        )
+
+    @property
+    def user_facing_status(self) -> str:
+        """OBSERVED/DERIVED/ASSUMED/UNRESOLVED/CONFIRMED for presentation."""
+        return self.confirmation_disposition.status
+
+    @property
+    def confirmed(self) -> bool:
+        """True only for a legacy FACT with a valid named-person confirmation."""
+        return (self.status == FACT and self.confirmation is not None
+                and self.confirmation.valid)
+
+    @property
+    def observed(self) -> bool:
+        """True only when the five-status view is ``OBSERVED``.
+
+        A FACT carrying an invalid confirmation is not silently downgraded to
+        ``OBSERVED``; its user-facing status is ``UNRESOLVED``.
+        """
+        return self.user_facing_status == OBSERVED
+
     def with_coordinates(
         self, coordinates: tuple[float, float],
     ) -> "GeometryField":
         return dataclasses.replace(self, coordinates=coordinates)
+
+    def with_confirmation(
+        self, confirmation: ConfirmationRecord,
+    ) -> "GeometryField":
+        """Attach a confirmation without changing the legacy status."""
+        return dataclasses.replace(self, confirmation=confirmation)
+
+    def with_assumption(self, assumption: Assumption) -> "GeometryField":
+        return dataclasses.replace(self, assumption=assumption)
 
     def as_dict(self) -> dict[str, Any]:
         def _value(value: Any) -> Any:
@@ -286,6 +385,15 @@ class GeometryField:
                 list(self.coordinates) if self.coordinates is not None else None),
             "evidence_status": self.evidence_status,
             "candidates": [_value(item) for item in self.candidates],
+            "project_id": self.project_id,
+            "confirmation": (
+                self.confirmation.as_mapping()
+                if self.confirmation is not None else None),
+            "assumption": (
+                self.assumption.as_mapping()
+                if self.assumption is not None else None),
+            "user_facing_status": self.user_facing_status,
+            "confirmed": self.confirmed,
         }
 
 
@@ -295,12 +403,89 @@ def fact_field(
     calculation: str | None = None,
     coordinates: tuple[float, float] | None = None,
     evidence_status: str | None = None,
+    confirmation: ConfirmationRecord | None = None,
+    assumption: Assumption | None = None,
+    project_id: str | None = None,
 ) -> GeometryField:
-    """A printed/admitted value.  A source is mandatory."""
+    """A printed/admitted value.  A source is mandatory.
+
+    This remains the legacy source-supported constructor.  Its user-facing
+    status is ``OBSERVED`` unless a valid ``confirmation`` is supplied; it is
+    never automatically ``CONFIRMED``.  A valid confirmation must match the
+    field, value, project and entity exactly.
+    """
+    if confirmation is not None and confirmation.valid:
+        if confirmation.field != field:
+            raise ConfirmationRefused(
+                "CONFIRMATION_FIELD_MISMATCH",
+                f"confirmation is for {confirmation.field!r}, not {field!r}.")
+        if confirmation.value != value:
+            raise ConfirmationRefused(
+                "CONFIRMATION_VALUE_MISMATCH",
+                "the confirmation value does not match the field value.")
     return GeometryField(
         entity_type=entity_type, entity_id=entity_id, field=field, value=value,
         status=FACT, unit=unit, source=source, calculation=calculation,
-        coordinates=coordinates, evidence_status=evidence_status)
+        coordinates=coordinates, evidence_status=evidence_status,
+        confirmation=confirmation, assumption=assumption, project_id=project_id)
+
+
+def observed_field(
+    entity_type: str, entity_id: str, field: str, value: Any, *,
+    source: GeometrySource, unit: str | None = None,
+    coordinates: tuple[float, float] | None = None,
+    evidence_status: str | None = None,
+    assumption: Assumption | None = None,
+    project_id: str | None = None,
+) -> GeometryField:
+    """A source-supported observation.  It is not confirmed."""
+    return fact_field(
+        entity_type, entity_id, field, value, source=source, unit=unit,
+        coordinates=coordinates, evidence_status=evidence_status,
+        assumption=assumption, project_id=project_id)
+
+
+def confirmed_field(
+    entity_type: str, entity_id: str, field: str, value: Any, *,
+    source: GeometrySource, confirmation: ConfirmationRecord,
+    unit: str | None = None,
+    coordinates: tuple[float, float] | None = None,
+    evidence_status: str | None = None,
+    project_id: str | None = None,
+) -> GeometryField:
+    """A source-supported value with a valid named-person confirmation."""
+    confirmation.assert_valid()
+    if confirmation.field != field:
+        raise ConfirmationRefused(
+            "CONFIRMATION_FIELD_MISMATCH",
+            f"confirmation is for {confirmation.field!r}, not {field!r}.")
+    if confirmation.value != value:
+        raise ConfirmationRefused(
+            "CONFIRMATION_VALUE_MISMATCH",
+            "the confirmation value does not match the field value.")
+    return fact_field(
+        entity_type, entity_id, field, value, source=source, unit=unit,
+        coordinates=coordinates, evidence_status=evidence_status,
+        confirmation=confirmation, project_id=project_id)
+
+
+def assumed_field(
+    entity_type: str, entity_id: str, field: str, value: Any, *,
+    assumption: Assumption, source: GeometrySource | None = None,
+    unit: str | None = None,
+    coordinates: tuple[float, float] | None = None,
+    project_id: str | None = None,
+) -> GeometryField:
+    """A rule-backed assumption, carrying its rule ID, citation and flag."""
+    if not assumption.valid:
+        raise GeometryRefused(
+            "ASSUMPTION_INCOMPLETE",
+            "an assumption needs a rule ID, source citation and drawing flag")
+    return GeometryField(
+        entity_type=entity_type, entity_id=entity_id, field=field, value=value,
+        status=INFERENCE, unit=unit, source=source,
+        coordinates=coordinates, assumption=assumption, project_id=project_id,
+        reason="RULE_BACKED_ASSUMPTION_REQUIRES_APPROVAL")
 
 
 def derived_field(
@@ -320,10 +505,12 @@ def inference_field(
     entity_type: str, entity_id: str, field: str, value: Any, *,
     reason: str, source: GeometrySource | None = None,
     unit: str | None = None,
+    assumption: Assumption | None = None,
 ) -> GeometryField:
     return GeometryField(
         entity_type=entity_type, entity_id=entity_id, field=field, value=value,
-        status=INFERENCE, unit=unit, source=source, reason=reason)
+        status=INFERENCE, unit=unit, source=source, reason=reason,
+        assumption=assumption)
 
 
 def unresolved_field(

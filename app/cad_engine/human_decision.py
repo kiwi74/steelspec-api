@@ -78,6 +78,11 @@ from app.cad_engine.investigation_decision_state import (
     InvestigationDecisionState,
 )
 from app.cad_engine.project_structural_model import ProjectModel
+from app.cad_engine.evidence_vocabulary import (
+    ConfirmationRecord,
+    ConfirmationRefused,
+    _VERIFIED_AUTHORITY_TOKEN,
+)
 
 __all__ = [
     "DESIGN_FACT",
@@ -147,6 +152,7 @@ __all__ = [
     "evaluate_decision",
     "validate_decision_request_references",
     "plan_reinvestigation",
+    "confirmation_from_decision",
 ]
 
 # ---------------------------------------------------------------------------
@@ -478,6 +484,11 @@ class ProjectRoleVerification:
 
     It proves only what the verifier was configured to prove.  The production
     verifier never verifies because no project-role authority registry exists.
+    ``verified=True`` is only a *claim* unless the opaque in-process authority
+    token is attached.  The token is minted by the trusted verifier path (or the
+    explicitly synthetic test helper under ``tests/``); a hand-built
+    ``ProjectRoleVerification(verified=True)`` is untrusted and cannot support a
+    valid confirmation.
     """
 
     verified: bool
@@ -487,6 +498,9 @@ class ProjectRoleVerification:
     authority_reference: str | None = None
     verification_basis: str = "NONE"
     blocking_reasons: tuple[str, ...] = ()
+    #: Opaque in-process proof of authority.  Never serialised as a credential.
+    authority_token: object | None = dataclasses.field(
+        default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "blocking_reasons", tuple(self.blocking_reasons))
@@ -511,6 +525,11 @@ class ProjectRoleVerification:
                     "PROJECT_ROLE_VERIFICATION_INVALID",
                     "blocking reasons must be non-empty strings.")
 
+    @property
+    def authority_trusted(self) -> bool:
+        """True only when the private verifier-issued token is attached."""
+        return self.authority_token is _VERIFIED_AUTHORITY_TOKEN
+
     def as_mapping(self) -> dict[str, Any]:
         return {
             "verified": self.verified,
@@ -520,6 +539,7 @@ class ProjectRoleVerification:
             "authority_reference": self.authority_reference,
             "verification_basis": self.verification_basis,
             "blocking_reasons": list(self.blocking_reasons),
+            "authority_trusted": self.authority_trusted,
         }
 
 
@@ -2362,6 +2382,131 @@ def evaluate_decision(
         model=model,
         ledger=ledger,
         **kwargs)
+
+
+def confirmation_from_decision(
+    decision: HumanDecision,
+    *,
+    field: str | None = None,
+    value: Any = None,
+    source_reference: str | None = None,
+    confirmed_on: str | None = None,
+) -> ConfirmationRecord:
+    """Map a recorded human decision to an M2.0 confirmation record.
+
+    The record is valid only when the actor's *trusted* project-role
+    verification says the person holds the relevant role for this project.  A
+    caller-supplied role, a signature flag or a document reference is not
+    authority on its own.  In production the only verifier is
+    ``UnavailableProjectRoleVerifier`` (``PROJECT_ROLE_AUTHORITY_ESTABLISHED``
+    is False), so this function yields an invalid record, not a confirmed fact.
+
+    M2.0.1 — authority requires the opaque verifier-issued token on
+    ``ProjectRoleVerification``; a hand-built ``verified=True`` verification
+    without it is untrusted.  The record is bound to ``decision.project_id``
+    and ``decision.entity_id``.  A caller-supplied ``field``/``value`` override
+    that differs from the decision is refused, and a decision with no response
+    value cannot be confirmed.
+    """
+    if not isinstance(decision, HumanDecision):
+        raise ConfirmationRefused(
+            "CONFIRMATION_DECISION_INVALID",
+            "decision must be a HumanDecision.")
+    if decision.lifecycle_status != LIFECYCLE_RECORDED:
+        raise ConfirmationRefused(
+            "CONFIRMATION_DECISION_NOT_RECORDED",
+            "only a recorded decision can support a confirmation.")
+    if decision.category not in (
+            ENGINEERING_CONFIRMATION, FORMAL_ENGINEERING_APPROVAL,
+            FABRICATOR_DECISION):
+        raise ConfirmationRefused(
+            "CONFIRMATION_CATEGORY_INVALID",
+            "only engineering confirmation/approval or a fabricator decision "
+            "can support a confirmation.")
+
+    actor = decision.actor
+    verification = actor.project_role_verification
+    expected_role = (
+        OWNER_FABRICATOR if decision.category == FABRICATOR_DECISION
+        else (OWNER_ENGINEER, OWNER_DESIGNER))
+    allowed_roles = (
+        (expected_role,) if isinstance(expected_role, str) else expected_role)
+    if actor.role not in allowed_roles:
+        raise ConfirmationRefused(
+            "CONFIRMATION_ROLE_MISMATCH",
+            f"the {decision.category} record requires one of "
+            f"{list(allowed_roles)} (got {actor.role!r}).")
+
+    role_verified = bool(
+        verification is not None
+        and verification.verified
+        and verification.authority_trusted
+        and verification.project_id == decision.project_id
+        and verification.role == actor.role
+        and verification.user_id == actor.identity)
+    if decision.category == FABRICATOR_DECISION:
+        role_verified = role_verified and (
+            decision.authority_status == AUTHORITY_AUTHORITATIVE)
+
+    authority_reference = None
+    authority_basis = "NONE"
+    if verification is not None:
+        authority_reference = verification.authority_reference
+        authority_basis = verification.verification_basis or "NONE"
+    if decision.formal_approval_reference:
+        authority_reference = authority_reference or decision.formal_approval_reference
+        if _text(authority_basis) is None or authority_basis.casefold() == "none":
+            authority_basis = "FORMAL_APPROVAL_REFERENCE_RECORDED"
+
+    # M2.0.1 — the caller may not use a field/value override to confirm
+    # something the decision itself did not say.
+    resolved_field = decision.field if field is None else field
+    if resolved_field != decision.field:
+        raise ConfirmationRefused(
+            "CONFIRMATION_FIELD_MISMATCH",
+            f"confirmation field {resolved_field!r} does not match the "
+            f"decision field {decision.field!r}.")
+    resolved_value = (
+        decision.response_value if value is None else value)
+    if resolved_value != decision.response_value:
+        raise ConfirmationRefused(
+            "CONFIRMATION_VALUE_MISMATCH",
+            "the confirmation value does not match the decision response.")
+    if resolved_value is None:
+        raise ConfirmationRefused(
+            "CONFIRMATION_VALUE_REQUIRED",
+            "a decision with no response value cannot support a confirmation.")
+
+    source = source_reference
+    if source is None and decision.source_provenance is not None:
+        source = decision.source_provenance.document_reference
+    if not _text(source):
+        raise ConfirmationRefused(
+            "CONFIRMATION_SOURCE_REQUIRED",
+            "a confirmation record needs a source reference.")
+
+    when = confirmed_on or decision.decided_at
+    if not _text(when):
+        raise ConfirmationRefused(
+            "CONFIRMATION_DATE_REQUIRED",
+            "a confirmation record needs a date.")
+
+    return ConfirmationRecord(
+        field=resolved_field,
+        value=resolved_value,
+        confirmed_by=actor.identity,
+        role=actor.role,
+        confirmed_on=when,
+        source_reference=source,
+        project_id=decision.project_id,
+        entity_id=decision.entity_id,
+        authority_reference=authority_reference,
+        authority_verified=role_verified,
+        authority_basis=authority_basis,
+        identity_status=actor.identity_status,
+        note=decision.rationale,
+        _authority_token=(
+            _VERIFIED_AUTHORITY_TOKEN if role_verified else None))
 
 
 # ---------------------------------------------------------------------------

@@ -103,7 +103,9 @@ CITATION = (
 #: Byte identity of the externally held source documents.  The hash is the identity;
 #: the path is only where the bytes were verified.  These are TEST anchors, not
 #: production validation.
-SOURCE_ROOT = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield")
+from tests.source_paths import sarsfield_candidates, sarsfield_source_dir
+
+SOURCE_ROOT = sarsfield_source_dir() or sarsfield_candidates()[0]
 ASSY_PDF = SOURCE_ROOT / "ASSY.pdf"
 FABS_PDF = SOURCE_ROOT / "FABS.pdf"
 ASSY_PDF_SHA256 = "ae5a9891062d1553b4157cc0c7f183886ff5ff386b838ad54de397a58ee93c14"

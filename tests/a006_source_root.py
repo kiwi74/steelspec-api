@@ -21,18 +21,15 @@ from app.cad_engine.a006_source_registry import (
     DEFAULT_SOURCE_REGISTRY,
     STRUCTURAL_DESIGN_SOURCE_ID,
 )
+from tests.source_paths import sarsfield_candidates
 
 ENV_VAR = "STEELSPEC_A006_SOURCE_ROOT"
 
 #: Directories checked when the environment does not name one. They are candidates, not
-#: identity: the registry's hash is what proves a file is the source.
-_CANDIDATES = (
-    Path("/Users/chad/Documents/Blair docs/60 Sarsfield"),
-    Path.home() / "Documents" / "Blair docs" / "60 Sarsfield",
-    Path("/Users/chad/Downloads/Blair docs/60 Sarsfield"),
-    Path.home() / "Downloads" / "Blair docs" / "60 Sarsfield",
-)
-
+#: identity: the registry's hash is what proves a file is the source.  The central test
+#: resolver supplies the documented Sarsfield order (environment, sarsfield-source,
+#: Documents/Blair docs).  It is called per resolution so a test that changes the
+#: environment after import is still respected.
 #: The directory the architectural construction plans live in, relative to the root.
 _ARCHITECTURAL_DIR = "CONSTRUCTION PLANS"
 
@@ -43,7 +40,7 @@ def candidate_roots() -> tuple[Path, ...]:
     configured = os.environ.get(ENV_VAR)
     if configured and configured.strip():
         roots.append(Path(configured.strip()))
-    roots.extend(_CANDIDATES)
+    roots.extend(sarsfield_candidates())
     seen: set[Path] = set()
     unique: list[Path] = []
     for root in roots:

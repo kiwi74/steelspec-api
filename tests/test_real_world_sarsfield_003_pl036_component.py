@@ -73,11 +73,11 @@ from app.cad_engine.drawing_output_verification import (
     _single_part_identity_check,
 )
 from app.drawing_generator.interface import source_references_from_refs
+from tests.source_paths import sarsfield_path
 
-SOURCE_ROOT = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield")
-FITS_PDF = SOURCE_ROOT / "FOR CONSTRUCTION" / "FITS.pdf"
-FABS_PDF = SOURCE_ROOT / "FABS.pdf"
-TRANSMITTAL = SOURCE_ROOT / "FOR CONSTRUCTION" / "Transmittal 2 Sarsfield.pdf"
+FITS_PDF = sarsfield_path("FOR CONSTRUCTION/FITS.pdf")
+FABS_PDF = sarsfield_path("FABS.pdf")
+TRANSMITTAL = sarsfield_path("FOR CONSTRUCTION/Transmittal 2 Sarsfield.pdf")
 TRANSMITTAL_SHA256 = (
     "b9db285fb4936ef29db5eb2c24d749eaa8ad0e5fdbb1cbbf40d4c07bc9de4911")
 DATE = datetime.date(2026, 10, 25)

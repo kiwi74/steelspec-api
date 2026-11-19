@@ -64,10 +64,11 @@ from app.accuracy.sarsfield_set import (  # noqa: E402
     SARSFIELD_EXPECTATIONS,
     sarsfield_scorecards,
 )
+from tests.source_paths import sarsfield_path
 
 REPO = Path(__file__).resolve().parents[1]
-FABS = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield/FABS.pdf")
-ASSY = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield/ASSY.pdf")
+FABS = sarsfield_path("FABS.pdf")
+ASSY = sarsfield_path("ASSY.pdf")
 COVERAGE_PLAN = REPO / "artifacts" / "fabrication-material-list-coverage" / "coverage-plan.json"
 
 FABS_SHA256 = "cd301684f04c6f4b67d90c0571006e9759d4393f6eda65ec131bf3953b5beb7a"

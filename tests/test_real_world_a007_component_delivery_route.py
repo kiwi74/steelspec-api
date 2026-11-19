@@ -55,8 +55,10 @@ ASSEMBLY = "A007"
 ROUTE = f"/production/review/{PROJECT}/component-drawings"
 SHOP_DRAWINGS_ROUTE = f"/production/review/{PROJECT}/shop-drawings"
 
+from tests.source_paths import sarsfield_path
+
 ASSY_PDF_SHA256 = "ae5a9891062d1553b4157cc0c7f183886ff5ff386b838ad54de397a58ee93c14"
-ASSY_PDF = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield/ASSY.pdf")
+ASSY_PDF = sarsfield_path("ASSY.pdf")
 
 #: mark -> (section, width, thickness, length, quantity)
 EXPECTED = {

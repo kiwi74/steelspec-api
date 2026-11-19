@@ -49,12 +49,13 @@ from app.accuracy.sarsfield_set import (  # noqa: E402
     CAPTURE_FILES,
     SOURCE_DOCUMENTS,
 )
+from tests.source_paths import sarsfield_candidates, sarsfield_source_dir
 
 pypdf = pytest.importorskip("pypdf", reason="pypdf is required to read the source PDFs")
 
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "tests" / "data"
-DEFAULT_SOURCE_DIR = Path("/Users/chad/sarsfield-source")
+DEFAULT_SOURCE_DIR = sarsfield_source_dir() or sarsfield_candidates()[0]
 SOURCE_DIR = Path(os.environ.get("STEELSPEC_SARFIELD_SOURCE", str(DEFAULT_SOURCE_DIR)))
 HAVE_SOURCE_DIR = SOURCE_DIR.is_dir()
 

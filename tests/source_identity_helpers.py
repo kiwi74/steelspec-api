@@ -15,9 +15,13 @@ from pathlib import Path
 
 from pypdf import PdfReader
 
-#: The verified local source directory used by this workspace. Tests that need the
-#: documents skip (never pass) when a file is absent.
-SOURCE_DIR = Path("/Users/chad/sarsfield-source")
+from tests.source_paths import sarsfield_candidates, sarsfield_source_dir
+
+#: The verified local source directory used by this workspace.  Resolution is
+#: centralised in ``tests/source_paths.py`` (environment, sarsfield-source,
+#: Documents/Blair docs).  Tests that need the documents skip (never pass) when
+#: a file is absent.
+SOURCE_DIR = sarsfield_source_dir() or sarsfield_candidates()[0]
 
 #: (document id, drawing id, file name). The drawing ids match the in-process Sarsfield
 #: fixture's one-drawing-per-document ordering.

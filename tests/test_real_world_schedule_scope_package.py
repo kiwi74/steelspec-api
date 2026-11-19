@@ -91,6 +91,7 @@ from app.production_shop_drawing_package import (  # noqa: E402
     ShopDrawingPackageRefused,
     build_shop_drawing_package,
 )
+from tests.source_paths import sarsfield_path
 from tests.test_real_world_assembly_schedule_source import (  # noqa: E402
     ASSY,
     FABS,
@@ -112,8 +113,8 @@ ASSY_DOCUMENT_ID = "document-assy"
 FABS_DOCUMENT_ID = "document-fabs"
 ASSY_PAGE = 7
 
-ASSY_PDF = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield/ASSY.pdf")
-FABS_PDF = Path("/Users/chad/Downloads/Blair docs/60 Sarsfield/FABS.pdf")
+ASSY_PDF = sarsfield_path("ASSY.pdf")
+FABS_PDF = sarsfield_path("FABS.pdf")
 ASSY_PDF_SHA256 = "ae5a9891062d1553b4157cc0c7f183886ff5ff386b838ad54de397a58ee93c14"
 FABS_PDF_SHA256 = "cd301684f04c6f4b67d90c0571006e9759d4393f6eda65ec131bf3953b5beb7a"
 

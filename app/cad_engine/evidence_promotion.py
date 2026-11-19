@@ -32,6 +32,11 @@ from app.cad_engine.field_evidence_status import (
     UNRESOLVED,
     validate_status,
 )
+from app.cad_engine.evidence_vocabulary import (
+    ConfirmationRecord,
+    EvidenceDisposition,
+    promotion_to_user_facing,
+)
 
 # ---------------------------------------------------------------------------
 # Authority vocabulary — mirror of app.visual_clarification.domain
@@ -328,6 +333,9 @@ class EvidenceClaim:
     origin: str = "UNKNOWN"
     claim_id: str = ""
     authority_support: AuthoritySupport = AuthoritySupport()
+    #: M2.0 — optional named-person confirmation.  A promoted source-supported
+    #: fact without one is OBSERVED, never CONFIRMED.
+    confirmation: ConfirmationRecord | None = None
 
     @property
     def canonical_field(self) -> str:
@@ -378,6 +386,9 @@ class EvidenceClaim:
             "detail_scope": self.detail_scope,
             "notes": self.notes,
             "origin": self.origin,
+            "confirmation": (
+                self.confirmation.as_mapping()
+                if self.confirmation is not None else None),
         }
 
 
@@ -418,6 +429,19 @@ class PromotionDecision:
     def blocked(self) -> bool:
         return self.status in BLOCKED_STATUSES
 
+    @property
+    def user_facing_status(self) -> str:
+        """OBSERVED/DERIVED/ASSUMED/UNRESOLVED/CONFIRMED for this decision.
+
+        A promoted source-supported fact is OBSERVED; only a valid
+        ``ConfirmationRecord`` on the claim makes it CONFIRMED.
+        """
+        return self.user_facing_disposition.status
+
+    @property
+    def user_facing_disposition(self) -> EvidenceDisposition:
+        return promotion_to_user_facing(self)
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "claim": self.claim.as_dict(),
@@ -426,6 +450,8 @@ class PromotionDecision:
             "conflict_ids": list(self.conflict_ids),
             "required_authority": self.required_authority,
             "m39_retention": self.m39_retention,
+            "user_facing_status": self.user_facing_status,
+            "user_facing_disposition": self.user_facing_disposition.as_mapping(),
         }
 
 
@@ -967,6 +993,9 @@ __all__ = [
     "EvidenceClaim",
     "PromotionContext",
     "PromotionDecision",
+    "ConfirmationRecord",
+    "EvidenceDisposition",
+    "promotion_to_user_facing",
     "canonical_field",
     "alias_group",
     "ALIAS_GROUPS",
