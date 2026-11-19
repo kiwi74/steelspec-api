@@ -64,6 +64,12 @@ def _dimension(model: Any, label: str) -> float | None:
     return None
 
 
+def _derived(model: Any, label: str) -> bool:
+    """True when the model says this overall dimension is arithmetic on printed values."""
+    return any(item.label == label and str(getattr(item, "classification", "")) == "DERIVED"
+               for item in model.dimensions)
+
+
 def choose_scale(length_mm: float, width_mm: float, *,
                  max_w_mm: float = 176.0, max_h_mm: float = 126.0) -> float:
     """Largest standard scale denominator-set choice that fits the view area."""
@@ -341,11 +347,11 @@ def render_shop_part_sheet(
     for start, end, label, reference in _inner_chain(xs, length):
         _dim_h(cv, ox + start * scale, ox + end * scale, oy - 8, label,
                ref_y=oy, bracket=reference)
-    _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy)
+    _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy, bracket=_derived(model, "LENGTH"))
     for start, end, label, reference in _inner_chain(ys, width):
         _dim_v(cv, oy + start * scale, oy + end * scale, ox - 8, label,
                ref_x=ox, bracket=reference)
-    _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox)
+    _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox, bracket=_derived(model, "WIDTH"))
 
     # ------------------------------------------------------------------ side elevation
     sx, sy = ox, oy - 18.0
@@ -353,7 +359,7 @@ def render_shop_part_sheet(
             size=8.5, bold=True)
     cv.rect(sx, sy, pw, max(thickness * scale, 0.6), width=1.0)
     _dim_v(cv, sy, sy + max(thickness * scale, 0.6), sx + pw + 8, f"{thickness:g}",
-           ref_x=sx + pw)
+           ref_x=sx + pw, bracket=_derived(model, "THICKNESS"))
     cv.text(sx + pw + 12, sy, f"{thickness:g} PL", size=7)
 
     # ------------------------------------------------------------ tables (right column)
