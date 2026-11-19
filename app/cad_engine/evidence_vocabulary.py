@@ -93,6 +93,7 @@ __all__ = [
     "PROMOTION_BLOCKED_PREFIX",
     "is_valid_confirmation",
     "is_valid_assumption",
+    "confirmation_values_match",
     "EVIDENCE_STATUS_NAMESPACE",
     "qualified_evidence_status",
     "parse_qualified_evidence_status",
@@ -586,6 +587,46 @@ def is_valid_assumption(record: Any) -> bool:
     return isinstance(record, Assumption) and record.valid
 
 
+def confirmation_values_match(confirmed: Any, claimed: Any) -> bool:
+    """Type-strict equality for a confirmation value against a field value.
+
+    Python equality says ``True == 1`` and ``1 == 1.0``.  A person who confirmed a
+    flag (``True``) did not confirm a count of ``1``, and the reverse.  Rules:
+
+    * ``bool`` equals only ``bool``; a bool never equals a number or text;
+    * ``int`` and ``float`` compare by numeric value (a confirmed 12 and a field of
+      12.0 are the same size), but ``nan`` never matches anything;
+    * text equals only identical text (no stripping or case folding);
+    * lists, tuples and mappings match element by element with these same rules, and
+      only against the same kind of container;
+    * ``None`` matches only ``None`` (callers still refuse a ``None`` confirmation);
+    * any other type matches only the same type and ``==``.
+    """
+    if isinstance(confirmed, bool) or isinstance(claimed, bool):
+        return (isinstance(confirmed, bool) and isinstance(claimed, bool)
+                and confirmed is claimed)
+    numbers = (int, float)
+    if isinstance(confirmed, numbers) or isinstance(claimed, numbers):
+        return (isinstance(confirmed, numbers) and isinstance(claimed, numbers)
+                and confirmed == claimed)
+    if isinstance(confirmed, str) or isinstance(claimed, str):
+        return (isinstance(confirmed, str) and isinstance(claimed, str)
+                and confirmed == claimed)
+    if confirmed is None or claimed is None:
+        return confirmed is None and claimed is None
+    if isinstance(confirmed, (list, tuple)) or isinstance(claimed, (list, tuple)):
+        return (type(confirmed) is type(claimed)
+                and len(confirmed) == len(claimed)
+                and all(confirmation_values_match(a, b)
+                        for a, b in zip(confirmed, claimed)))
+    if isinstance(confirmed, Mapping) or isinstance(claimed, Mapping):
+        return (isinstance(confirmed, Mapping) and isinstance(claimed, Mapping)
+                and set(confirmed) == set(claimed)
+                and all(confirmation_values_match(confirmed[k], claimed[k])
+                        for k in confirmed))
+    return type(confirmed) is type(claimed) and confirmed == claimed
+
+
 #: Namespace for an evidence status that leaves its own layer as text (stored,
 #: logged or sent).  The five bare words are layer-local labels: other modules use
 #: ``CONFIRMED`` for "a reviewer accepted this match" or "a library rule row is
@@ -819,7 +860,7 @@ def promotion_to_user_facing(
                 return _disposition(
                     UNRESOLVED, status, blocked=True,
                     reason="CONFIRMATION_FIELD_MISMATCH")
-            if confirmation.value != claim_value:
+            if not confirmation_values_match(confirmation.value, claim_value):
                 return _disposition(
                     UNRESOLVED, status, blocked=True,
                     reason="CONFIRMATION_VALUE_MISMATCH")

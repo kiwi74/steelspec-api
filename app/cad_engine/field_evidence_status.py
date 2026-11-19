@@ -226,6 +226,22 @@ def is_decided(status: Any) -> bool:
     return validate_status(status) in DECIDED_STATUSES
 
 
+def _is_empty_value(value: Any) -> bool:
+    """True for a value nobody could have read from a drawing (M2 re-audit F3).
+
+    ``None``, blank or whitespace-only text, and empty lists, tuples, sets and
+    mappings are empty.  ``0`` and ``False`` are *not*: a printed ``0`` or a flag set
+    to false is a real value.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip() == ""
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        return len(value) == 0
+    return False
+
+
 def status_for_value(
     value: Any, *,
     stated_status: str | None = None,
@@ -238,7 +254,8 @@ def status_for_value(
     field is ``NOT_ESTABLISHED`` until the evidence class is known.  A value with no
     supplied status/classification keeps the legacy behaviour (``FACT`` when present,
     ``NOT_ESTABLISHED`` when absent), so existing callers that simply pass a value are
-    unchanged.  This helper never promotes an unknown status.
+    unchanged.  An *empty* value (``None``, blank text, an empty container) is
+    ``NOT_ESTABLISHED`` too (re-audit F3).  This helper never promotes an unknown status.
     """
     if stated_status:
         translated = translate_component_status(stated_status)
@@ -252,4 +269,4 @@ def status_for_value(
         if translated is not None:
             return translated
         return NOT_ESTABLISHED
-    return NOT_ESTABLISHED if value is None else FACT
+    return NOT_ESTABLISHED if _is_empty_value(value) else FACT

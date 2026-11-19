@@ -52,6 +52,7 @@ from app.cad_engine.evidence_vocabulary import (
     ConfirmationRecord,
     ConfirmationRefused,
     EvidenceDisposition,
+    confirmation_values_match,
     is_valid_assumption,
     is_valid_confirmation,
     legacy_to_user_facing,
@@ -304,7 +305,8 @@ class GeometryField:
                     "CONFIRMATION_FIELD_MISMATCH",
                     f"confirmation is for {self.confirmation.field!r}, not "
                     f"{self.field!r}.")
-            if self.confirmation.value != self.value:
+            if not confirmation_values_match(
+                    self.confirmation.value, self.value):
                 raise ConfirmationRefused(
                     "CONFIRMATION_VALUE_MISMATCH",
                     f"confirmation value {self.confirmation.value!r} does not "
@@ -430,7 +432,7 @@ def fact_field(
             raise ConfirmationRefused(
                 "CONFIRMATION_FIELD_MISMATCH",
                 f"confirmation is for {confirmation.field!r}, not {field!r}.")
-        if confirmation.value != value:
+        if not confirmation_values_match(confirmation.value, value):
             raise ConfirmationRefused(
                 "CONFIRMATION_VALUE_MISMATCH",
                 "the confirmation value does not match the field value.")
@@ -470,7 +472,7 @@ def confirmed_field(
         raise ConfirmationRefused(
             "CONFIRMATION_FIELD_MISMATCH",
             f"confirmation is for {confirmation.field!r}, not {field!r}.")
-    if confirmation.value != value:
+    if not confirmation_values_match(confirmation.value, value):
         raise ConfirmationRefused(
             "CONFIRMATION_VALUE_MISMATCH",
             "the confirmation value does not match the field value.")

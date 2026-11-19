@@ -81,6 +81,7 @@ from app.cad_engine.project_structural_model import ProjectModel
 from app.cad_engine.evidence_vocabulary import (
     ConfirmationRecord,
     ConfirmationRefused,
+    confirmation_values_match,
     _issue_seal,
     _seal_confirmation,
     _seal_is_valid,
@@ -2491,7 +2492,7 @@ def confirmation_from_decision(
             f"decision field {decision.field!r}.")
     resolved_value = (
         decision.response_value if value is None else value)
-    if resolved_value != decision.response_value:
+    if not confirmation_values_match(resolved_value, decision.response_value):
         raise ConfirmationRefused(
             "CONFIRMATION_VALUE_MISMATCH",
             "the confirmation value does not match the decision response.")
