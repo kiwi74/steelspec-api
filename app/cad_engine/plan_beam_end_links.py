@@ -23,6 +23,18 @@ STATUS OF EACH PIECE (no FACT, no CONFIRMED is ever produced)
 * end position: copied from the detail reader (``NOT_ESTABLISHED`` for every bolted end, the printed
   seat for a seat detail).  Ends whose position the detail does not dimension are flagged.
 
+SHARED NAMES (several beams printed with one name)
+==================================================
+A plan prints a repeated beam's name at every repeat (Victoria A-16 has five beams labelled B2).  The
+name alone cannot say which one a schedule row is, and nothing here guesses.  Every footprint gets a
+``ref``: the sheet, the name and the beam's centre on the sheet (``A-12:B22@1471,754``).  The centre is
+a locator, not a dimension.  A row names its beam with ``plan_beam_ref`` and says who chose it with
+``plan_beam_ref_by``; the choice is used only when both are present and the ref is a beam of that name
+on the sheet, and it is labelled ``SELECTED_BY_PERSON`` (a named person's choice, authority not verified,
+no CONFIRMED status).  A ref is an address, so a re-issued sheet that moves the beam makes the ref miss
+and the row falls back to listing every candidate.  ``shared_name_choices`` lists the candidates so a
+person can choose.
+
 LIMITS
 ======
 Tuned on one engineering office's plans (MDS) and one job (Victoria A-12 and A-16): the footprint
@@ -46,13 +58,14 @@ from app.cad_engine.plan_detail_reader import (
 from app.cad_engine.plan_naming import parse_plan_name
 
 __all__ = [
-    "LEADER_DRAWN", "NAME_BY_PROXIMITY", "BeamEndLink", "FootprintEnd", "BeamFootprint",
+    "LEADER_DRAWN", "NAME_BY_PROXIMITY", "BEAM_SELECTED", "shared_name_choices", "BeamEndLink", "FootprintEnd", "BeamFootprint",
     "PageBeamEnds", "BeamEndTable", "link_page_geometry", "read_pdf_beam_ends",
     "beam_end_table", "attach_end_details", "extract_page_geometry",
 ]
 
 LEADER_DRAWN = "LEADER_DRAWN_ON_PLAN"
 NAME_BY_PROXIMITY = "NAME_BY_TEXT_PROXIMITY (candidate, not confirmed)"
+BEAM_SELECTED = "SELECTED_BY_PERSON (named, authority not verified)"
 
 # --- drafting constants of the MDS plans (A1 sheet, PDF points) -----------------------------------
 LEADER_RED = (1.0, 0.0, 0.0)
@@ -114,6 +127,13 @@ class BeamFootprint:
     name_basis: str | None
     name_notes: tuple[str, ...]
     ends: tuple[FootprintEnd, FootprintEnd]
+
+    @property
+    def ref(self) -> str:
+        """The beam's address on the plan: ``<sheet>:<name>@<centre x>,<centre y>`` (whole points)."""
+        x0, y0, x1, y1 = self.bbox
+        where = self.sheet or f"p{self.page_index + 1}"
+        return f"{where}:{self.plan_name or '?'}@{round((x0 + x1) / 2)},{round((y0 + y1) / 2)}"
 
 
 @dataclass
@@ -384,18 +404,21 @@ class BeamEndTable:
     issues: tuple[str, ...]
     cell: str
     complete: bool
+    selection: Mapping[str, Any] | None = None     # the row's own choice of beam, when it was used
 
     def as_mapping(self) -> dict[str, Any]:
         return {"plan_name": self.plan_name, "sheet": self.sheet, "cell": self.cell,
                 "complete": self.complete, "issues": list(self.issues),
-                "basis": NAME_BY_PROXIMITY, "beam_count": len(self.beams)}
+                "basis": NAME_BY_PROXIMITY, "beam_count": len(self.beams),
+                "selection": dict(self.selection) if self.selection else None}
 
 
 def _end_text(end: FootprintEnd) -> str:
     return "NO DETAIL BUBBLE DRAWN" if not end.links else " + ".join(l.text() for l in end.links)
 
 
-def beam_end_table(pages: Sequence[PageBeamEnds], plan_name: Any, sheet: str | None = None) -> BeamEndTable:
+def beam_end_table(pages: Sequence[PageBeamEnds], plan_name: Any, sheet: str | None = None,
+                   beam_ref: Any = None, selected_by: Any = None) -> BeamEndTable:
     parsed = parse_plan_name(plan_name)
     if parsed is None:
         return BeamEndTable(str(plan_name), sheet, (), (f"{plan_name!r} IS NOT A PLAN NAME",),
@@ -408,6 +431,18 @@ def beam_end_table(pages: Sequence[PageBeamEnds], plan_name: Any, sheet: str | N
         return BeamEndTable(name, sheet, (), (f"NO BEAM LABELLED {name} WAS FOUND ON THE PLAN"
                                               + (f" SHEET {sheet}" if sheet else ""),),
                             "NOT FOUND ON PLAN", False)
+    selection: dict[str, Any] | None = None
+    if beam_ref is not None and str(beam_ref).strip():
+        ref = str(beam_ref).strip()
+        who = selected_by.strip() if isinstance(selected_by, str) else ""
+        hit = [b for b in matches if b.ref == ref]
+        if not who:
+            issues.append(f"{name}: THE ROW NAMES THE BEAM {ref} BUT NOT WHO CHOSE IT: CHOICE NOT USED")
+        elif not hit:
+            issues.append(f"{name}: NO BEAM LABELLED {name} IS AT {ref} ON THE PLAN: CHOICE NOT USED")
+        else:
+            matches = hit
+            selection = {"ref": ref, "selected_by": who, "basis": BEAM_SELECTED}
     sheets = sorted({b.sheet for b in matches if b.sheet})
     if sheet is None and len(sheets) > 1:
         issues.append(f"{name} APPEARS ON SEVERAL SHEETS ({', '.join(sheets)}): SHEET NOT STATED")
@@ -432,13 +467,55 @@ def beam_end_table(pages: Sequence[PageBeamEnds], plan_name: Any, sheet: str | N
         parts.append(f"A {_end_text(a)} | B {_end_text(z)}")
     cell = (parts[0] if len(parts) == 1
             else f"{len(parts)} BEAMS: " + " ;; ".join(f"[{p}]" for p in parts))
-    return BeamEndTable(name, sheet, tuple(matches), tuple(issues), cell, not issues)
+    return BeamEndTable(name, sheet, tuple(matches), tuple(issues), cell, not issues, selection)
+
+
+def shared_name_choices(pages: Sequence[PageBeamEnds], sheet: str | None = None) -> list[dict[str, Any]]:
+    """Every plan name printed on more than one beam, with each candidate's ref, so a person can choose.
+
+    Read-only: it lists, it never picks.  ``end_a`` and ``end_b`` are the end details drawn at each
+    end (A is the left or top end on the plan, B the right or bottom end).
+    """
+    groups: dict[tuple[str | None, str], list[BeamFootprint]] = defaultdict(list)
+    for page in pages:
+        if sheet is not None and page.sheet != sheet:
+            continue
+        for b in page.footprints:
+            if b.plan_name:
+                groups[(page.sheet, b.plan_name)].append(b)
+    out = []
+    for (sh, name), beams in sorted(groups.items(), key=lambda kv: (kv[0][0] or "", kv[0][1])):
+        if len(beams) < 2:
+            continue
+        candidates = []
+        for b in sorted(beams, key=lambda b: (b.bbox[1], b.bbox[0])):
+            x0, y0, x1, y1 = b.bbox
+            candidates.append({
+                "ref": b.ref, "centre_pt": [round((x0 + x1) / 2), round((y0 + y1) / 2)],
+                "runs": "horizontally" if (x1 - x0) >= (y1 - y0) else "vertically",
+                "end_a": _end_text(b.ends[0]), "end_b": _end_text(b.ends[1])})
+        out.append({"sheet": sh, "plan_name": name, "beams": len(beams), "candidates": candidates})
+    return out
 
 
 def attach_end_details(rows: Sequence[Mapping[str, Any]], pages: Sequence[PageBeamEnds]) -> list[dict[str, Any]]:
     """Copies of ``rows`` with an ``end_details`` mapping from each row's ``plan_name`` (and ``plan_sheet``)."""
     out = []
     for row in rows:
-        table = beam_end_table(pages, row.get("plan_name"), row.get("plan_sheet"))
+        table = beam_end_table(pages, row.get("plan_name"), row.get("plan_sheet"),
+                               row.get("plan_beam_ref"), row.get("plan_beam_ref_by"))
         out.append({**row, "end_details": table.as_mapping()})
+    # two rows must not claim one beam
+    claimed: dict[str, list[int]] = defaultdict(list)
+    for i, row in enumerate(out):
+        sel = row["end_details"].get("selection")
+        if sel:
+            claimed[sel["ref"]].append(i)
+    for ref, idx in claimed.items():
+        if len(idx) > 1:
+            for i in idx:
+                others = ", ".join(str(j) for j in idx if j != i)
+                d = out[i]["end_details"]
+                d["issues"] = [*d["issues"], f"{d['plan_name']}: ROW(S) {others} CHOSE THE SAME BEAM {ref}"]
+                d["complete"] = False
     return out

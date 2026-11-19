@@ -2,8 +2,10 @@
 
     python3 -m scripts.read_beam_end_links --pdf "<MDS plans>.pdf" --pages 1,2 --out <dir>
 
-Writes ``beam_end_links.json`` (every footprint with its two ends) and ``beam_end_links.md`` (one
-table per sheet).  Nothing here is wired into the package builder.
+Writes ``beam_end_links.json`` (every footprint with its two ends), ``beam_end_links.md`` (one
+table per sheet, with each beam's address) and ``shared_name_choices.json`` (every plan name printed
+on more than one beam, with the candidates a person can choose between).  Nothing here is wired into
+the package builder.
 """
 from __future__ import annotations
 
@@ -26,12 +28,23 @@ def _md(pages: list[L.PageBeamEnds]) -> str:
                 f"- bubbles found {p.bubbles_found}, leaders followed {p.bubbles_linked}, "
                 f"unlinked {len(p.unlinked_bubbles)}, markers not on a drawn beam end {len(p.unattached_markers)}"
                 + (": " + "; ".join(p.unattached_markers) if p.unattached_markers else ""), "",
-                "| Plan name | Beam (box on sheet, pt) | End A | End B | Notes |", "|---|---|---|---|---|"]
+                "| Plan name | Beam address (`ref`) | End A | End B | Notes |", "|---|---|---|---|---|"]
         for b in p.footprints:
             a, z = b.ends
-            box = ", ".join(f"{v:.0f}" for v in b.bbox)
             cells = [" + ".join(l.text() for l in e.links) or "no bubble drawn" for e in (a, z)]
-            out.append(f"| {b.plan_name or 'not named'} | {box} | {cells[0]} | {cells[1]} | {'; '.join(b.name_notes)} |")
+            out.append(f"| {b.plan_name or 'not named'} | `{b.ref}` | {cells[0]} | {cells[1]} | {'; '.join(b.name_notes)} |")
+        out.append("")
+    choices = L.shared_name_choices(pages)
+    out += ["## Names printed on more than one beam", "",
+            "The plan repeats a name at every repeat of a beam, so the name alone does not say which beam a "
+            "schedule row is. Nothing here picks one. A row names its beam with `plan_beam_ref` (the address "
+            "below) and `plan_beam_ref_by` (who chose it); the choice is used only when both are present.", ""]
+    if not choices:
+        out.append("None.")
+    for c in choices:
+        out += [f"### {c['plan_name']} on {c['sheet']}: {c['beams']} beams", "",
+                "| Address (`ref`) | Runs | End A | End B |", "|---|---|---|---|"]
+        out += [f"| `{k['ref']}` | {k['runs']} | {k['end_a']} | {k['end_b']} |" for k in c["candidates"]]
         out.append("")
     return "\n".join(out)
 
@@ -48,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     (out / "beam_end_links.json").write_text(json.dumps([dataclasses.asdict(p) for p in result], indent=1))
     (out / "beam_end_links.md").write_text(_md(result))
-    print(f"wrote {out / 'beam_end_links.json'} and {out / 'beam_end_links.md'}")
+    (out / "shared_name_choices.json").write_text(json.dumps(L.shared_name_choices(result), indent=1))
+    print(f"wrote {out / 'beam_end_links.json'}, {out / 'beam_end_links.md'} and {out / 'shared_name_choices.json'}")
     return 0
 
 

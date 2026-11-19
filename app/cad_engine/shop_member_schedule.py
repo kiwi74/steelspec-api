@@ -128,6 +128,16 @@ def _end_detail_notes(rows: Sequence[Mapping[str, Any]]) -> list[str]:
         "THE BEAM NAME IS THE NEAREST PLAN LABEL: A CANDIDATE, NOT CONFIRMED. A \"?\" MARKS AN END WHERE "
         "MORE THAN ONE BEAM MEETS. AN END THE DETAIL DOES NOT DIMENSION IS FLAGGED, NOT WORKED OUT.",
     ]
+    chosen = [(r.get("mark", ""), r["end_details"]["selection"]) for r in rows
+              if isinstance(r.get("end_details"), Mapping)
+              and isinstance(r["end_details"].get("selection"), Mapping)]
+    if chosen:
+        notes.append(
+            "WHERE SEVERAL BEAMS SHARE A PLAN NAME, THE ROW'S BEAM IS THE ONE A NAMED PERSON CHOSE "
+            "(THEIR AUTHORITY IS NOT VERIFIED HERE; NOT CONFIRMED).")
+        notes += [f"BEAM CHOSEN: {mark} IS {sel['ref']}, CHOSEN BY {sel['selected_by']}" for mark, sel in chosen[:3]]
+        if len(chosen) > 3:
+            notes.append(f"BEAMS CHOSEN: {len(chosen)} IN ALL, FIRST 3 SHOWN.")
     notes += [f"END DETAIL ISSUE: {i}" for i in issues[:3]]
     if len(issues) > 3:
         notes.append(f"END DETAIL ISSUES: {len(issues)} IN ALL, FIRST 3 SHOWN.")
