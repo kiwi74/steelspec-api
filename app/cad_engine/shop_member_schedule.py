@@ -36,6 +36,33 @@ _NAMED_HEADERS = ("MARK", "PLAN NAME", "PLATE CODES", "RUN", "SECTION AS PRINTED
                   "LENGTH (MM)", "LENGTH STATUS", "CONF.", "QTY", "REMARKS")
 
 
+# With plan end details a column sits before REMARKS; the remarks column gives up the width.
+_END_DETAIL_WIDTH = 60
+_END_DETAIL_HEADER = "PLAN END DETAILS (A | B)"
+
+
+def _uses_end_details(rows: Sequence[Mapping[str, Any]]) -> bool:
+    """End details are shown when any row carries an ``end_details`` mapping (see plan_beam_end_links)."""
+    return any(isinstance(row.get("end_details"), Mapping) for row in rows)
+
+
+def _layout(naming: bool, details: bool) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    widths = list(_NAMED_WIDTHS if naming else _WIDTHS)
+    headers = list(_NAMED_HEADERS if naming else _HEADERS)
+    if details:
+        widths[-1] -= _END_DETAIL_WIDTH
+        widths.insert(len(widths) - 1, _END_DETAIL_WIDTH)
+        headers.insert(len(headers) - 1, _END_DETAIL_HEADER)
+    return tuple(widths), tuple(headers)
+
+
+def _end_detail_cell(row: Mapping[str, Any]) -> str:
+    details = row.get("end_details")
+    if not isinstance(details, Mapping):
+        return "NOT READ"
+    return str(details.get("cell") or "NOT ESTABLISHED")
+
+
 def _uses_naming(rows: Sequence[Mapping[str, Any]]) -> bool:
     """Plan names are shown when any row carries a ``plan_name`` or ``plate_keys`` key."""
     return any("plan_name" in row or "plate_keys" in row for row in rows)
@@ -53,9 +80,13 @@ def _length_cell(row: Mapping[str, Any]) -> tuple[str, str]:
 def schedule_status(rows: Sequence[Mapping[str, Any]]) -> str:
     """The review banner stays unless every row has an established length and section."""
     naming = _uses_naming(rows)
+    details = _uses_end_details(rows)
     for row in rows:
         if (row.get("length_status") != "FACT"
                 or row.get("section_status") not in ("FACT", "EXACT")):
+            return BANNER_INCOMPLETE
+        if details and not (isinstance(row.get("end_details"), Mapping)
+                            and row["end_details"].get("complete") is True):
             return BANNER_INCOMPLETE
         if naming and parse_plan_name(row.get("plan_name")) is None:
             return BANNER_INCOMPLETE
@@ -64,7 +95,8 @@ def schedule_status(rows: Sequence[Mapping[str, Any]]) -> str:
     return "FOR ENGINEER APPROVAL — SCHEDULE COMPLETE"
 
 
-def _row_cells(row: Mapping[str, Any], naming_cells: tuple[str, str] | None = None) -> tuple[str, ...]:
+def _row_cells(row: Mapping[str, Any], naming_cells: tuple[str, str] | None = None,
+               end_cell: str | None = None) -> tuple[str, ...]:
     length, length_status = _length_cell(row)
     read_as = row.get("resolved_section")
     section_status = row.get("section_status")
@@ -79,9 +111,27 @@ def _row_cells(row: Mapping[str, Any], naming_cells: tuple[str, str] | None = No
              str(row.get("printed_section") or "NOT STATED"), read, length, length_status,
              str(row.get("confidence") or ""), "—" if qty is None else str(qty),
              str(row.get("remarks") or ""))
+    if end_cell is not None:
+        cells = cells[:-1] + (end_cell,) + cells[-1:]
     if naming_cells is None:
         return cells
     return (cells[0], naming_cells[0], naming_cells[1]) + cells[1:]
+
+
+def _end_detail_notes(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    issues = [f"{r.get('mark', '')}: {i}" for r in rows
+              if isinstance(r.get("end_details"), Mapping)
+              for i in r["end_details"].get("issues", ())]
+    notes = [
+        "PLAN END DETAILS ARE THE DETAIL BUBBLES DRAWN AT EACH BEAM END ON THE MDS PLAN (A LEADER LINE "
+        "TO A MARKER ON THE BEAM END). A IS THE LEFT OR TOP END ON THE PLAN, B THE RIGHT OR BOTTOM END. "
+        "THE BEAM NAME IS THE NEAREST PLAN LABEL: A CANDIDATE, NOT CONFIRMED. A \"?\" MARKS AN END WHERE "
+        "MORE THAN ONE BEAM MEETS. AN END THE DETAIL DOES NOT DIMENSION IS FLAGGED, NOT WORKED OUT.",
+    ]
+    notes += [f"END DETAIL ISSUE: {i}" for i in issues[:3]]
+    if len(issues) > 3:
+        notes.append(f"END DETAIL ISSUES: {len(issues)} IN ALL, FIRST 3 SHOWN.")
+    return notes
 
 
 def render_member_schedule(
@@ -94,6 +144,8 @@ def render_member_schedule(
         raise ValueError("a member schedule needs at least one row")
     status = schedule_status(rows)
     naming = name_schedule_rows(rows) if _uses_naming(rows) else None
+    details = _uses_end_details(rows)
+    widths, headers = _layout(naming is not None, details)
     pages = [rows[i:i + ROWS_PER_PAGE] for i in range(0, len(rows), ROWS_PER_PAGE)]
     cv = _Canvas(path)
     cv.c.setTitle("SteelSpec draft member schedule")
@@ -127,13 +179,13 @@ def render_member_schedule(
         zones = draw_sheet_frame(cv, metadata, title="MEMBER SCHEDULE (DRAFT)")
         table_bottom = max(zones.notes[3] + 4.0, zones.title_block[3] + 10.0)
         first = (page_no - 1) * ROWS_PER_PAGE
-        if naming is None:
-            table_rows = [_row_cells(r) for r in chunk]
-        else:
-            table_rows = [_row_cells(r, (naming.plan_name_cells[first + i], naming.plate_cells[first + i]))
-                          for i, r in enumerate(chunk)]
-        _table(cv, 14, zones.tables[3], _WIDTHS if naming is None else _NAMED_WIDTHS,
-               _HEADERS if naming is None else _NAMED_HEADERS, table_rows,
+        table_rows = [
+            _row_cells(
+                r,
+                None if naming is None else (naming.plan_name_cells[first + i], naming.plate_cells[first + i]),
+                _end_detail_cell(r) if details else None)
+            for i, r in enumerate(chunk)]
+        _table(cv, 14, zones.tables[3], widths, headers, table_rows,
                title=f"MEMBER RUNS — {project_id}", size=5.6, line_mm=2.6,
                bottom=table_bottom)
         if page_no == len(pages):
@@ -158,6 +210,7 @@ def render_member_schedule(
                     *(f"NAMING ISSUE: {issue}" for issue in naming.issues[:6]),
                     *((f"NAMING ISSUES: {len(naming.issues)} IN ALL, FIRST 6 SHOWN.",) if len(naming.issues) > 6 else ()),
                 )),
+                *(() if not details else _end_detail_notes(rows)),
                 *notes,
             ]
             draw_notes_area(cv, schedule_notes, zones.notes)
