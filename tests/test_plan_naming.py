@@ -104,3 +104,34 @@ def test_rule_source_and_assumption_are_stated():
     assert "Blair Ashton" in pn.RULE_SOURCE and "16 Nov 2026" in pn.RULE_SOURCE
     assert "CONFIRMED by Blair Ashton, 17 Nov 2026" in pn.PLATE_NUMBERING_ASSUMPTION
     assert "NOT yet answered" in pn.PLATE_NUMBERING_ASSUMPTION
+
+
+# ---- name_schedule_rows (wired into the draft member schedule) -------------------------------
+
+def test_schedule_names_come_from_plan_name_never_the_mark():
+    rows = [{"mark": "M040", "plan_name": "rb15"}, {"mark": "B9"}, {"mark": "x", "plan_name": "GA3000"}]
+    n = pn.name_schedule_rows(rows)
+    assert n.plan_name_cells == ("RB15", "NOT ESTABLISHED", "NOT A PLAN NAME: GA3000")
+    assert len(n.issues) == 2 and not n.complete
+
+
+def test_plate_codes_count_per_beam_across_rows_and_keep_a_repeated_key():
+    rows = [{"plan_name": "RB15", "plate_keys": ["a", "b"]},
+            {"plan_name": "RB16", "plate_keys": ["c"]},
+            {"plan_name": "RB15", "plate_keys": ["a", "d"]}]
+    n = pn.name_schedule_rows(rows)
+    assert n.plate_cells == ("p001rb15, p002rb15", "p001rb16", "p001rb15, p003rb15")
+    assert n.complete
+
+
+def test_a_plate_under_two_beams_gets_no_code_and_the_owner_is_marked_open():
+    rows = [{"plan_name": "B7", "plate_keys": ["x", "y"]}, {"plan_name": "B8", "plate_keys": ["x"]}]
+    n = pn.name_schedule_rows(rows)
+    assert n.plate_cells == ("OWNER OPEN (Q3), p001b7", "OWNER OPEN (Q3)")
+    assert any("B7 and B8" in i and "Q3" in i for i in n.issues)
+
+
+def test_plates_without_a_valid_plan_name_are_not_coded():
+    n = pn.name_schedule_rows([{"plan_name": None, "plate_keys": ["p"]}])
+    assert n.plate_cells == ("NO CODE: NO PLAN NAME",)
+    assert any("cannot be coded" in i for i in n.issues)

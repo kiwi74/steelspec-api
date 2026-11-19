@@ -16,7 +16,9 @@ WHAT THIS MODULE DOES NOT DO
   followed by a number.  Anything else (a shop mark, a drawing number, an unknown prefix) comes
   back as not-a-plan-name and is reported, never repaired.
 * It does not decide which beam a plate belongs to.  The caller states the owning beam.
-* It is not wired into the member schedule, the package builder or any renderer.
+* It is wired into the draft member schedule only (``name_schedule_rows``, used by
+  ``shop_member_schedule.render_member_schedule`` when a row carries ``plan_name`` or ``plate_keys``).
+  It is not wired into the package builder, the run-sheet builder or any other renderer.
 
 CONFIRMED AND STILL OPEN
 ========================
@@ -38,8 +40,12 @@ from typing import Any
 __all__ = [
     "PLAN_PREFIXES", "PLATE_NUMBERING_ASSUMPTION", "RULE_SOURCE",
     "PlanName", "parse_plan_name", "plate_code", "parse_plate_code", "assign_plate_codes",
-    "IndividualMembers", "number_individually",
+    "IndividualMembers", "number_individually", "ScheduleNaming", "name_schedule_rows",
+    "NO_PLAN_NAME", "OWNER_OPEN",
 ]
+
+NO_PLAN_NAME = "NOT ESTABLISHED"
+OWNER_OPEN = "OWNER OPEN (Q3)"
 
 #: Prefixes seen on Victoria's engineer setouts.  Anything else is not accepted until added.
 PLAN_PREFIXES: frozenset[str] = frozenset({"B", "RB"})
@@ -209,3 +215,72 @@ def number_individually(
         seen[name.display] = index
         members.append({**row, "plan_name": name.display})
     return IndividualMembers(members=tuple(members), issues=tuple(issues))
+
+
+@dataclass(frozen=True)
+class ScheduleNaming:
+    """Per-row display cells for the member schedule, plus every issue found (never repaired)."""
+
+    plan_name_cells: tuple[str, ...]
+    plate_cells: tuple[str, ...]
+    issues: tuple[str, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.issues
+
+
+def name_schedule_rows(rows: Sequence[Mapping[str, Any]], *, extra_prefixes: Iterable[str] = ()) -> ScheduleNaming:
+    """Plan names and plate codes for the member schedule's rows.
+
+    * ``plan_name`` must be a recognised plan name exactly as printed on the plan.  It is never
+      taken from ``mark``: a missing name shows NOT ESTABLISHED and an unrecognised one shows
+      NOT A PLAN NAME with the text found.  Nothing is repaired.
+    * ``plate_keys`` lists the plates (any stable key) that belong to the row's beam.  Codes count
+      per beam from 001 across all rows, in row order (p001rb15, p002rb15, p001rb16).  The same key
+      on the same beam keeps its code.
+    * A plate key listed under two different beams is not coded: the owner of a plate on a two-beam
+      connection is an open question for Blair (review page Q3), so the cell says OWNER OPEN (Q3)
+      and the issue names both beams.
+    * Plates on a row with no valid plan name get no code.
+    """
+    names: list[PlanName | None] = []
+    cells: list[str] = []
+    issues: list[str] = []
+    for index, row in enumerate(rows):
+        raw = row.get("plan_name")
+        parsed = parse_plan_name(raw, extra_prefixes=extra_prefixes)
+        names.append(parsed)
+        if parsed is not None:
+            cells.append(parsed.display)
+        elif raw is None or str(raw).strip() == "":
+            cells.append(NO_PLAN_NAME)
+            issues.append(f"row {index}: no plan name; it needs the name printed on the plan, not the shop mark.")
+        else:
+            cells.append(f"NOT A PLAN NAME: {raw}")
+            issues.append(f"row {index}: {raw!r} is not a plan name; needs the name printed on the plan.")
+    owners: dict[str, set[str]] = {}
+    for name, row in zip(names, rows):
+        if name is None:
+            continue
+        for key in row.get("plate_keys") or ():
+            owners.setdefault(str(key), set()).add(name.display)
+    open_keys = {key for key, beams in owners.items() if len(beams) > 1}
+    for key in sorted(open_keys):
+        issues.append(f"plate {key!r} is listed under {' and '.join(sorted(owners[key]))}; "
+                      "which beam's name it carries is open (review page Q3), so it has no code.")
+    sequence = [(name, str(key)) for name, row in zip(names, rows) if name is not None
+                for key in row.get("plate_keys") or () if str(key) not in open_keys]
+    codes = assign_plate_codes(sequence, extra_prefixes=extra_prefixes)
+    plates: list[str] = []
+    for index, (name, row) in enumerate(zip(names, rows)):
+        keys = [str(k) for k in row.get("plate_keys") or ()]
+        if not keys:
+            plates.append("")
+        elif name is None:
+            plates.append("NO CODE: NO PLAN NAME")
+            issues.append(f"row {index}: {len(keys)} plate(s) cannot be coded without the beam's plan name.")
+        else:
+            parts = [OWNER_OPEN if k in open_keys else codes[k] for k in keys]
+            plates.append(", ".join(parts))
+    return ScheduleNaming(tuple(cells), tuple(plates), tuple(issues))

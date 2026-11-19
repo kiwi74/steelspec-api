@@ -92,3 +92,40 @@ def test_shared_title_block_and_bounded_table(tmp_path):
                   "CHECKED", "APPROVAL", "NOT APPROVED", "STATUS", "NOT FOR FABRICATION"):
         assert value in text, value
     assert "TABLE CONTINUED" not in text
+
+
+def _text(path):
+    return " ".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
+
+
+def test_plan_names_and_plate_codes_appear_only_when_rows_carry_them(tmp_path):
+    plain = tmp_path / "plain.pdf"
+    sched.render_member_schedule([_row()], plain, **KW)
+    assert "PLAN NAME" not in _text(plain)
+    named = tmp_path / "named.pdf"
+    rows = [_row(plan_name="RB15", plate_keys=["a", "b"]), _row(run="b", plan_name="RB16", plate_keys=["c"])]
+    sched.render_member_schedule(rows, named, **KW)
+    text = _text(named)
+    for value in ("PLAN NAME", "PLATE CODES", "RB15", "RB16", "p001rb15", "p002rb15", "p001rb16",
+                  "NEVER THE SHOP MARK", "PER BEAM"):
+        assert value in text, value
+
+
+def test_a_missing_plan_name_keeps_the_banner_and_is_reported(tmp_path):
+    ok = _row(length_status="FACT", section_status="EXACT", plan_name="B1")
+    assert sched.schedule_status([ok]) == "FOR ENGINEER APPROVAL — SCHEDULE COMPLETE"
+    no_name = _row(length_status="FACT", section_status="EXACT", plan_name=None)
+    assert sched.schedule_status([ok, no_name]) == sched.BANNER_INCOMPLETE
+    out = tmp_path / "n.pdf"
+    sched.render_member_schedule([ok, no_name], out, **KW)
+    text = _text(out)
+    assert "NAMING ISSUE" in text and "NOT ESTABLISHED" in text
+
+
+def test_the_two_beam_plate_is_marked_open_not_assigned(tmp_path):
+    out = tmp_path / "o.pdf"
+    sched.render_member_schedule([_row(plan_name="B7", plate_keys=["x"]), _row(run="b", plan_name="B8", plate_keys=["x"])],
+                                 out, **KW)
+    text = _text(out)
+    assert "OWNER OPEN (Q3)" in text
+    assert "p001b7" not in text and "p001b8" not in text
