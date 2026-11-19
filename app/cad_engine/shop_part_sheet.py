@@ -60,8 +60,15 @@ def _pt(mm: float) -> float:
 def _dimension(model: Any, label: str) -> float | None:
     for item in model.dimensions:
         if item.label == label:
-            return float(item.value_mm)
+            return None if item.value_mm is None else float(item.value_mm)
     return None
+
+
+def _open_dimension(model: Any, label: str) -> bool:
+    """True when the model carries this dimension explicitly as NOT_ESTABLISHED with no value."""
+    return any(item.label == label and item.value_mm is None
+               and str(getattr(item, "classification", "")) == "NOT_ESTABLISHED"
+               for item in model.dimensions)
 
 
 def _derived(model: Any, label: str) -> bool:
@@ -275,15 +282,20 @@ def render_shop_part_sheet(
     length = _dimension(model, "LENGTH")
     width = _dimension(model, "WIDTH")
     thickness = _dimension(model, "THICKNESS")
-    if not (length and width and thickness):
+    # A WIDTH carried as NOT_ESTABLISHED (no value) is drawn as an open-ended plate with a break
+    # line and no overall width; nothing is scaled or invented.  Any other missing value is refused.
+    open_width = width is None and _open_dimension(model, "WIDTH")
+    if not (length and thickness and (width or open_width)):
         raise ValueError(
             "a shop part sheet needs an established LENGTH, WIDTH and THICKNESS")
+    width_text = f"{width:g}" if width else "NOT ESTABLISHED"
     holes = tuple(model.holes)
     assumed = any(view.holes_assumed for view in model.views)
     status = issue_status(model)
-    denominator = choose_scale(length, width)
+    draw_width = width if width else length * 0.5   # open width: a drawn stub only, not a dimension
+    denominator = choose_scale(length, draw_width)
     scale = 1.0 / denominator
-    mass = plate_mass_kg(length, width, thickness)
+    mass = plate_mass_kg(length, width, thickness) if width else None
     material = model.material or "NOT ESTABLISHED"
     quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
     finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
@@ -291,7 +303,7 @@ def render_shop_part_sheet(
         project_name=project_id,
         package_id=package_id,
         drawing_number=str(model.drawing_number),
-        drawing_title=f"PART {model.part_id} — {thickness:g} PL  {length:g} x {width:g}",
+        drawing_title=f"PART {model.part_id} — {thickness:g} PL  {length:g} x {width_text}",
         revision=str(model.revision),
         date=issue_date.isoformat(),
         scale=_scale_label(denominator),
@@ -314,15 +326,36 @@ def render_shop_part_sheet(
 
     # ---------------------------------------------------------------------- plate view
     x0, _y0, x1, y1 = zones.drawing
-    pw, ph = length * scale, width * scale
+    pw, ph = length * scale, draw_width * scale
     ox = x0 + (x1 - x0 - pw) / 2.0
     oy = y1 - ph - 6.0
     cv.text(x0, y1 - 2.0, f"PLATE VIEW   SCALE {_scale_label(denominator)}",
             size=8.5, bold=True)
-    cv.rect(ox, oy, pw, ph, width=1.0)
-    cv.line(ox - 4, oy, ox + 3, oy, width=0.5, color=_BLUE)
-    cv.line(ox, oy - 4, ox, oy + 3, width=0.5, color=_BLUE)
-    cv.text(ox + 2, oy + 1.5, "DATUM (0,0) — DETAIL-LOCAL, AS PRINTED", size=4.8, color=_BLUE)
+    if width:
+        cv.rect(ox, oy, pw, ph, width=1.0)
+        cv.line(ox - 4, oy, ox + 3, oy, width=0.5, color=_BLUE)
+        cv.line(ox, oy - 4, ox, oy + 3, width=0.5, color=_BLUE)
+        cv.text(ox + 2, oy + 1.5, "DATUM (0,0) — DETAIL-LOCAL, AS PRINTED", size=4.8, color=_BLUE)
+    else:
+        # open-ended plate: two edges and a break line at each end, no overall width
+        cv.line(ox, oy, ox, oy + ph, width=1.0)
+        cv.line(ox + pw, oy, ox + pw, oy + ph, width=1.0)
+        for by in (oy, oy + ph):
+            step = pw / 12.0
+            for k in range(12):
+                cv.line(ox + k * step, by + (1.2 if k % 2 else -1.2),
+                        ox + (k + 1) * step, by + (-1.2 if k % 2 else 1.2), width=0.6)
+        cv.text_c(ox + pw / 2, oy + ph / 2 + 2.5, "DEPTH NOT ESTABLISHED", size=9.0, bold=True, color=_RED)
+        cv.text_c(ox + pw / 2, oy + ph / 2 - 3.5, "NOT DRAWN TO SCALE — NOT PRINTED ON THE PLANS",
+                  size=6.0, color=_RED)
+    for view in model.views:
+        for rx, ry, rw, rh, label in getattr(view, "overlays", ()):
+            cv.c.saveState()
+            cv.c.setDash([3, 2])
+            cv.rect(ox + rx * scale, oy + ry * scale, rw * scale, rh * scale, width=0.5, color=_GREY)
+            cv.c.setDash([])
+            cv.c.restoreState()
+            cv.text_c(ox + (rx + rw / 2) * scale, oy + (ry + rh / 2) * scale, label, size=6.0, color=_GREY)
     for hx, hy, diameter in holes:
         cx, cy = ox + hx * scale, oy + hy * scale
         cv.circle(cx, cy, max(diameter * scale / 2, 0.4), width=0.7)
@@ -348,10 +381,11 @@ def render_shop_part_sheet(
         _dim_h(cv, ox + start * scale, ox + end * scale, oy - 8, label,
                ref_y=oy, bracket=reference)
     _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy, bracket=_derived(model, "LENGTH"))
-    for start, end, label, reference in _inner_chain(ys, width):
+    for start, end, label, reference in (_inner_chain(ys, width) if width else []):
         _dim_v(cv, oy + start * scale, oy + end * scale, ox - 8, label,
                ref_x=ox, bracket=reference)
-    _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox, bracket=_derived(model, "WIDTH"))
+    if width:
+        _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox, bracket=_derived(model, "WIDTH"))
 
     # ------------------------------------------------------------------ side elevation
     sx, sy = ox, oy - 18.0
@@ -368,11 +402,11 @@ def render_shop_part_sheet(
     y = ty1
     data_rows = [
         ("PART ID", model.part_id),
-        ("DESCRIPTION", f"{thickness:g} PL  {length:g} x {width:g}"),
+        ("DESCRIPTION", f"{thickness:g} PL  {length:g} x {width_text}"),
         ("MATERIAL", material),
         ("QUANTITY", str(quantity)),
         ("MASS", f"{mass:.1f} kg   (DERIVED: {length:g} x {width:g} x {thickness:g} mm x "
-                 f"{STEEL_DENSITY_KG_M3:g} kg/m3)"),
+                 f"{STEEL_DENSITY_KG_M3:g} kg/m3)" if mass is not None else "NOT ESTABLISHED (depth not printed)"),
         ("FINISH", finish if finish else "NOT ESTABLISHED"),
         ("FABRICATION MARK", "NOT ASSIGNED"),
         ("DETAIL", model.detail_reference or "NOT STATED"),
