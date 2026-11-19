@@ -81,7 +81,10 @@ from app.cad_engine.project_structural_model import ProjectModel
 from app.cad_engine.evidence_vocabulary import (
     ConfirmationRecord,
     ConfirmationRefused,
-    _VERIFIED_AUTHORITY_TOKEN,
+    _issue_seal,
+    _seal_confirmation,
+    _seal_is_valid,
+    _value_part,
 )
 
 __all__ = [
@@ -478,6 +481,9 @@ def terms_for_category(
 # ---------------------------------------------------------------------------
 # Trusted project-role verification boundary
 # ---------------------------------------------------------------------------
+_VERIFICATION_SEAL_KIND = "project-role-verification"
+
+
 @dataclasses.dataclass(frozen=True)
 class ProjectRoleVerification:
     """The result of a trusted server-side project-role query.
@@ -525,10 +531,18 @@ class ProjectRoleVerification:
                     "PROJECT_ROLE_VERIFICATION_INVALID",
                     "blocking reasons must be non-empty strings.")
 
+    def _content_parts(self) -> tuple[Any, ...]:
+        return (
+            self.verified, self.project_id, self.user_id, self.role,
+            self.authority_reference, self.verification_basis,
+            tuple(self.blocking_reasons))
+
     @property
     def authority_trusted(self) -> bool:
-        """True only when the private verifier-issued token is attached."""
-        return self.authority_token is _VERIFIED_AUTHORITY_TOKEN
+        """True only when a seal issued for exactly this content is attached."""
+        return _seal_is_valid(
+            self.authority_token, _VERIFICATION_SEAL_KIND,
+            self._content_parts())
 
     def as_mapping(self) -> dict[str, Any]:
         return {
@@ -541,6 +555,15 @@ class ProjectRoleVerification:
             "blocking_reasons": list(self.blocking_reasons),
             "authority_trusted": self.authority_trusted,
         }
+
+
+def _seal_verification(
+        verification: ProjectRoleVerification) -> ProjectRoleVerification:
+    """Return ``verification`` sealed for its exact content (trusted path only)."""
+    return dataclasses.replace(
+        verification,
+        authority_token=_issue_seal(
+            _VERIFICATION_SEAL_KIND, verification._content_parts()))
 
 
 @runtime_checkable
@@ -2491,7 +2514,7 @@ def confirmation_from_decision(
             "CONFIRMATION_DATE_REQUIRED",
             "a confirmation record needs a date.")
 
-    return ConfirmationRecord(
+    record = ConfirmationRecord(
         field=resolved_field,
         value=resolved_value,
         confirmed_by=actor.identity,
@@ -2504,9 +2527,10 @@ def confirmation_from_decision(
         authority_verified=role_verified,
         authority_basis=authority_basis,
         identity_status=actor.identity_status,
-        note=decision.rationale,
-        _authority_token=(
-            _VERIFIED_AUTHORITY_TOKEN if role_verified else None))
+        note=decision.rationale)
+    # The seal is issued for this record's exact content; any later change to
+    # any field (dataclasses.replace, copy-and-edit) leaves it untrusted.
+    return _seal_confirmation(record) if role_verified else record
 
 
 # ---------------------------------------------------------------------------

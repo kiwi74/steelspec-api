@@ -30,7 +30,8 @@ Hard rules implemented here
 Trust boundary
 ==============
 Confirmation authority is an **in-process** trust boundary.  A valid record
-carries a private token that only the verifier-backed path in
+carries a private seal (a keyed digest of its own content) that only the
+verifier-backed path in
 ``human_decision.confirmation_from_decision`` (production) or the explicitly
 synthetic test helper under ``tests/`` can attach.  The production verifier
 ``UnavailableProjectRoleVerifier`` cannot mint the token because
@@ -45,7 +46,10 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import hashlib
+import hmac
 import re
+import secrets
 from typing import Any, Mapping
 
 from app.cad_engine.field_evidence_status import (
@@ -173,26 +177,66 @@ _CANDIDATE_UNRESOLVED_REASONS = frozenset({
 })
 
 
-class _VerifiedAuthorityToken:
+def _no_seal() -> None:
+    """Reconstruction hook: a copied/pickled seal is dropped, never carried over."""
+    return None
+
+
+#: Per-process secret.  Never exported, logged or serialised.
+_SEAL_KEY = secrets.token_bytes(32)
+
+
+class _AuthoritySeal:
     """Opaque in-process proof that authority was verified by the trusted path.
 
-    The token is deliberately module-private.  The only production code allowed
-    to attach it is the verifier-backed confirmation path in
+    The seal is a keyed digest (HMAC-SHA256 under a per-process secret) over the
+    *content* of the record it is attached to, so it vouches for exactly those
+    values.  ``dataclasses.replace`` or any other copy that changes a field leaves
+    the old seal attached but no longer matching, and the record becomes
+    untrusted.  The only production code allowed to issue a seal is the
+    verifier-backed confirmation path in
     ``app.cad_engine.human_decision.confirmation_from_decision``.  Tests use the
     explicitly synthetic helper in ``tests/confirmation_test_support.py``.
-    Importing a private name can still forge the token in-process; that residual
-    limitation is documented in the module docstring.  The token is not a
-    cross-process or persistence credential.
+
+    A process that can import the private ``_issue_seal`` can still mint a seal
+    in-process; that residual limitation is documented in the module docstring.
+    Deep copies and pickles drop the seal (the record becomes untrusted); the
+    seal is not a cross-process or persistence credential.
     """
 
-    __slots__ = ()
+    __slots__ = ("_digest",)
+
+    def __init__(self, digest: bytes) -> None:
+        self._digest = digest
 
     def __repr__(self) -> str:  # pragma: no cover - defensive readability
-        return "<SteelSpec verified-authority token>"
+        return "<SteelSpec authority seal>"
+
+    def __reduce__(self):  # deepcopy / pickle lose the seal on purpose
+        return (_no_seal, ())
 
 
-#: The single trusted-authority token.  Never export this in ``__all__``.
-_VERIFIED_AUTHORITY_TOKEN = _VerifiedAuthorityToken()
+def _value_part(value: Any) -> tuple[str, str]:
+    return (type(value).__qualname__, repr(value))
+
+
+def _seal_digest(kind: str, parts: tuple[Any, ...]) -> bytes:
+    payload = repr((kind,) + tuple(parts)).encode("utf-8")
+    return hmac.new(_SEAL_KEY, payload, hashlib.sha256).digest()
+
+
+def _issue_seal(kind: str, parts: tuple[Any, ...]) -> _AuthoritySeal:
+    """Issue a seal for ``parts``.  Private: only the trusted path may call this."""
+    return _AuthoritySeal(_seal_digest(kind, parts))
+
+
+def _seal_is_valid(seal: object, kind: str, parts: tuple[Any, ...]) -> bool:
+    if not isinstance(seal, _AuthoritySeal):
+        return False
+    return hmac.compare_digest(seal._digest, _seal_digest(kind, parts))
+
+
+_CONFIRMATION_SEAL_KIND = "confirmation-record"
 
 
 class EvidenceRuleViolation(ValueError):
@@ -292,10 +336,19 @@ class ConfirmationRecord:
                     "CONFIRMATION_AUTHORITY_BASIS_REQUIRED",
                     "a verified confirmation needs an authority basis.")
 
+    def _content_parts(self) -> tuple[Any, ...]:
+        return (
+            self.field, _value_part(self.value), self.confirmed_by, self.role,
+            self.confirmed_on, self.source_reference, self.project_id,
+            self.entity_id, self.authority_reference, self.authority_verified,
+            self.authority_basis, self.identity_status, self.note)
+
     @property
     def authority_trusted(self) -> bool:
-        """True only when the private verifier-issued token is attached."""
-        return self._authority_token is _VERIFIED_AUTHORITY_TOKEN
+        """True only when a seal issued for exactly this content is attached."""
+        return _seal_is_valid(
+            self._authority_token, _CONFIRMATION_SEAL_KIND,
+            self._content_parts())
 
     @property
     def invalid_reasons(self) -> tuple[str, ...]:
@@ -357,6 +410,14 @@ class ConfirmationRecord:
             "valid": self.valid,
             "invalid_reasons": list(self.invalid_reasons),
         }
+
+
+def _seal_confirmation(record: "ConfirmationRecord") -> "ConfirmationRecord":
+    """Return ``record`` carrying a seal for its exact content (trusted path only)."""
+    return dataclasses.replace(
+        record,
+        _authority_token=_issue_seal(
+            _CONFIRMATION_SEAL_KIND, record._content_parts()))
 
 
 @dataclasses.dataclass(frozen=True)

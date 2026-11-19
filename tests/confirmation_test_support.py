@@ -1,7 +1,7 @@
 """Test-only synthetic authority helpers for M2.0.1 confirmation tests.
 
 This module lives under ``tests/`` and is never imported by application code.
-It imports the module-private authority token solely so tests can exercise a
+It imports the module-private seal helpers solely so tests can exercise a
 *valid* confirmation through an explicitly synthetic path.  Production code
 must use ``app.cad_engine.human_decision.confirmation_from_decision()``; a
 hand-built ``ConfirmationRecord`` or ``ProjectRoleVerification`` stays invalid.
@@ -14,9 +14,12 @@ from typing import Any
 
 from app.cad_engine.evidence_vocabulary import (
     ConfirmationRecord,
-    _VERIFIED_AUTHORITY_TOKEN,
+    _seal_confirmation,
 )
-from app.cad_engine.human_decision import ProjectRoleVerification
+from app.cad_engine.human_decision import (
+    ProjectRoleVerification,
+    _seal_verification,
+)
 
 __all__ = [
     "synthetic_confirmation",
@@ -40,10 +43,14 @@ def synthetic_confirmation(**overrides: Any) -> ConfirmationRecord:
         authority_basis="SYNTHETIC_TEST_PROJECT_ROLE_VERIFICATION",
         identity_status="AUTHENTICATED_WORKSPACE_MEMBER",
         note="SYNTHETIC_TEST_FIXTURE — not a real authority record",
-        _authority_token=_VERIFIED_AUTHORITY_TOKEN,
     )
+    seal = overrides.pop("_authority_token", "SEAL")
     values.update(overrides)
-    return ConfirmationRecord(**values)
+    record = ConfirmationRecord(**values)
+    if seal is None:
+        return record
+    # Sealed for exactly this content; editing any field afterwards un-trusts it.
+    return _seal_confirmation(record)
 
 
 def trusted_project_role_verification(
@@ -58,9 +65,10 @@ def trusted_project_role_verification(
         authority_reference="SYNTHETIC-TEST-ROLE-1",
         verification_basis="SYNTHETIC_TEST_PROJECT_ROLE_VERIFICATION",
         blocking_reasons=(),
-        authority_token=_VERIFIED_AUTHORITY_TOKEN,
     )
+    seal = overrides.pop("authority_token", "SEAL")
     values.update(overrides)
-    if not values.get("verified"):
-        values["authority_token"] = None
-    return ProjectRoleVerification(**values)
+    verification = ProjectRoleVerification(**values)
+    if not values.get("verified") or seal is None:
+        return verification
+    return _seal_verification(verification)

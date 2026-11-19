@@ -288,6 +288,11 @@ def _part_field_status(part: Any, field: str) -> tuple[str, str | None]:
         if source_status is not None else None)
     if translated is not None:
         return translated, source_status
+    if source_status is not None:
+        # M2 re-audit F2: a supplied evidence status the vocabulary cannot read
+        # (OBSERVED, CONFIRMED, ASSUMED, CANDIDATE, anything else) must never be
+        # rescued into FACT just because the field has a value. Fail closed.
+        return NOT_ESTABLISHED, f"UNRECOGNISED_EVIDENCE_STATUS:{source_status!r}"
     if field == "weld_evidence" and value is None:
         return NOT_ESTABLISHED, "NO_WELD_CALL_OUT_NOT_NO_WELD"
     return status_for_value(value), None
