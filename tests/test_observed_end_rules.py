@@ -89,3 +89,18 @@ def test_draft_table_loads_and_keeps_masonry_open():
     assert entry is not None and entry.deduction_mm == 80.0
     assert "UNCONFIRMED" in entry.source
     assert table.get("BLOCK_WALL") is None  # per detail, never one default number
+
+
+def test_blair_17_nov_answer_is_recorded_and_no_rule_is_confirmed():
+    """Blair said these are not rules: follow the printed detail. Nothing may become reviewed."""
+    assert "printed on the MDS plans" in orr.BLAIR_17_NOV
+    for rule_id, rule in orr.OBSERVED_RULES.items():
+        assert rule["blair_answer"].startswith("Blair 17 Nov 2026"), rule_id
+        assert rule["reviewed"] is False, rule_id
+
+
+def test_blair_19_nov_plans_over_shop_is_recorded():
+    """Shop-derived rules never replace a plan measurement; V1 is labelled a shop observation."""
+    assert "never replaces or overrides the plans" in orr.BLAIR_19_NOV
+    assert "SHOP OBSERVATION ONLY" in orr.OBSERVED_RULES["V1_BOLTED_WEB_SETBACK"]["text"]
+    assert "Not a plan value" in orr.OBSERVED_RULES["V1_BOLTED_WEB_SETBACK"]["evidence"]

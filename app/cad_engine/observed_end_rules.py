@@ -5,12 +5,15 @@ the 7/08/19 issue) and the shop set a detailer produced from them (Fabrication S
 Rev 1, 10/09/19).  Comparing the two, beam by beam (project docs
 steelspec-victoria-design-vs-shop-2026-11-12.md, Findings 6 to 10):
 
-* the 1:10 connection details PRINT the bolted end geometry: cut end 40 mm to the bolt line and
-  40 mm more to the supporting member's web, so the supported beam stops 80 mm short of the
-  supporting web.  Applied to the plan geometry this reproduced shop cut lengths to 0 mm (M040)
-  and 10 mm (M036);
+* the shop's bolted beam-to-beam cut lengths fit "supporting web minus 80 mm": applied to the
+  plan geometry this reproduced shop cut lengths to 0 mm (M040) and 10 mm (M036).  CORRECTION,
+  19 Nov 2026: the plan details do NOT print that.  On E-18 (and E-25) the printed 40 | 40 chain
+  runs from the supporting member's flange tip, through the bolt line, to the tip of the web
+  projecting from the cropped flanges, and that tip stops short of the supporting web by a
+  distance the detail does not dimension.  "80 mm short of the web" is a fit to the shop's
+  cut lengths, not a plan value;
 * where the supporting member is a 200UC46 the detailer cut AT the web (zero setback) on both
-  such ends, deviating from the printed 40 + 40;
+  such ends; the plan detail (E-18) leaves its web tip short of the 46's web;
 * masonry seat lengths are per detail, not one number: A-12's detail prints 200 Seating, the
   shop cuts net ~150 per plain seated end and ~170 with a bearing plate; A-16's implied seats
   run 137 to 162 and its details print no seat length.
@@ -29,6 +32,27 @@ The reference span is SUPPORT TO SUPPORT, not the drawn member: the supporting m
 bolted end, the masonry face at a seated end.  Victoria showed the drawn member rectangles follow
 no one convention at junctions (stopping at the near face on A-12, drawn through the support on
 A-16), so drawn footprints are a cross-check, never the measurement basis.
+
+BLAIR'S ANSWER, 17 NOV 2026: THESE ARE NOT RULES
+================================================
+Asked whether 80 mm is his standard setback, whether the 200UC46 cut-at-the-web is what he would
+do, and what seat length he cuts to, Blair Ashton answered that none of it is a rule: the setback
+varies and the product must FOLLOW THE DETAIL PRINTED ON THE MDS PLANS for each connection
+("don't copy" the shop detailer's cut; the plan detail overrides what the shop drew).  A printed
+seat length (E-06 prints 200) is followed; where the plan prints none (E-27, E-08) he will talk it
+through.  So V1 to V3 will not be confirmed as SteelSpec rules.  They stay as OBSERVED evidence of
+what one detailer did.  Nothing here may supply an end
+deduction for production: the value must come from the connection's own printed detail, or the
+end stays unresolved.  See ``BLAIR_17_NOV`` and each rule's ``blair_answer``.
+
+BLAIR'S RULE, 19 NOV 2026: THE PLANS DECIDE, THE SHOP NEVER OVERRIDES
+====================================================================
+"Always go by the architectural and structural steel plans.  Never replace a measurement off the
+Fabrication Solutions drawings.  They will never override the structural and architectural
+plans."  Everything in this module was derived from the shop's cut lengths, so none of it may
+stand in for, or replace, a measurement on the plans.  On E-18 Blair said the beam's end is the
+web (the web tip, flanges cropped back) and that the distance from the web tip to the supporting
+web, which the detail does not dimension, is not worked out but FLAGGED.  See ``BLAIR_19_NOV``.
 """
 from __future__ import annotations
 
@@ -46,26 +70,30 @@ from app.cad_engine.end_connection_deductions import (
 )
 
 __all__ = [
-    "OBSERVED_RULES", "BOLTED_TO_WEB", "MASONRY_SEAT", "SETBACK_BOLTED_MM", "NARROW_SUPPORTS",
+    "OBSERVED_RULES", "BLAIR_17_NOV", "BLAIR_19_NOV", "BOLTED_TO_WEB", "MASONRY_SEAT", "SETBACK_BOLTED_MM", "NARROW_SUPPORTS",
     "ObservedEnd", "end_contribution_mm", "observed_cut_length", "draft_table_mapping",
 ]
 
 #: Rules for fabricator confirmation.  ``reviewed`` stays False until a named person confirms.
 OBSERVED_RULES: Mapping[str, Mapping[str, Any]] = {
     "V1_BOLTED_WEB_SETBACK": {
-        "text": "A beam bolted side-on into another member's web is cut 80 mm short of the "
-                "supporting web (40 cut end to bolt line, 40 bolt line to web).",
-        "evidence": "Printed on Victoria details E-01/E-02/E-04/E-18/E-25 (7/08/19); fab sheets "
-                    "show web holes 40 from the cut end; reproduces M040 to 0 mm and M036 to 10 mm.",
+        "text": "SHOP OBSERVATION ONLY: the shop cut a beam bolted side-on into another member's "
+                "web about 80 mm short of the supporting web.  The plan details do not print "
+                "this (their 40 | 40 chain starts at the supporting flange tip).",
+        "evidence": "Fits the shop cut lengths on Victoria (M040 to 0 mm, M036 to 10 mm); fab "
+                    "sheets show web holes 40 from the cut end.  Not a plan value (19 Nov 2026).",
         "checklist": "Blair checklist Part F question 1",
+        "blair_answer": "Blair 17 Nov 2026: not a rule; it varies, always follow the detail printed on the plans for each connection.",
         "reviewed": False,
     },
     "V2_NARROW_SUPPORT_WEB_CUT": {
         "text": "Where the supporting member is a 200UC46, the supported beam is cut AT the "
                 "supporting web (zero setback), not 80 mm short.",
         "evidence": "Observed on both such ends on Victoria (M022's E-18 end, M044's E-21 end, "
-                    "each within 2 mm of the web) although the printed detail still shows 40 + 40.",
+                    "each within 2 mm of the web).  E-18 itself leaves the web tip short of the 46's "
+                    "web by an undimensioned distance.",
         "checklist": "Blair checklist Part F question 5",
+        "blair_answer": "Blair 17 Nov 2026: do not copy the shop's cut; follow the plan detail.",
         "reviewed": False,
     },
     "V3_MASONRY_SEAT_PER_DETAIL": {
@@ -74,9 +102,18 @@ OBSERVED_RULES: Mapping[str, Mapping[str, Any]] = {
                 "plate); A-16 prints none (implied 137 to 162).",
         "evidence": "Victoria Findings 8 to 10.",
         "checklist": "Blair checklist Part F question 2",
+        "blair_answer": "Blair 17 Nov 2026: follow the seat printed on the plan detail (E-06 prints 200); where none is printed (E-27, E-08) he will talk it through.",
         "reviewed": False,
     },
 }
+
+#: Blair's rule, relayed by Chad Sunde, 19 Nov 2026.  Shop drawings are never a measurement source.
+BLAIR_19_NOV = ("Always go by the architectural and structural steel plans; a measurement off the "
+                "Fabrication Solutions drawings never replaces or overrides the plans.")
+
+#: Blair's position, relayed by Chad Sunde, 17 Nov 2026.  The observed rules are evidence only.
+BLAIR_17_NOV = ("End geometry is not a SteelSpec rule: follow the detail printed on the MDS plans "
+                "for each connection, never the shop detailer's cut.")
 
 BOLTED_TO_WEB = "BOLTED_TO_WEB"
 MASONRY_SEAT = "MASONRY_SEAT"
