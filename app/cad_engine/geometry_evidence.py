@@ -52,6 +52,8 @@ from app.cad_engine.evidence_vocabulary import (
     ConfirmationRecord,
     ConfirmationRefused,
     EvidenceDisposition,
+    is_valid_assumption,
+    is_valid_confirmation,
     legacy_to_user_facing,
 )
 
@@ -267,12 +269,21 @@ class GeometryField:
                     f"{self.status}_WITHOUT_REASON",
                     f"{self.entity_id}.{self.field} must state its limitation")
 
+        # A confirmation slot holds a ConfirmationRecord and nothing else: another
+        # record type with a ``valid`` attribute is a different kind of authority.
+        if (self.confirmation is not None
+                and not isinstance(self.confirmation, ConfirmationRecord)):
+            raise ConfirmationRefused(
+                "CONFIRMATION_NOT_A_RECORD",
+                f"{self.entity_id}.{self.field}: a confirmation must be a "
+                f"ConfirmationRecord, not {type(self.confirmation).__name__}.")
+
         # M2.0.1 — a valid confirmation is bound to exactly one project, entity,
         # field and value.  This check lives in __post_init__ so direct
         # construction, dataclasses.replace() and with_confirmation() all fail
         # closed.  An invalid confirmation is retained only so the field can
         # report UNRESOLVED; it never reports CONFIRMED.
-        if self.confirmation is not None and self.confirmation.valid:
+        if is_valid_confirmation(self.confirmation):
             if not _text(self.project_id):
                 raise ConfirmationRefused(
                     "CONFIRMATION_PROJECT_REQUIRED",
@@ -336,8 +347,8 @@ class GeometryField:
     @property
     def confirmed(self) -> bool:
         """True only for a legacy FACT with a valid named-person confirmation."""
-        return (self.status == FACT and self.confirmation is not None
-                and self.confirmation.valid)
+        return (self.status == FACT
+                and is_valid_confirmation(self.confirmation))
 
     @property
     def observed(self) -> bool:
@@ -414,7 +425,7 @@ def fact_field(
     never automatically ``CONFIRMED``.  A valid confirmation must match the
     field, value, project and entity exactly.
     """
-    if confirmation is not None and confirmation.valid:
+    if is_valid_confirmation(confirmation):
         if confirmation.field != field:
             raise ConfirmationRefused(
                 "CONFIRMATION_FIELD_MISMATCH",
@@ -477,7 +488,7 @@ def assumed_field(
     project_id: str | None = None,
 ) -> GeometryField:
     """A rule-backed assumption, carrying its rule ID, citation and flag."""
-    if not assumption.valid:
+    if not is_valid_assumption(assumption):
         raise GeometryRefused(
             "ASSUMPTION_INCOMPLETE",
             "an assumption needs a rule ID, source citation and drawing flag")

@@ -91,6 +91,11 @@ __all__ = [
     "PROMOTION_FABRICATOR_DECISION",
     "PROMOTION_BLOCKED_CONFLICT",
     "PROMOTION_BLOCKED_PREFIX",
+    "is_valid_confirmation",
+    "is_valid_assumption",
+    "EVIDENCE_STATUS_NAMESPACE",
+    "qualified_evidence_status",
+    "parse_qualified_evidence_status",
 ]
 
 #: The five user-facing statuses are defined once in
@@ -537,7 +542,7 @@ class EvidenceDisposition:
     def __post_init__(self) -> None:
         validate_user_facing_status(self.status)
         if self.status == CONFIRMED:
-            if self.confirmation is None or not self.confirmation.valid:
+            if not is_valid_confirmation(self.confirmation):
                 raise ConfirmationRefused(
                     "CONFIRMED_WITHOUT_VALID_RECORD",
                     "CONFIRMED requires a valid confirmation record.")
@@ -546,7 +551,7 @@ class EvidenceDisposition:
                     "CONFIRMED_CANNOT_BE_BLOCKED",
                     "a confirmed value cannot also be blocked.")
         if self.status == ASSUMED:
-            if self.assumption is None or not self.assumption.valid:
+            if not is_valid_assumption(self.assumption):
                 raise EvidenceRuleViolation(
                     "ASSUMED_WITHOUT_RULE",
                     "ASSUMED requires a rule ID, source citation and drawing flag.")
@@ -563,6 +568,47 @@ class EvidenceDisposition:
             "assumption": (
                 self.assumption.as_mapping() if self.assumption else None),
         }
+
+
+def is_valid_confirmation(record: Any) -> bool:
+    """True only for a real, trusted :class:`ConfirmationRecord`.
+
+    Any other object is refused, however it describes itself.  A different record
+    type that happens to expose a ``valid`` attribute (an engineer-approval
+    ``AuthoritySupport``, a reviewer's identity-match decision, a duck-typed
+    stand-in) is a different kind of authority and must not produce ``CONFIRMED``.
+    """
+    return isinstance(record, ConfirmationRecord) and record.valid
+
+
+def is_valid_assumption(record: Any) -> bool:
+    """True only for a real, complete :class:`Assumption` (same reasoning)."""
+    return isinstance(record, Assumption) and record.valid
+
+
+#: Namespace for an evidence status that leaves its own layer as text (stored,
+#: logged or sent).  The five bare words are layer-local labels: other modules use
+#: ``CONFIRMED`` for "a reviewer accepted this match" or "a library rule row is
+#: confirmed", and ``OBSERVED`` for "read from the drawing".  A qualified status is
+#: a LABEL, never a credential: ``CONFIRMED`` still needs a valid sealed
+#: :class:`ConfirmationRecord`, and ``legacy_to_user_facing`` does not accept a
+#: qualified string as an input status.
+EVIDENCE_STATUS_NAMESPACE = "evidence.v1"
+
+
+def qualified_evidence_status(status: Any) -> str:
+    """``"evidence.v1:CONFIRMED"`` for one of the five statuses; refuses anything else."""
+    return f"{EVIDENCE_STATUS_NAMESPACE}:{validate_user_facing_status(status)}"
+
+
+def parse_qualified_evidence_status(text: Any) -> str:
+    """Return the bare status from a qualified one; a bare or foreign string is refused."""
+    prefix = f"{EVIDENCE_STATUS_NAMESPACE}:"
+    if not isinstance(text, str) or not text.startswith(prefix):
+        raise ValueError(
+            f"an evidence status must be written {prefix}<STATUS> (got {text!r}); "
+            "a bare status belongs to whichever module wrote it.")
+    return validate_user_facing_status(text[len(prefix):])
 
 
 def validate_user_facing_status(value: Any) -> str:
@@ -607,7 +653,7 @@ def legacy_to_user_facing(
     status = str(legacy_status or "").upper()
 
     if status == CONFIRMED:
-        if confirmation is not None and confirmation.valid:
+        if is_valid_confirmation(confirmation):
             return _disposition(CONFIRMED, status, confirmation=confirmation,
                                 reason=reason or "CONFIRMED_BY_NAMED_PERSON")
         return _disposition(
@@ -627,7 +673,7 @@ def legacy_to_user_facing(
                             reason=reason or "OBSERVED_FROM_SOURCE")
 
     if status == ASSUMED:
-        if assumption is not None and assumption.valid:
+        if is_valid_assumption(assumption):
             return _disposition(ASSUMED, status, assumption=assumption,
                                 requires_approval=True,
                                 reason=reason or "ASSUMED_RULE_APPLIED")
@@ -637,7 +683,7 @@ def legacy_to_user_facing(
 
     if status == FACT:
         if confirmation is not None:
-            if confirmation.valid:
+            if is_valid_confirmation(confirmation):
                 # A confirmed value still needs the legacy field value to be
                 # explicitly present; omission is missing, never implied.
                 if value_present is not True:
@@ -673,7 +719,7 @@ def legacy_to_user_facing(
                             reason=reason or "DERIVED_WITH_TRACEABLE_METHOD")
 
     if status == INFERENCE:
-        if assumption is not None and assumption.valid:
+        if is_valid_assumption(assumption):
             return _disposition(ASSUMED, status, assumption=assumption,
                                 requires_approval=True,
                                 reason=reason or "RULE_BACKED_INFERENCE")
@@ -740,7 +786,7 @@ def promotion_to_user_facing(
 
     if status == PROMOTION_PROMOTED_FACT:
         claim_value = getattr(claim, "value", None) if claim is not None else None
-        if confirmation is not None and confirmation.valid:
+        if is_valid_confirmation(confirmation):
             if claim is None:
                 return _disposition(
                     UNRESOLVED, status, blocked=True,
@@ -794,7 +840,7 @@ def promotion_to_user_facing(
                 reason="CANDIDATE_WITHOUT_SOURCE")
         # Approval-required sources keep their approval requirement.
         if source_status in _CANDIDATE_APPROVAL_STATUSES:
-            if assumption is not None and assumption.valid:
+            if is_valid_assumption(assumption):
                 return _disposition(
                     ASSUMED, status, assumption=assumption,
                     requires_approval=True,
@@ -804,7 +850,7 @@ def promotion_to_user_facing(
                 reason="REQUIRES_APPROVAL_WITHOUT_RULE")
         # An assumption is ASSUMED only with a valid rule/citation/flag record.
         if source_status in _CANDIDATE_ASSUMPTION_STATUSES:
-            if assumption is not None and assumption.valid:
+            if is_valid_assumption(assumption):
                 return _disposition(
                     ASSUMED, status, assumption=assumption,
                     requires_approval=True,
@@ -844,7 +890,7 @@ def promotion_to_user_facing(
             UNRESOLVED, status, blocked=True,
             reason="PROMOTION_CANDIDATE_STATUS_UNRECOGNISED")
     if status == PROMOTION_REQUIRES_APPROVAL:
-        if assumption is not None and assumption.valid:
+        if is_valid_assumption(assumption):
             return _disposition(
                 ASSUMED, status, assumption=assumption, requires_approval=True,
                 reason="REQUIRES_APPROVAL_WITH_RULE")
