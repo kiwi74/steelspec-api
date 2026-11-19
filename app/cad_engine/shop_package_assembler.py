@@ -44,10 +44,17 @@ __all__ = [
     "package_status",
     "assemble_package",
     "REGISTER_ROWS_PER_PAGE",
+    "REGISTER_ROWS_PER_PAGE_WITH_IDENTITY",
+    "APPROVAL_NOT_APPROVED",
+    "identity_problems",
     "issues_for_summary",
 ]
 
 REGISTER_ROWS_PER_PAGE = 26
+#: The register with identity and cross-reference columns wraps more text per row.
+REGISTER_ROWS_PER_PAGE_WITH_IDENTITY = 14
+#: The only approval status a sheet may carry until M2.5 adds structured approval records.
+APPROVAL_NOT_APPROVED = "NOT APPROVED"
 _MAX_RULE_LINES = 12
 _MAX_QUESTION_LINES = 16
 
@@ -67,6 +74,98 @@ class PackageSheet:
     ready: bool = False
     revision: str = "A"
     status_note: str = ""
+    # --- M2.1 identity and cross-references (all optional; a sheet that sets none of them is
+    # --- registered and rendered exactly as before).
+    #: The canonical number (scheme PROPOSED, NOT APPROVED: see ``drawing_identity``).
+    canonical_id: str = ""
+    #: Every other number this drawing has been known by.
+    legacy_aliases: tuple[str, ...] = ()
+    #: Drawing numbers (canonical or alias) of related sheets, by kind.
+    member_drawings: tuple[str, ...] = ()
+    part_drawings: tuple[str, ...] = ()
+    assembly_drawings: tuple[str, ...] = ()
+    connection_drawings: tuple[str, ...] = ()
+    #: The design detail this drawing comes from, as the caller states it (for example ``E-06``).
+    source_detail: str = ""
+    #: Only ``NOT APPROVED`` is accepted until approval records exist (M2.5).
+    approval_status: str = APPROVAL_NOT_APPROVED
+    #: Earlier revisions of this drawing, newest last; the revision is never part of the number.
+    revision_history: tuple[str, ...] = ()
+
+
+def _uses_identity(sheets: Sequence[PackageSheet]) -> bool:
+    return any(
+        sheet.canonical_id or sheet.legacy_aliases or sheet.member_drawings
+        or sheet.part_drawings or sheet.assembly_drawings or sheet.connection_drawings
+        or sheet.source_detail or sheet.revision_history
+        for sheet in sheets)
+
+
+def _rows_per_register_page(sheets: Sequence[PackageSheet]) -> int:
+    return (REGISTER_ROWS_PER_PAGE_WITH_IDENTITY if _uses_identity(sheets)
+            else REGISTER_ROWS_PER_PAGE)
+
+
+def _refers_to(sheet: PackageSheet) -> str:
+    groups = (("MEMBER", sheet.member_drawings), ("PART", sheet.part_drawings),
+              ("ASSEMBLY", sheet.assembly_drawings),
+              ("CONNECTION", sheet.connection_drawings))
+    parts = [f"{kind}: {', '.join(numbers)}" for kind, numbers in groups if numbers]
+    return "; ".join(parts) if parts else "NONE RECORDED"
+
+
+def identity_problems(sheets: Sequence[PackageSheet]) -> list[str]:
+    """Everything wrong with the identities and cross-references on ``sheets`` (empty when sound).
+
+    Checked only for sheets that use the M2.1 fields.  A broken reference is a problem, never
+    dropped: a reader following it would arrive nowhere.
+    """
+    problems: list[str] = []
+    for sheet in sheets:
+        if sheet.approval_status != APPROVAL_NOT_APPROVED:
+            problems.append(
+                f"{sheet.drawing_number}: approval status {sheet.approval_status!r} is not "
+                f"accepted: only {APPROVAL_NOT_APPROVED!r} until approval records exist")
+    if not _uses_identity(sheets):
+        return problems
+    owner: dict[str, str] = {}
+
+    def claim(name: str, who: str) -> None:
+        if name in owner and owner[name] != who:
+            problems.append(f"{name!r} is claimed by both {owner[name]} and {who}")
+        owner.setdefault(name, who)
+
+    for sheet in sheets:
+        who = sheet.drawing_number
+        names = [sheet.drawing_number]
+        if sheet.canonical_id:
+            names.append(sheet.canonical_id)
+        names.extend(sheet.legacy_aliases)
+        for name in names:
+            if not str(name).strip():
+                problems.append(f"{who}: a blank drawing number or alias")
+            else:
+                claim(str(name).strip(), who)
+        if sheet.canonical_id and sheet.drawing_number not in (
+                sheet.canonical_id, *sheet.legacy_aliases):
+            problems.append(
+                f"{who}: the number shown is neither its canonical number "
+                f"{sheet.canonical_id} nor one of its aliases")
+    for sheet in sheets:
+        for kind, numbers in (
+                ("member", sheet.member_drawings), ("part", sheet.part_drawings),
+                ("assembly", sheet.assembly_drawings),
+                ("connection", sheet.connection_drawings)):
+            for number in numbers:
+                name = str(number).strip()
+                if name not in owner:
+                    problems.append(
+                        f"{sheet.drawing_number}: {kind} reference {name!r} matches no drawing "
+                        f"in the package")
+                elif owner[name] == sheet.drawing_number:
+                    problems.append(
+                        f"{sheet.drawing_number}: {kind} reference {name!r} points at itself")
+    return problems
 
 
 def package_status(sheets: Sequence[PackageSheet]) -> str:
@@ -130,7 +229,9 @@ def _front_matter(
     front_pages: int, total_pages: int,
     standing_notes: Sequence[Mapping[str, str]] = (), shop: str = "",
 ) -> None:
-    register_pages = max(1, math.ceil(len(sheets) / REGISTER_ROWS_PER_PAGE))
+    rows_per_page = _rows_per_register_page(sheets)
+    with_identity = _uses_identity(sheets)
+    register_pages = max(1, math.ceil(len(sheets) / rows_per_page))
     cv = _Canvas(path)
     cv.c.setTitle(f"SteelSpec shop drawing package {package_id}")
     # --- cover sheet
@@ -174,8 +275,8 @@ def _front_matter(
         cv.text(14, 143 - i * 5, f"{i + 1}. {line}", size=7.5)
     cv.c.showPage()
     # --- drawing register
-    chunks = [list(sheets[i:i + REGISTER_ROWS_PER_PAGE])
-              for i in range(0, len(sheets), REGISTER_ROWS_PER_PAGE)] or [[]]
+    chunks = [list(sheets[i:i + rows_per_page])
+              for i in range(0, len(sheets), rows_per_page)] or [[]]
     for n, chunk in enumerate(chunks, start=1):
         zones = draw_sheet_frame(cv, _front_metadata(
             number="SS-REG-001", title="DRAWING REGISTER", sheet_no=1 + n, sheet_class="REGISTER",
@@ -187,13 +288,31 @@ def _front_matter(
             first = page_starts[index]
             last = first + _page_count(sheet) - 1
             pages = f"{first}" if first == last else f"{first}-{last}"
-            rows.append((sheet.drawing_number, sheet.title, sheet.revision, pages,
-                         "FOR ENGINEER APPROVAL" if sheet.ready else "NOT FOR FABRICATION",
-                         sheet.status_note))
-        _table(cv, 14, zones.tables[3], (34, 150, 14, 24, 52, 116),
-               ("DRAWING", "TITLE", "REV", "PACKAGE PAGES", "STATUS", "NOTE"), rows,
-               title=f"{project_id}", size=6.4, line_mm=2.8,
-               bottom=zones.title_block[3] + 10.0)
+            status = "FOR ENGINEER APPROVAL" if sheet.ready else "NOT FOR FABRICATION"
+            if with_identity:
+                note = "; ".join(part for part in (
+                    sheet.status_note,
+                    f"SOURCE DETAIL {sheet.source_detail}" if sheet.source_detail else "",
+                    ("EARLIER REVISIONS " + ", ".join(sheet.revision_history))
+                    if sheet.revision_history else "") if part)
+                rows.append((
+                    sheet.drawing_number, sheet.canonical_id or "NOT ASSIGNED", sheet.title,
+                    sheet.revision, pages, status, sheet.approval_status, _refers_to(sheet),
+                    note))
+            else:
+                rows.append((sheet.drawing_number, sheet.title, sheet.revision, pages,
+                             status, sheet.status_note))
+        if with_identity:
+            _table(cv, 14, zones.tables[3], (32, 28, 96, 11, 20, 40, 30, 70, 63),
+                   ("DRAWING", "CANONICAL ID (PROPOSED)", "TITLE", "REV", "PACKAGE PAGES",
+                    "STATUS", "APPROVAL", "REFERS TO", "NOTE"), rows,
+                   title=f"{project_id}", size=6.0, line_mm=2.8,
+                   bottom=zones.title_block[3] + 10.0)
+        else:
+            _table(cv, 14, zones.tables[3], (34, 150, 14, 24, 52, 116),
+                   ("DRAWING", "TITLE", "REV", "PACKAGE PAGES", "STATUS", "NOTE"), rows,
+                   title=f"{project_id}", size=6.4, line_mm=2.8,
+                   bottom=zones.title_block[3] + 10.0)
         cv.c.showPage()
     # --- assumptions and open questions
     sheet_no = 2 + register_pages
@@ -275,8 +394,12 @@ def assemble_package(
     numbers = [s.drawing_number for s in sheets]
     if len(set(numbers)) != len(numbers):
         raise PackageError("drawing numbers must be unique within a package")
+    problems = identity_problems(sheets)
+    if problems:
+        raise PackageError("drawing identities or cross-references are broken: "
+                           + "; ".join(problems))
     counts = [_page_count(s) for s in sheets]
-    register_pages = max(1, math.ceil(len(sheets) / REGISTER_ROWS_PER_PAGE))
+    register_pages = max(1, math.ceil(len(sheets) / _rows_per_register_page(sheets)))
     front_pages = 2 + register_pages + (1 if standing_notes else 0)
     starts, cursor = [], front_pages + 1
     for count in counts:

@@ -82,6 +82,7 @@ __all__ = [
     "DRAWING_CLASS_PART_CANDIDATE",
     "DRAWING_CLASS_CONNECTION",
     "DRAWING_CLASSES",
+    "EVIDENCE_ONLY_RENDERERS",
     "ConnectionDrawingModel",
     "build_connection_drawing_model",
     "connection_category",
@@ -121,6 +122,18 @@ DRAWING_CLASSES = (
     DRAWING_CLASS_PART, DRAWING_CLASS_MEMBER,
     DRAWING_CLASS_ASSEMBLY, DRAWING_CLASS_PART_CANDIDATE,
     DRAWING_CLASS_CONNECTION)
+
+#: M2.1 (task M2-T1.1): these entry points draw sheets for EVIDENCE review.  They are not the
+#: production route (that is ``scripts/run_package_pipeline.py`` and the ``shop_*`` renderers), so
+#: nothing they draw is counted as a production drawing.  The model builders and QA objects in this
+#: module are shared with the production route and are not evidence-only.  Nothing is deleted.
+EVIDENCE_ONLY_RENDERERS = (
+    "render_part_drawing",
+    "render_member_drawing",
+    "render_assembly_drawing",
+    "render_connection_drawing",
+    "generate_drawing_package",
+)
 
 QA_SEVERITY_CRITICAL = "CRITICAL"
 QA_SEVERITY_BLOCKING = "BLOCKING"

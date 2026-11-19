@@ -27,12 +27,19 @@ so the package does too.  --extra-sheet PDFs are included as they are and are ne
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import json
 from collections import Counter
 from pathlib import Path
 
 from app.cad_engine.detailer_practice import RULES
+from app.cad_engine.drawing_identity import (
+    SCHEME_STATUS as IDENTITY_SCHEME_STATUS,
+    IdentityRegister,
+    class_for_legacy_number,
+)
+from app.cad_engine.drawing_production_engine import EVIDENCE_ONLY_RENDERERS
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
 from app.cad_engine.connection_corrections import apply_corrections
@@ -49,6 +56,17 @@ from scripts.build_member_run_sheets import run as build_runs
 from scripts.ingest_review_answers import run as ingest
 
 SCHEDULE_NUMBER = "SS-SCH-M-002"
+
+#: M2.1 (task M2-T1.1): the one documented production route.  The M2 plan recommends this route
+#: and Chad has not yet confirmed it as a decision, so the status says so.  The drawing-production
+#: renderers named below stay as evidence-only code; nothing is deleted, and this pipeline never
+#: calls them (``tests/test_production_path.py`` checks that).
+PRODUCTION_PATH = {
+    "decision_status": "RECOMMENDED_BY_M2_PLAN_NOT_CONFIRMED_BY_CHAD",
+    "route": "scripts/run_package_pipeline.py",
+    "sheet_renderers": "the shop_* renderers, member_run_sheets and bolt_list",
+    "evidence_only_renderers": EVIDENCE_ONLY_RENDERERS,
+}
 
 
 def _parse_extra(text: str) -> PackageSheet:
@@ -67,6 +85,34 @@ def _load_factory(spec: str):
     return getattr(importlib.import_module(module), name)
 
 
+def _with_canonical_ids(sheets: list[PackageSheet], path: Path) -> tuple[list[PackageSheet], dict]:
+    """M2.1 (opt-in): give each sheet its canonical number and keep its own number as an alias.
+
+    The scheme is PROPOSED and NOT APPROVED, so this runs only when ``--identity-register`` is
+    given, and the number each sheet shows does not change.  The register file is read if it
+    exists (numbers already assigned are kept) and written back.  A sheet whose number has no
+    known class is listed as unassigned, never guessed.  No cross-references are created here:
+    nothing in the pipeline's inputs says which sheet refers to which.
+    """
+    register = (IdentityRegister.from_mapping(json.loads(path.read_text()))
+                if path.exists() else IdentityRegister())
+    out: list[PackageSheet] = []
+    unassigned: list[str] = []
+    for sheet in sheets:
+        class_code = class_for_legacy_number(sheet.drawing_number)
+        if class_code is None:
+            unassigned.append(sheet.drawing_number)
+            out.append(sheet)
+            continue
+        identity = register.assign(class_code, sheet.drawing_number, [sheet.drawing_number])
+        out.append(dataclasses.replace(
+            sheet, canonical_id=identity.canonical_id,
+            legacy_aliases=tuple(dict.fromkeys((sheet.drawing_number, *identity.legacy_aliases)))))
+    path.write_text(json.dumps(register.to_mapping(), indent=1, ensure_ascii=False))
+    return out, {"scheme_status": IDENTITY_SCHEME_STATUS, "register_file": str(path),
+                 "assigned": len(sheets) - len(unassigned), "unassigned": unassigned}
+
+
 def run_pipeline(
     register: dict, classification: dict, out_dir: Path, *, project_id: str, package_id: str,
     issue_date: datetime.date, answers: dict | list | None = None, fabricators: list[str] | None = None,
@@ -75,6 +121,7 @@ def run_pipeline(
     shop: str | None = None, library_store: Path | None = None,
     design_package: object | None = None, connection_corrections: list | None = None,
     slopes: dict | None = None, register_overlay: dict | None = None,
+    identity_register: Path | None = None,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -215,6 +262,8 @@ def run_pipeline(
     rules = [dict(rule.as_mapping(), uses="—") for rule in RULES.values()]
     notes = (standing_notes(load_store(library_store), shop) if shop and library_store else [])
     questions = issues_for_summary(issues_json)
+    if identity_register is not None:
+        sheets, report["identities"] = _with_canonical_ids(sheets, Path(identity_register))
     package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
                                issue_date=issue_date, rules_used=rules, questions=questions,
                                standing_notes=notes, shop=shop or "")
@@ -257,6 +306,9 @@ def main() -> None:
                         "members for the register (see app/cad_engine/register_overlay.py)")
     parser.add_argument("--slopes", help='JSON {"slopes": {run: {...}}}: runs that rake or cross an apex '
                         "(see app/cad_engine/run_slope.py); a pitch is used only when printed or confirmed")
+    parser.add_argument("--identity-register", help="PROPOSED, NOT APPROVED: JSON file of canonical drawing "
+                        "numbers (read if present, written back). Adds a canonical-number column to the register; "
+                        "each sheet keeps the number it shows today as an alias (see app/cad_engine/drawing_identity.py)")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -282,7 +334,8 @@ def main() -> None:
         design_package=_load_factory(a.design_package)() if a.design_package else None,
         connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None),
         slopes=load(a.slopes)["slopes"] if a.slopes else None,
-        register_overlay=load(a.register_overlay) if a.register_overlay else None)
+        register_overlay=load(a.register_overlay) if a.register_overlay else None,
+        identity_register=Path(a.identity_register) if a.identity_register else None)
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")
