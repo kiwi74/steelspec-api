@@ -128,8 +128,14 @@ def render_shop_member_sheet(
     section_resolution: Any = None,
     ends: Mapping[str, Any] | None = None,
     end_bolts: Sequence[Mapping[str, str]] = (),
+    provenance_rows: Sequence[Sequence[str]] = (),
+    mark_text: str = "",
 ) -> Path:
     """Render ``model`` (a member drawing model) as a shop-style A3 sheet.
+
+    ``provenance_rows`` (optional, M2.2) adds TABLE F, where each member value came from; ``mark_text``
+    (optional) replaces the standing "FABRICATION MARK NOT ASSIGNED" wording.  Without them the sheet is
+    exactly as before.
 
     ``ends`` (optional) adds TABLE D, the two ends and the cut-length arithmetic, and S / E tags on the
     elevation.  It is ``{"start": {...}, "end": {...}, "grid_length_mm", "cut_length_mm", "arithmetic",
@@ -313,11 +319,19 @@ def render_shop_member_sheet(
                    size=5.6, line_mm=2.6,
                    bottom=table_bottom)
 
+    if provenance_rows:
+        y -= 5
+        y = _table(cv, tx, y, (22, 50, 34, 72), ("PROPERTY", "VALUE", "PROVENANCE", "SOURCE / FLAG"),
+                   [tuple(str(c) for c in row) for row in provenance_rows],
+                   title="TABLE F — WHERE EACH MEMBER VALUE CAME FROM (NOTHING HERE IS FACT)",
+                   size=5.6, line_mm=2.6,
+                   bottom=table_bottom)
+
     # ------------------------------------------------------------------- notes
     notes = [
         "ALL DIMENSIONS IN MILLIMETRES.",
         f"SOURCE: {'; '.join(model.citations) if model.citations else 'NOT RECORDED'}.",
-        f"DESIGN MARK {model.source_mark}; FABRICATION MARK NOT ASSIGNED; "
+        f"DESIGN MARK {model.source_mark}; {mark_text or 'FABRICATION MARK NOT ASSIGNED'}; "
         f"FINISH: {finish or 'NOT ESTABLISHED'}.",
     ]
     if profile_is_complete(profile):

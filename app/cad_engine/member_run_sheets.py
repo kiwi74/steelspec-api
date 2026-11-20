@@ -35,6 +35,8 @@ from app.cad_engine.end_connection_deductions import (
     cut_length,
 )
 from app.cad_engine.end_type_proposer import section_family
+from app.cad_engine.fabrication_marks import mark_text, resolve_mark
+from app.cad_engine.member_information import length_provenance, property_rows, run_properties
 from app.cad_engine.section_designation_practice import resolve_section_designation
 from app.cad_engine.shop_member_sheet import profile_is_complete, render_shop_member_sheet
 
@@ -62,6 +64,10 @@ class RunSheet:
     #: the end-view profile used (None = not resolved) and how the designation was read
     profile: Mapping[str, Any] | None = None
     resolution: Any = None
+    #: M2.2 (opt-in): rows for the provenance table, the mark line and the length provenance
+    provenance_rows: tuple[tuple[str, str, str, str], ...] = ()
+    mark_text: str = ""
+    length_provenance: Any = None
 
 
 def resolve_run_profile(
@@ -115,8 +121,20 @@ def build_run_sheets(
     register: Mapping[str, Any], classification: Mapping[str, Any], table: DeductionTable,
     *, drawing_prefix: str = "SS-MBR", revision: str = "A", bolt_rows: Sequence[Mapping[str, Any]] = (),
     catalogue: Mapping[str, Any] | None = None, practice: Any = None,
+    require_confirmed_deductions: bool = False, member_information: bool = False,
+    mark_policy: Any = None, supplied_marks: Mapping[str, Any] | None = None,
 ) -> tuple[list[RunSheet], list[dict[str, str]]]:
-    """``(sheets, skipped)``: one RunSheet per steel run, and why each other entry got none."""
+    """``(sheets, skipped)``: one RunSheet per steel run, and why each other entry got none.
+
+    M2.2 options, all off by default so existing output is unchanged:
+
+    * ``require_confirmed_deductions``: a deduction no named person has confirmed (name and date) is not
+      used, so the run has no cut length and the sheet says which end type is waiting;
+    * ``member_information``: implies the above, and adds the provenance table (TABLE F) and the mark
+      line to each sheet.  ``mark_policy`` and ``supplied_marks`` feed ``fabrication_marks``; with none
+      given every mark is NOT ASSIGNED.
+    """
+    confirmed_only = require_confirmed_deductions or member_information
     sheets: list[RunSheet] = []
     skipped: list[dict[str, str]] = []
     for entry in register.get("entries", []):
@@ -138,7 +156,8 @@ def build_run_sheets(
         length, length_status = entry.get("scaled_length_mm"), (
             entry.get("status") if entry.get("scaled_length_mm") else STATUS_NOT_ESTABLISHED)
         cut = cut_length(grid_length_mm=length, grid_length_status=str(length_status or ""),
-                         start_type=start["type"], end_type=end["type"], table=table)
+                         start_type=start["type"], end_type=end["type"], table=table,
+                         require_confirmed=confirmed_only)
         if entry.get("length_blocker") and not cut.length_mm:
             # a slope reading withheld the plan length (see run_slope): say that, not "no grid length"
             cut = dataclasses.replace(cut, reason=str(entry["length_blocker"]))
@@ -201,12 +220,21 @@ def build_run_sheets(
             notes.append(f"{label} END: {info['type']} — BASIS {basis}{who}. {info['evidence']}".strip())
         if entry.get("open_question"):
             notes.append(f"OPEN QUESTION ON THE POSITION: {entry['open_question']}")
+        info: dict[str, Any] = {}
+        if member_information:
+            mark_result = resolve_mark(instance, (supplied_marks or {}).get(instance), policy=mark_policy)
+            lengths = length_provenance(cut, str(length_status or ""), table)
+            props = run_properties(
+                section=section, resolution=resolution, length=lengths,
+                mark_status_text=mark_text(mark_result), source=model.citations[0] if model.citations else None)
+            info = {"provenance_rows": tuple(property_rows(props)), "mark_text": mark_text(mark_result),
+                    "length_provenance": lengths}
         sheets.append(RunSheet(
             instance=instance, mark=mark, section=str(section), sheet=str(entry.get("sheet")),
             drawing_number=number, model=model, cut=cut, scaled_length=scaled,
             ends={"start": start, "end": end}, notes=tuple(notes), waiting_on=tuple(waiting),
             end_bolts=end_bolts, profile=profile if profile_is_complete(profile) else None,
-            resolution=resolution))
+            resolution=resolution, **info))
     return sheets, skipped
 
 
@@ -233,5 +261,6 @@ def render_run_sheets(
         paths.append(render_shop_member_sheet(
             run.model, out / f"{run.drawing_number}.pdf", package_id=package_id,
             project_id=project_id, issue_date=issue_date, general_notes=notes, profile=profile,
-            scaled_length=run.scaled_length, section_resolution=resolution, ends=ends, end_bolts=run.end_bolts))
+            scaled_length=run.scaled_length, section_resolution=resolution, ends=ends, end_bolts=run.end_bolts,
+            provenance_rows=run.provenance_rows, mark_text=run.mark_text))
     return paths

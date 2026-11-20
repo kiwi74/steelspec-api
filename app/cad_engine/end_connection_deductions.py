@@ -78,6 +78,18 @@ class DeductionEntry:
     deduction_mm: float
     source: str  # who gave it and when, for example "Blair, review checklist, 9 Nov 2026"
     note: str = ""
+    #: M2.2: who confirmed this deduction and when.  A person's name and a date, nothing more: their
+    #: authority is not verified (``PROJECT_ROLE_AUTHORITY_ESTABLISHED`` is False), so a confirmed
+    #: deduction is "named, authority not verified", never FACT.
+    confirmed_by: str = ""
+    confirmed_on: str = ""
+    rule_id: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        """True only with both a named person and a date (a bare string is not a confirmation)."""
+        return (isinstance(self.confirmed_by, str) and bool(self.confirmed_by.strip())
+                and isinstance(self.confirmed_on, str) and bool(self.confirmed_on.strip()))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,6 +134,11 @@ def _good_number(value: Any) -> bool:
             and math.isfinite(value) and value >= 0)
 
 
+def _clean_text(value: Any) -> str:
+    """Optional text field: only a real string counts, anything else is treated as not given."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def table_from_mapping(raw: Mapping[str, Any]) -> DeductionTable:
     """Build a table from ``{"entries": {END_TYPE: {"deduction_mm": n, "source": s, "note": s}}}``.
 
@@ -146,7 +163,10 @@ def table_from_mapping(raw: Mapping[str, Any]) -> DeductionTable:
         source = item.get("source")
         if not isinstance(source, str) or not source.strip():
             raise DeductionError(f"deduction for {end_type} needs a source (who said so, when)")
-        out[end_type] = DeductionEntry(end_type, float(value), source.strip(), str(item.get("note") or ""))
+        out[end_type] = DeductionEntry(
+            end_type, float(value), source.strip(), str(item.get("note") or ""),
+            _clean_text(item.get("confirmed_by")), _clean_text(item.get("confirmed_on")),
+            _clean_text(item.get("rule_id")))
     return DeductionTable(out)
 
 
@@ -170,9 +190,14 @@ def _fmt(value: float) -> str:
 
 def cut_length(
     *, grid_length_mm: Any, grid_length_status: str, start_type: str, end_type: str,
-    table: DeductionTable,
+    table: DeductionTable, require_confirmed: bool = False,
 ) -> CutLength:
-    """Cut length = grid length minus the deduction at each end, or NOT_ESTABLISHED and why."""
+    """Cut length = grid length minus the deduction at each end, or NOT_ESTABLISHED and why.
+
+    With ``require_confirmed`` (M2.2, opt-in) a deduction that no named person has confirmed (name and
+    date) is not used: the cut length stays NOT_ESTABLISHED and says which end type is waiting.  The
+    default is unchanged so existing callers and outputs are not affected.
+    """
 
     def none(reason: str, sd: float | None = None, ed: float | None = None) -> CutLength:
         return CutLength(None, STATUS_NOT_ESTABLISHED, grid_length_mm if _good_number(grid_length_mm) else None,
@@ -191,6 +216,12 @@ def cut_length(
         names = " AND ".join(dict.fromkeys(waiting))
         return none(f"NO DEDUCTION YET FOR {names}",
                     start.deduction_mm if start else None, end.deduction_mm if end else None)
+    if require_confirmed:
+        unconfirmed = [t for t, e in ((start_type, start), (end_type, end)) if not e.confirmed]
+        if unconfirmed:
+            names = " AND ".join(dict.fromkeys(unconfirmed))
+            return none(f"DEDUCTION FOR {names} NOT CONFIRMED BY A NAMED PERSON",
+                        start.deduction_mm, end.deduction_mm)
     total = start.deduction_mm + end.deduction_mm
     arithmetic = (f"{_fmt(grid_length_mm)} - {_fmt(start.deduction_mm)} ({start_type}) "
                   f"- {_fmt(end.deduction_mm)} ({end_type})")
@@ -208,7 +239,7 @@ def cut_length(
 
 
 def schedule_rows(
-    members: Sequence[Mapping[str, Any]], table: DeductionTable,
+    members: Sequence[Mapping[str, Any]], table: DeductionTable, *, require_confirmed: bool = False,
 ) -> list[dict[str, Any]]:
     """Member-schedule rows with the cut length applied.
 
@@ -222,7 +253,8 @@ def schedule_rows(
             grid_length_mm=member.get("grid_length_mm"),
             grid_length_status=str(member.get("grid_length_status") or ""),
             start_type=str(member.get("start_type") or UNKNOWN_END),
-            end_type=str(member.get("end_type") or UNKNOWN_END), table=table)
+            end_type=str(member.get("end_type") or UNKNOWN_END), table=table,
+            require_confirmed=require_confirmed)
         row = {k: v for k, v in member.items()
                if k not in ("grid_length_mm", "grid_length_status", "start_type", "end_type")}
         fields = result.as_schedule_fields()

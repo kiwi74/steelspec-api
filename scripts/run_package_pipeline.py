@@ -34,6 +34,7 @@ from collections import Counter
 from pathlib import Path
 
 from app.cad_engine.detailer_practice import RULES
+from app.cad_engine.section_designation_practice import R11
 from app.cad_engine.drawing_identity import (
     SCHEME_STATUS as IDENTITY_SCHEME_STATUS,
     IdentityRegister,
@@ -122,6 +123,7 @@ def run_pipeline(
     design_package: object | None = None, connection_corrections: list | None = None,
     slopes: dict | None = None, register_overlay: dict | None = None,
     identity_register: Path | None = None,
+    member_information: bool = False,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
@@ -187,7 +189,8 @@ def run_pipeline(
             for s in slope_summary if not s["used"] and s.get("plan_length_mm")]
     manifest = build_runs(run_register, run_classification, deductions, runs_dir, project_id=project_id,
                           package_id=package_id, issue_date=issue_date, notes=note_lines,
-                          bolt_rows=tuple((connection_rows or {}).get("bolt_rows", [])))
+                          bolt_rows=tuple((connection_rows or {}).get("bolt_rows", [])),
+                          member_information=member_information)
     report["stages"]["run_sheets"] = manifest["counts"] | {"deductions_given": manifest["deductions_given"]}
 
     # 3 inputs rebuilt from the register -------------------------------------------------------------------
@@ -260,6 +263,11 @@ def run_pipeline(
         sheets.append(PackageSheet(item["drawing_number"], f"MEMBER {item['mark']} {item['section']} (RUN {item['instance']})",
                                    runs_dir / "sheets" / item["sheet"], status_note=note))
     rules = [dict(rule.as_mapping(), uses="—") for rule in RULES.values()]
+    # R11 (section designation shorthand) is applied by the run sheets whenever a designation is read
+    # under it, so it belongs in the summary with how many runs used it (M2.2, T2.2)
+    r11_uses = sum(1 for run_item in manifest["runs"] if (run_item.get("end_view") or {}).get("rule") == R11.rule_id)
+    if r11_uses:
+        rules.append(dict(R11.as_mapping(), uses=str(r11_uses)))
     notes = (standing_notes(load_store(library_store), shop) if shop and library_store else [])
     questions = issues_for_summary(issues_json)
     if identity_register is not None:
@@ -306,6 +314,9 @@ def main() -> None:
                         "members for the register (see app/cad_engine/register_overlay.py)")
     parser.add_argument("--slopes", help='JSON {"slopes": {run: {...}}}: runs that rake or cross an apex '
                         "(see app/cad_engine/run_slope.py); a pitch is used only when printed or confirmed")
+    parser.add_argument("--member-information", action="store_true",
+                        help="M2.2, off by default: add the provenance table and mark line to each member sheet and "
+                             "use only deductions a named person confirmed (confirmed_by and confirmed_on)")
     parser.add_argument("--identity-register", help="PROPOSED, NOT APPROVED: JSON file of canonical drawing "
                         "numbers (read if present, written back). Adds a canonical-number column to the register; "
                         "each sheet keeps the number it shows today as an alias (see app/cad_engine/drawing_identity.py)")
@@ -335,7 +346,8 @@ def main() -> None:
         connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None),
         slopes=load(a.slopes)["slopes"] if a.slopes else None,
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
-        identity_register=Path(a.identity_register) if a.identity_register else None)
+        identity_register=Path(a.identity_register) if a.identity_register else None,
+        member_information=a.member_information)
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")
