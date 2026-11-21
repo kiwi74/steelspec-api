@@ -1645,6 +1645,53 @@ def _valid_connection_detail(value: str | None) -> tuple[bool, str | None]:
     return False, "the detail reference is not a recognisable design detail reference"
 
 
+PLATE_OUTLINE_NOT_ESTABLISHED = "PLATE OUTLINE NOT ESTABLISHED — EVIDENCE INCOMPLETE"
+
+_PLATE_LINE_FIELDS = (
+    ("LENGTH (MM)", "depth_mm"), ("WIDTH (MM)", "width_mm"),
+    ("THICKNESS (MM)", "thickness_mm"))
+_PLATE_KNOWN_KEYS = frozenset({"type"} | {key for _, key in _PLATE_LINE_FIELDS})
+
+
+def _plain_value(value: Any) -> str:
+    """Readable text for a printed value; never a Python container repr."""
+    if value is None:
+        return "NOT STATED"
+    if isinstance(value, Mapping):
+        return ", ".join(
+            f"{str(key).upper()} {_plain_value(item)}"
+            for key, item in value.items()) or "NOT STATED"
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return ", ".join(_plain_value(item) for item in value) or "NOT STATED"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def plate_evidence_line(index: int, plate: Any) -> str:
+    """One structured LABEL VALUE line for a plate record as printed.
+
+    Replaces the raw ``dict`` text. A dimension that is absent or not a positive number
+    is shown as NOT ESTABLISHED; nothing is filled in or converted.
+    """
+    if not isinstance(plate, Mapping):
+        return f"PLATE {index}: RECORD NOT READABLE"
+    parts = [f"TYPE {_plain_value(plate.get('type')).upper()}"]
+    for label, key in _PLATE_LINE_FIELDS:
+        number = _positive(plate.get(key))
+        if number is not None:
+            parts.append(f"{label} {_plain_value(number)}")
+        elif plate.get(key) is None:
+            parts.append(f"{label} NOT ESTABLISHED")
+        else:
+            parts.append(
+                f"{label} NOT ESTABLISHED (PRINTED {_plain_value(plate.get(key))}"
+                " IS NOT USABLE)")
+    for key in sorted(str(item) for item in plate if item not in _PLATE_KNOWN_KEYS):
+        parts.append(f"{key.upper()} {_plain_value(plate.get(key))}")
+    return f"PLATE {index}: " + "; ".join(parts)
+
+
 def _plate_dimensions(connection: PackageConnection) -> tuple[DrawingDimension, ...]:
     rows: list[DrawingDimension] = []
     for index, plate in enumerate(connection.plates, start=1):
@@ -1937,14 +1984,15 @@ def build_connection_drawing_model(
                         dimensions=("WIDTH", "THICKNESS")),
         ]
     elif can_render:
-        evidence_lines = [
-            f"PLATE {index}: {dict(plate)}"
+        evidence_lines = [PLATE_OUTLINE_NOT_ESTABLISHED] + [
+            plate_evidence_line(index, plate)
             for index, plate in enumerate(connection.plates, start=1)
         ] + [f"FASTENER: {item.text}" for item in callouts if item.kind == "FASTENER"]
+        if len(evidence_lines) == 1:
+            evidence_lines.append("NO PLATE OR FASTENER GEOMETRY CAPTURED")
         views = [DrawingView(
             "DETAIL EVIDENCE", "EVIDENCE", None, None,
-            note=" | ".join(evidence_lines)
-            or "NO PLATE OR FASTENER GEOMETRY CAPTURED")]
+            note=" | ".join(evidence_lines))]
     blockers: list[str] = []
     if not detail_valid:
         blockers.append(detail_note or "missing detail reference")
@@ -3055,10 +3103,10 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
                 model.dimensions)
     else:
         sheet.view_title(20, 220, "DETAIL EVIDENCE — NO PLATE OUTLINE")
-        lines = []
+        lines = [PLATE_OUTLINE_NOT_ESTABLISHED]
         for index, plate in enumerate(model.plates, start=1):
-            lines.append(f"PLATE {index}: {dict(plate)}")
-        if not lines:
+            lines.append(plate_evidence_line(index, plate))
+        if not model.plates:
             lines.append("NO PLATE GEOMETRY CAPTURED")
         lines.extend(
             f"{item.kind}: {item.text}" for item in model.callouts)

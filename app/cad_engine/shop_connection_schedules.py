@@ -46,10 +46,15 @@ __all__ = [
     "build_weld_rows",
     "build_plate_rows",
     "render_connection_schedules",
+    "STATUS_PLATE_COMPLETE",
+    "STATUS_PLATE_INCOMPLETE",
 ]
 
 ROWS_PER_PAGE = 30
 NOT_ESTABLISHED = "NOT ESTABLISHED"
+STATUS_PLATE_COMPLETE = "OUTLINE, GRADE AND QUANTITY HELD"
+STATUS_PLATE_INCOMPLETE = "INCOMPLETE"
+PLATE_OUTLINE_NOT_ESTABLISHED = "PLATE OUTLINE NOT ESTABLISHED — EVIDENCE INCOMPLETE"
 
 
 def _num(value: Any) -> bool:
@@ -134,6 +139,14 @@ def build_plate_rows(package: Any) -> list[dict[str, Any]]:
     for part in package.parts:
         t, w, l = part.outline_thickness_mm, part.outline_width_mm, part.outline_length_mm
         mass = f"{plate_mass_kg(l, w, t):.2f}" if _num(t) and _num(w) and _num(l) else None
+        missing = tuple(
+            name for name, held in (
+                ("LENGTH", _num(l)), ("WIDTH", _num(w)), ("THICKNESS", _num(t)),
+                ("GRADE", _text(part.material_grade) is not None),
+                ("QUANTITY", _num(part.quantity)))
+            if not held)
+        conflicted = tuple(
+            str(name) for name in (getattr(part, "conflicted_fields", None) or ()))
         rows.append({
             "part_id": part.part_id,
             "type": _text(part.plate_type) or _text(part.kind) or NOT_ESTABLISHED,
@@ -144,6 +157,10 @@ def build_plate_rows(package: Any) -> list[dict[str, Any]]:
             "grade": _text(part.material_grade) or NOT_ESTABLISHED,
             "quantity": part.quantity if _num(part.quantity) else None,
             "mass_kg": mass,
+            "missing": missing,
+            "conflicted": conflicted,
+            "status": STATUS_PLATE_INCOMPLETE if missing or conflicted
+            else STATUS_PLATE_COMPLETE,
         })
     return rows
 
@@ -161,6 +178,16 @@ _WELD_H = ("CONNECTION", "DETAIL", "TYPE", "SIZE (MM)", "LENGTH", "REMARKS")
 
 def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
     remarks = []
+    missing = tuple(row.get("missing") or ())
+    outline_missing = [name for name in missing if name in ("LENGTH", "WIDTH", "THICKNESS")]
+    if outline_missing:
+        remarks.append(
+            f"{PLATE_OUTLINE_NOT_ESTABLISHED} ({', '.join(outline_missing)})")
+    for name in ("GRADE", "QUANTITY"):
+        if name in missing:
+            remarks.append(f"{name} NOT ESTABLISHED")
+    for name in row.get("conflicted") or ():
+        remarks.append(f"CONFLICTING EVIDENCE: {name}")
     if row["mass_kg"] is None:
         remarks.append("MASS NOT DERIVED: A DIMENSION IS NOT ESTABLISHED")
     return (row["part_id"], row["type"], row["detail"], row["thickness"], row["width"],
