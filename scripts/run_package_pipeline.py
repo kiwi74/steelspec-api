@@ -123,8 +123,10 @@ def run_pipeline(
     design_package: object | None = None, connection_corrections: list | None = None,
     slopes: dict | None = None, register_overlay: dict | None = None,
     identity_register: Path | None = None,
-    member_information: bool = False,
+    member_information: bool = False, end_details: dict | None = None,
 ) -> dict:
+    if end_details and not member_information:
+        raise SystemExit("end details were given but --member-information is off: they would be ignored")
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict = {"package_id": package_id, "project_id": project_id, "issue_date": issue_date.isoformat(),
                     "stages": {}}
@@ -190,7 +192,8 @@ def run_pipeline(
     manifest = build_runs(run_register, run_classification, deductions, runs_dir, project_id=project_id,
                           package_id=package_id, issue_date=issue_date, notes=note_lines,
                           bolt_rows=tuple((connection_rows or {}).get("bolt_rows", [])),
-                          member_information=member_information)
+                          member_information=member_information, end_details=end_details,
+                          weld_rows=tuple((connection_rows or {}).get("weld_rows", [])))
     report["stages"]["run_sheets"] = manifest["counts"] | {"deductions_given": manifest["deductions_given"]}
 
     # 3 inputs rebuilt from the register -------------------------------------------------------------------
@@ -317,6 +320,9 @@ def main() -> None:
     parser.add_argument("--member-information", action="store_true",
                         help="M2.2, off by default: add the provenance table and mark line to each member sheet and "
                              "use only deductions a named person confirmed (confirmed_by and confirmed_on)")
+    parser.add_argument("--end-details", help='M2.4, needs --member-information: JSON {"<run>": {"start": {"detail", '
+                        '"holes": [...], "welds": [...]}, "end": {...}}}. An item is used only with its own printed detail, '
+                        "a source and a named confirmation (see app/cad_engine/member_end_details.py)")
     parser.add_argument("--identity-register", help="PROPOSED, NOT APPROVED: JSON file of canonical drawing "
                         "numbers (read if present, written back). Adds a canonical-number column to the register; "
                         "each sheet keeps the number it shows today as an alias (see app/cad_engine/drawing_identity.py)")
@@ -347,7 +353,8 @@ def main() -> None:
         slopes=load(a.slopes)["slopes"] if a.slopes else None,
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
         identity_register=Path(a.identity_register) if a.identity_register else None,
-        member_information=a.member_information)
+        member_information=a.member_information,
+        end_details=load(a.end_details) if a.end_details else None)
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")

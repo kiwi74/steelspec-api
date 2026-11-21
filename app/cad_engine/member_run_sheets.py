@@ -36,6 +36,7 @@ from app.cad_engine.end_connection_deductions import (
 )
 from app.cad_engine.end_type_proposer import section_family
 from app.cad_engine.fabrication_marks import mark_text, resolve_mark
+from app.cad_engine.member_end_details import EndDetails, build_end_details
 from app.cad_engine.member_information import length_provenance, property_rows, run_properties
 from app.cad_engine.section_designation_practice import resolve_section_designation
 from app.cad_engine.shop_member_sheet import profile_is_complete, render_shop_member_sheet
@@ -68,6 +69,8 @@ class RunSheet:
     provenance_rows: tuple[tuple[str, str, str, str], ...] = ()
     mark_text: str = ""
     length_provenance: Any = None
+    #: M2.4 (opt-in): the established holes and welds, the rejected ones and the Table G rows
+    end_details: EndDetails | None = None
 
 
 def resolve_run_profile(
@@ -123,6 +126,7 @@ def build_run_sheets(
     catalogue: Mapping[str, Any] | None = None, practice: Any = None,
     require_confirmed_deductions: bool = False, member_information: bool = False,
     mark_policy: Any = None, supplied_marks: Mapping[str, Any] | None = None,
+    end_details: Mapping[str, Any] | None = None, weld_rows: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[list[RunSheet], list[dict[str, str]]]:
     """``(sheets, skipped)``: one RunSheet per steel run, and why each other entry got none.
 
@@ -133,7 +137,13 @@ def build_run_sheets(
     * ``member_information``: implies the above, and adds the provenance table (TABLE F) and the mark
       line to each sheet.  ``mark_policy`` and ``supplied_marks`` feed ``fabrication_marks``; with none
       given every mark is NOT ASSIGNED.
+    * M2.4 (only with ``member_information``): TABLE G, the end details, holes and welds.  ``end_details`` is
+      ``{run: {"start": {"detail", "holes", "welds"}, "end": {...}}}``; an item is used only with its own printed
+      detail, a source, its numbers and a named confirmation (see ``member_end_details``), and ``weld_rows`` are
+      only ever shown as recorded for the detail, not placed.  With none supplied the table says what is missing.
     """
+    if end_details and not member_information:
+        raise ValueError("end details were given but member_information is off: they would be ignored")
     confirmed_only = require_confirmed_deductions or member_information
     sheets: list[RunSheet] = []
     skipped: list[dict[str, str]] = []
@@ -195,10 +205,17 @@ def build_run_sheets(
               "Grade, quantity and fabrication mark are not read for this run.",
               "Take from the schedule notes or the fabricator.", "NOT_ESTABLISHED")
         end_bolts = tuple(bolts_at_ends({"start": start, "end": end}, bolt_rows, unknown=UNKNOWN_END))
-        block("RUN_BOLTS_WELDS", "bolts and welds",
-              ("Welds at the ends are not read for this run; a bolt group is shown only for an end whose printed detail is "
-               "known (TABLE E)." if end_bolts else
-               "Bolt groups, holes and welds at the ends are not read for this run."),
+        details = (build_end_details({"start": start, "end": end}, (end_details or {}).get(instance),
+                                     bolt_rows, weld_rows, length_mm=cut.length_mm, unknown=UNKNOWN_END)
+                   if member_information else None)
+        if details is not None and details.geometry_established:
+            statement = ("Only the holes and welds listed as established in TABLE G are read for this run; every other "
+                         "hole position and weld at the ends is not established.")
+        else:
+            statement = ("Welds at the ends are not read for this run; a bolt group is shown only for an end whose printed "
+                         "detail is known (TABLE E)." if end_bolts else
+                         "Bolt groups, holes and welds at the ends are not read for this run.")
+        block("RUN_BOLTS_WELDS", "bolts and welds", statement,
               "Read from the connection details once the end types are named.", "NOT_ESTABLISHED")
         profile, resolution = resolve_run_profile(str(section), catalogue=catalogue, practice=practice)
         grid_note = str(entry.get("length_note") or "").rstrip(".") or (
@@ -228,7 +245,7 @@ def build_run_sheets(
                 section=section, resolution=resolution, length=lengths,
                 mark_status_text=mark_text(mark_result), source=model.citations[0] if model.citations else None)
             info = {"provenance_rows": tuple(property_rows(props)), "mark_text": mark_text(mark_result),
-                    "length_provenance": lengths}
+                    "length_provenance": lengths, "end_details": details}
         sheets.append(RunSheet(
             instance=instance, mark=mark, section=str(section), sheet=str(entry.get("sheet")),
             drawing_number=number, model=model, cut=cut, scaled_length=scaled,
@@ -262,5 +279,8 @@ def render_run_sheets(
             run.model, out / f"{run.drawing_number}.pdf", package_id=package_id,
             project_id=project_id, issue_date=issue_date, general_notes=notes, profile=profile,
             scaled_length=run.scaled_length, section_resolution=resolution, ends=ends, end_bolts=run.end_bolts,
-            provenance_rows=run.provenance_rows, mark_text=run.mark_text))
+            provenance_rows=run.provenance_rows, mark_text=run.mark_text,
+            end_detail_rows=run.end_details.rows if run.end_details is not None else (),
+            end_holes=run.end_details.holes if run.end_details is not None else (),
+            end_welds=run.end_details.welds if run.end_details is not None else ()))
     return paths

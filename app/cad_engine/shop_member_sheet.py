@@ -23,6 +23,7 @@ Truthfulness rules (same as the part sheet):
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -130,12 +131,20 @@ def render_shop_member_sheet(
     end_bolts: Sequence[Mapping[str, str]] = (),
     provenance_rows: Sequence[Sequence[str]] = (),
     mark_text: str = "",
+    end_detail_rows: Sequence[Sequence[str]] = (),
+    end_holes: Sequence[Any] = (),
+    end_welds: Sequence[Any] = (),
 ) -> Path:
     """Render ``model`` (a member drawing model) as a shop-style A3 sheet.
 
     ``provenance_rows`` (optional, M2.2) adds TABLE F, where each member value came from; ``mark_text``
     (optional) replaces the standing "FABRICATION MARK NOT ASSIGNED" wording.  Without them the sheet is
     exactly as before.
+
+    ``end_detail_rows`` (optional, M2.4) adds TABLE G, the end details, holes and welds and what is missing.
+    ``end_holes`` / ``end_welds`` are ONLY established items (see ``member_end_details``): a hole is marked on the
+    elevation by its position along the member (never its position across) and a weld is flagged at its end, and
+    only when the elevation is drawn to scale.  Without them nothing is marked.
 
     ``ends`` (optional) adds TABLE D, the two ends and the cut-length arithmetic, and S / E tags on the
     elevation.  It is ``{"start": {...}, "end": {...}, "grid_length_mm", "cut_length_mm", "arithmetic",
@@ -167,7 +176,7 @@ def render_shop_member_sheet(
         checked_by="NOT CHECKED",
         approval="NOT APPROVED — ENGINEER APPROVAL REQUIRED",
         sheet_number=1,
-        sheet_count=1,
+        sheet_count=2 if end_detail_rows else 1,
         sheet_class="MEMBER",
         source="; ".join(model.citations) if model.citations else "NOT RECORDED",
     )
@@ -208,6 +217,18 @@ def render_shop_member_sheet(
     if ends:
         cv.text(ex - 5, ey + bar_h / 2 - 1, "S", size=7, bold=True)
         cv.text(ex + span + 1.5, ey + bar_h / 2 - 1, "E", size=7, bold=True)
+    marks_drawn = False
+    if draw_len and (end_holes or end_welds):
+        for n, hole in enumerate(end_holes):
+            x = ex + hole.along_mm * scale if hole.side == "S" else ex + span - hole.along_mm * scale
+            cv.line(x, ey - 1.5, x, ey + bar_h + 1.5, width=0.5, color=_BLUE)
+            low = hole.side == "S" and hole.along_mm * scale < 32.0
+            cv.text_c(x, ey + bar_h + (9.0 if low else 2.5) + (5.0 if n % 2 else 0.0), hole.label,
+                      size=6.0, bold=True, color=_BLUE)
+        for n, weld in enumerate(end_welds):
+            wx = ex - 14.0 if weld.side == "S" else ex + span + 6.0
+            cv.text(wx, ey + bar_h / 2 + 5.0 + 5.0 * n, weld.label, size=6.0, bold=True, color=_BLUE)
+        marks_drawn = True
 
     # ----------------------------------------------------------------- end view
     vx, vy = 80.0, 140.0
@@ -319,13 +340,22 @@ def render_shop_member_sheet(
                    size=5.6, line_mm=2.6,
                    bottom=table_bottom)
 
-    if provenance_rows:
+    def _table_f(canvas, x, top, bottom):
+        return _table(canvas, x, top, (22, 50, 34, 72), ("PROPERTY", "VALUE", "PROVENANCE", "SOURCE / FLAG"),
+                      [tuple(str(c) for c in row) for row in provenance_rows],
+                      title="TABLE F — WHERE EACH MEMBER VALUE CAME FROM (NOTHING HERE IS FACT)",
+                      size=5.6, line_mm=2.6, bottom=bottom)
+
+    if provenance_rows and not end_detail_rows:
         y -= 5
-        y = _table(cv, tx, y, (22, 50, 34, 72), ("PROPERTY", "VALUE", "PROVENANCE", "SOURCE / FLAG"),
-                   [tuple(str(c) for c in row) for row in provenance_rows],
-                   title="TABLE F — WHERE EACH MEMBER VALUE CAME FROM (NOTHING HERE IS FACT)",
-                   size=5.6, line_mm=2.6,
-                   bottom=table_bottom)
+        y = _table_f(cv, tx, y, table_bottom)
+
+    two_pages = bool(end_detail_rows)
+    if two_pages:
+        # TABLES F AND G do not fit beside the other tables: they are on SHEET 2 (the same drawing number)
+        y -= 4
+        cv.text(tx, y, "TABLES F AND G (WHERE EACH VALUE CAME FROM; END DETAILS, HOLES AND WELDS): SHEET 2 OF 2",
+                size=6.5, bold=True, color=_RED)
 
     # ------------------------------------------------------------------- notes
     notes = [
@@ -355,9 +385,26 @@ def render_shop_member_sheet(
             + (f" (READING CONFIDENCE {confidence})" if confidence else "")
             + ". DESIGN SHEETS STATE DO NOT SCALE. A CUT LENGTH ALSO NEEDS END DETAILS, "
             "WHICH ARE NOT ESTABLISHED.")
+    if end_holes or end_welds:
+        notes.append(
+            "H AND W TAGS ON THE ELEVATION ARE ESTABLISHED HOLES AND WELDS LISTED IN TABLE G. A HOLE IS MARKED BY ITS "
+            "POSITION ALONG THE MEMBER ONLY, MEASURED FROM ITS OWN END; ITS POSITION ACROSS IS LISTED, NOT DRAWN."
+            + ("" if marks_drawn else " THEY ARE NOT MARKED BECAUSE THE LENGTH IS NOT ESTABLISHED."))
     for text, citation in general_notes:
         notes.append(f"{text} [{citation}]")
     draw_notes_area(cv, notes, zones.notes)
+    if two_pages:
+        cv.c.showPage()
+        zones2 = draw_sheet_frame(cv, dataclasses.replace(metadata, sheet_number=2))
+        y2, bottom2 = zones2.tables[3], zones2.tables[1] + 2.0
+        cv.text(zones2.tables[0], y2, f"MEMBER {model.source_mark} — SHEET 2 OF 2: TABLES F AND G", size=8.5, bold=True)
+        y2 -= 8
+        if provenance_rows:
+            y2 = _table_f(cv, zones2.tables[0], y2, bottom2) - 5
+        _table(cv, zones2.tables[0], y2, (10, 24, 84, 60), ("END", "ITEM", "VALUE", "STATUS / SOURCE"),
+               [tuple(str(c) for c in row) for row in end_detail_rows],
+               title="TABLE G — END DETAILS, HOLES AND WELDS (ONLY WHAT IS ESTABLISHED; THE REST IS SAID TO BE MISSING)",
+               size=5.6, line_mm=2.6, bottom=bottom2)
     cv.save()
     return Path(path)
 

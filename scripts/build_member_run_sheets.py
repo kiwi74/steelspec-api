@@ -31,13 +31,15 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
         project_id: str, package_id: str, issue_date: datetime.date, notes: tuple[str, ...] = (),
         bolt_rows: tuple = (), section_catalogue=None, practice=PRACTICE_PROFILE_R11,
         member_information: bool = False, require_confirmed_deductions: bool = False,
-        mark_policy=None, supplied_marks=None) -> dict:
+        mark_policy=None, supplied_marks=None, end_details=None, weld_rows: tuple = ()) -> dict:
     """``section_catalogue`` defaults to the local catalogue plus the admitted published rows; ``practice``
     defaults to R11 (designation shorthand, flagged). Pass ``practice=None`` for the old behaviour.
 
     M2.2, off by default: ``require_confirmed_deductions`` ignores a deduction no named person confirmed
     (name and date); ``member_information`` implies it and adds the provenance table and mark line to
-    each sheet (every mark stays NOT ASSIGNED unless ``mark_policy`` and ``supplied_marks`` say otherwise)."""
+    each sheet (every mark stays NOT ASSIGNED unless ``mark_policy`` and ``supplied_marks`` say otherwise).
+    M2.4, with ``member_information`` only: TABLE G lists the end details, holes and welds that ``end_details``
+    establishes (own printed detail, source, named confirmation) and says what is missing for the rest."""
     confirmed_only = require_confirmed_deductions or member_information
     table = table_from_mapping(deductions) if deductions else empty_table()
     if section_catalogue is None:
@@ -46,7 +48,8 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
                                        catalogue=section_catalogue, practice=practice,
                                        require_confirmed_deductions=confirmed_only,
                                        member_information=member_information,
-                                       mark_policy=mark_policy, supplied_marks=supplied_marks)
+                                       mark_policy=mark_policy, supplied_marks=supplied_marks,
+                                       end_details=end_details, weld_rows=weld_rows)
     if not sheets:
         raise SystemExit("no steel runs with a position in the register")
     paths = render_run_sheets(sheets, out_dir / "sheets", package_id=package_id, project_id=project_id,
@@ -75,6 +78,7 @@ def run(register: dict, classification: dict, deductions: dict | None, out_dir: 
             "waiting_on": list(s.waiting_on), "end_bolts": [dict(b) for b in s.end_bolts],
             **({"length_provenance": s.length_provenance.as_mapping(), "fabrication_mark": s.mark_text}
                if s.length_provenance is not None else {}),
+            **({"end_details": s.end_details.as_mapping()} if s.end_details is not None else {}),
             "end_view": ({"drawn": True, "shape": s.profile.get("shape"),
                           "read_as": getattr(s.resolution, "resolved", None),
                           "rule": getattr(s.resolution, "rule_id", None),
