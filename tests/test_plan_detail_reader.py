@@ -120,7 +120,7 @@ def _find_plans():
 def test_victoria_a12_a16_real_read():
     pytest.importorskip("pymupdf")
     a12, a16 = R.read_pdf(str(_find_plans()), [1, 2])
-    assert (a12.page_sheet, len(a12.details), len(a12.bubbles)) == ("A-12", 7, 19)
+    assert (a12.page_sheet, len(a12.details), len(a12.bubbles)) == ("A-12", 8, 19)   # 8 since 23 Nov: E-06B (butt weld) is read as its own detail
     assert (a16.page_sheet, len(a16.details), len(a16.bubbles)) == ("A-16", 15, 39)
     assert not a12.unresolved_bubbles and not a16.unresolved_bubbles
     by = {d.detail_id: d for d in a12.details + a16.details}

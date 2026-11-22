@@ -277,8 +277,7 @@ def _detail_index(readings: Iterable[PageReading]) -> dict[tuple[str, str | None
 
 def _link_for(bubble_id: str, target_sheet: str, distance: float, ambiguous: bool,
               details: Mapping[tuple[str, str | None], PlanDetail]) -> BeamEndLink:
-    base = re.sub(r"[AB]$", "", bubble_id)
-    detail = details.get((base, target_sheet))
+    detail = details.get((bubble_id, target_sheet))     # exact printed tag: E-06B is not E-06
     if detail is None:
         return BeamEndLink(bubble_id, target_sheet, False, round(distance, 1), ambiguous)
     ep = detail.end_position or {}

@@ -157,7 +157,7 @@ def lines_from_pymupdf(page: Any) -> list[TextLine]:
 # reading one page
 
 def _is_title_tag(l: TextLine) -> bool:
-    return bool(_TAG.fullmatch(l.text)) and l.size >= TITLE_SIZE
+    return bool(_TAG_ANY.fullmatch(l.text)) and l.size >= TITLE_SIZE
 
 
 def _overlaps(l: TextLine, win: tuple[float, float, float, float]) -> bool:
@@ -395,8 +395,8 @@ def resolve_bubbles(readings: Sequence[PageReading]) -> None:
     for r in readings:
         resolved: list[Bubble] = []
         for b in r.bubbles:
-            base = re.sub(r"[AB]$", "", b.detail_id)
-            target = by_key.get((base, b.target_sheet))
+            # the exact printed tag only: E-06B is its own detail, never a variant of E-06
+            target = by_key.get((b.detail_id, b.target_sheet))
             nb = Bubble(b.detail_id, b.target_sheet, b.bbox, b.page_index, b.nearby_labels,
                         resolved=target is not None,
                         cross_sheet=bool(r.page_sheet and b.target_sheet != r.page_sheet))
