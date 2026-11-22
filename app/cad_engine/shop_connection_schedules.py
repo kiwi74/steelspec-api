@@ -245,7 +245,7 @@ def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
 
 def _hole_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
     remarks = list(row.get("reasons") or ())
-    if str(row.get("diameter_basis", "")).startswith("ASSUMED"):
+    if row.get("diameter_basis") == STATUS_ASSUMED:
         remarks.append("DIAMETER ASSUMED; HOLE COUNT AND POSITIONS ARE NOT ESTABLISHED BY IT")
     source = row.get("basis", "")
     if row.get("confirmation") not in (None, "—"):

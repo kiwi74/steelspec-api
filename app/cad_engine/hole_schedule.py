@@ -219,7 +219,7 @@ def hole_text(row: Mapping[str, Any]) -> str:
     count = _text(row.get("count")) or HOLE_NOT_ESTABLISHED
     diameter = _text(row.get("diameter")) or HOLE_NOT_ESTABLISHED
     basis = _text(row.get("diameter_basis"))
-    if basis and basis.startswith("ASSUMED") and "ASSUMED" not in diameter:
+    if basis == STATUS_ASSUMED and not diameter.endswith(")"):
         diameter = f"{diameter} ({basis})"
     centres = row.get("centres") or ()
     placed = row.get("status") == STATUS_PLACED and len(centres) > 0

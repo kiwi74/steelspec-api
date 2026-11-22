@@ -51,7 +51,7 @@ def _package():
 
 def _model(plates, **kwargs):
     return build_connection_drawing_model(
-        _package(), _connection(plates, **kwargs))
+        _package(), _connection(plates, **kwargs), structured_text=True)
 
 
 def _pdf_text(model, tmp_path):

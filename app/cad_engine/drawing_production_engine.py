@@ -565,6 +565,9 @@ class ConnectionDrawingModel:
     notes: tuple[str, ...]
     blockers: tuple[str, ...]
     qa: tuple[DrawingQA, ...] = ()
+    #: Opt-in structured plate and weld text (M2.3).  False keeps the long-standing text, so
+    #: default sheets and manifests stay byte-identical; it is not part of ``as_mapping``.
+    structured_text: bool = False
 
     def as_mapping(self) -> dict[str, Any]:
         return {
@@ -1731,7 +1734,8 @@ def _complete_plate_outline(
     return None
 
 
-def _connection_callouts(connection: PackageConnection) -> tuple[DrawingCallout, ...]:
+def _connection_callouts(connection: PackageConnection, *,
+                         structured_text: bool = False) -> tuple[DrawingCallout, ...]:
     callouts: list[DrawingCallout] = []
     for bolt in connection.bolts:
         if not isinstance(bolt, Mapping):
@@ -1758,7 +1762,12 @@ def _connection_callouts(connection: PackageConnection) -> tuple[DrawingCallout,
     for weld in connection.welds:
         if not isinstance(weld, Mapping):
             continue
-        text = weld_text(weld_facts(weld)) if any(weld.values()) else None
+        if structured_text:
+            text = weld_text(weld_facts(weld)) if any(weld.values()) else None
+        else:
+            text = (
+                weld.get("verbatim") or weld.get("description")
+                or " ".join(str(item) for item in weld.values() if item))
         if text:
             callouts.append(DrawingCallout(
                 kind="WELD", text=str(text), classification="FACT",
@@ -1916,6 +1925,7 @@ def build_connection_drawing_model(
     revision: str = "A",
     part_drawing_numbers: Mapping[str, Sequence[str]] | None = None,
     member_drawing_numbers: Mapping[str, Sequence[str]] | None = None,
+    structured_text: bool = False,
 ) -> ConnectionDrawingModel:
     drawing_id, drawing_number = drawing_number_for(
         package.identity.package_id, DRAWING_CLASS_CONNECTION,
@@ -1976,7 +1986,7 @@ def build_connection_drawing_model(
             for key in ("depth_mm", "width_mm", "thickness_mm"))
         for plate in connection.plates)
     dimensions = _plate_dimensions(connection)
-    callouts = _connection_callouts(connection)
+    callouts = _connection_callouts(connection, structured_text=structured_text)
     views: list[DrawingView] = []
     if can_render and outline:
         length, width, thickness = outline
@@ -1989,15 +1999,25 @@ def build_connection_drawing_model(
                         dimensions=("WIDTH", "THICKNESS")),
         ]
     elif can_render:
-        evidence_lines = [PLATE_OUTLINE_NOT_ESTABLISHED] + [
-            plate_evidence_line(index, plate)
-            for index, plate in enumerate(connection.plates, start=1)
-        ] + [f"FASTENER: {item.text}" for item in callouts if item.kind == "FASTENER"]
-        if len(evidence_lines) == 1:
-            evidence_lines.append("NO PLATE OR FASTENER GEOMETRY CAPTURED")
+        if structured_text:
+            evidence_lines = [PLATE_OUTLINE_NOT_ESTABLISHED] + [
+                plate_evidence_line(index, plate)
+                for index, plate in enumerate(connection.plates, start=1)
+            ] + [f"FASTENER: {item.text}" for item in callouts if item.kind == "FASTENER"]
+            if len(evidence_lines) == 1:
+                evidence_lines.append("NO PLATE OR FASTENER GEOMETRY CAPTURED")
+            evidence_note = " | ".join(evidence_lines)
+        else:
+            evidence_lines = [
+                f"PLATE {index}: {dict(plate)}"
+                for index, plate in enumerate(connection.plates, start=1)
+            ] + [f"FASTENER: {item.text}" for item in callouts if item.kind == "FASTENER"]
+            evidence_note = (
+                " | ".join(evidence_lines)
+                or "NO PLATE OR FASTENER GEOMETRY CAPTURED")
         views = [DrawingView(
             "DETAIL EVIDENCE", "EVIDENCE", None, None,
-            note=" | ".join(evidence_lines))]
+            note=evidence_note)]
     blockers: list[str] = []
     if not detail_valid:
         blockers.append(detail_note or "missing detail reference")
@@ -2069,6 +2089,7 @@ def build_connection_drawing_model(
         notes=notes,
         blockers=tuple(blockers),
         qa=qa,
+        structured_text=structured_text,
     )
 
 
@@ -3184,11 +3205,18 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
                 model.dimensions)
     else:
         sheet.view_title(20, 220, "DETAIL EVIDENCE — NO PLATE OUTLINE")
-        lines = [PLATE_OUTLINE_NOT_ESTABLISHED]
-        for index, plate in enumerate(model.plates, start=1):
-            lines.append(plate_evidence_line(index, plate))
-        if not model.plates:
-            lines.append("NO PLATE GEOMETRY CAPTURED")
+        if model.structured_text:
+            lines = [PLATE_OUTLINE_NOT_ESTABLISHED]
+            for index, plate in enumerate(model.plates, start=1):
+                lines.append(plate_evidence_line(index, plate))
+            if not model.plates:
+                lines.append("NO PLATE GEOMETRY CAPTURED")
+        else:
+            lines = []
+            for index, plate in enumerate(model.plates, start=1):
+                lines.append(f"PLATE {index}: {dict(plate)}")
+            if not lines:
+                lines.append("NO PLATE GEOMETRY CAPTURED")
         lines.extend(
             f"{item.kind}: {item.text}" for item in model.callouts)
         cursor = 210

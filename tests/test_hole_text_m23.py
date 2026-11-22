@@ -156,7 +156,7 @@ def _model(part_ids=(PART,), *, plates=({"type": "end plate", "thickness_mm": 12
         identity=SimpleNamespace(package_id="PKG-M23", project_id="PRJ-M23"),
         members=(), parts=(), schedules=(), part_candidates=(), connections=(),
         assemblies=(), fabrication_ready=False)
-    model = build_connection_drawing_model(package, connection)
+    model = build_connection_drawing_model(package, connection, structured_text=True)
     return package, dataclasses.replace(model, part_ids=tuple(part_ids))
 
 

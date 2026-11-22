@@ -291,7 +291,7 @@ def _model(welds, *, plates=({"type": "end plate", "thickness_mm": 12, "width_mm
         identity=SimpleNamespace(package_id="PKG-M23", project_id="PRJ-M23"),
         members=(), parts=(), schedules=(), part_candidates=(), connections=(),
         assemblies=(), fabrication_ready=False)
-    return package, build_connection_drawing_model(package, connection)
+    return package, build_connection_drawing_model(package, connection, structured_text=True)
 
 
 def _render(welds, tmp_path, *, symbols, plates=None):
