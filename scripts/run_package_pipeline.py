@@ -49,6 +49,7 @@ from app.cad_engine.register_overlay import apply_register_overlay
 from app.cad_engine.run_slope import apply_slopes
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.assembly_register import build_assembly_register
+from app.cad_engine.shop_member_cutting_list import CUTTING_LIST_NUMBER, build_cutting_list, render_cutting_list
 from app.cad_engine.shop_assembly_schedule import ASSEMBLY_SCHEDULE_NUMBER, render_assembly_schedule
 from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
@@ -129,7 +130,7 @@ def run_pipeline(
     slopes: dict | None = None, register_overlay: dict | None = None,
     identity_register: Path | None = None,
     member_information: bool = False, end_details: dict | None = None,
-    assembly_schedule: bool = False,
+    assembly_schedule: bool = False, cutting_list: bool = False, cutting_list_records: dict | None = None,
 ) -> dict:
     if end_details and not member_information:
         raise SystemExit("end details were given but --member-information is off: they would be ignored")
@@ -281,6 +282,20 @@ def run_pipeline(
         report["stages"]["assembly_schedule"] = register_rows["summary"]
     sheets.append(PackageSheet(SCHEDULE_NUMBER, "MEMBER SCHEDULE OF RUNS (DRAFT)", runs_dir / manifest["schedule"],
                                status_note="cut length only where both ends and both deductions exist"))
+    if cutting_list:
+        # opt-in (M2.5): grade and quantity only from a record that names its source; a total only when complete
+        records = cutting_list_records or {}
+        listing = build_cutting_list(manifest["runs"], grades=records.get("grades"),
+                                     quantities=records.get("quantities"))
+        if listing["rows"]:
+            cutting_path = render_cutting_list(
+                runs_dir / f"{CUTTING_LIST_NUMBER}.pdf", cutting_list=listing, package_id=package_id,
+                project_id=project_id, issue_date=issue_date)
+            sheets.append(PackageSheet(CUTTING_LIST_NUMBER, "MEMBER CUTTING LIST (DRAFT)", cutting_path,
+                                       status_note=f"{listing['summary']['with_cut_length']} of "
+                                                   f"{listing['summary']['runs']} runs have a cut length"))
+        report["stages"]["cutting_list"] = dict(listing["summary"],
+                                                total_cut_length_mm=listing["total_cut_length_mm"])
     for item in manifest["runs"]:
         note = (f"CUT LENGTH ~{item['cut_length_mm']:g}" if item["cut_length_mm"]
                 else "NO CUT LENGTH: " + "; ".join(item["waiting_on"])[:90])
@@ -300,7 +315,8 @@ def run_pipeline(
             sheets, runs=manifest["runs"], assemblies=assemblies, connection_rows=connection_rows,
             parts_written=parts_written, schedule_number=SCHEDULE_NUMBER,
             connection_schedule_number="SS-SCH-C-001", bolt_list_number=BOLT_LIST_NUMBER,
-            assembly_schedule_number=ASSEMBLY_SCHEDULE_NUMBER)
+            assembly_schedule_number=ASSEMBLY_SCHEDULE_NUMBER,
+            cutting_list_number=CUTTING_LIST_NUMBER if cutting_list else "")
         sheets, report["identities"] = _with_canonical_ids(sheets, Path(identity_register))
     package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
                                issue_date=issue_date, rules_used=rules, questions=questions,
@@ -360,6 +376,11 @@ def main() -> None:
                         help="M2.4, off by default: add the assembly schedule sheet (SS-SCH-A-001): one row per assembly "
                              "sheet with mark NOT ASSIGNED, quantity NOT ESTABLISHED, a fit status, and the member ends "
                              "that name a detail but are in no assembly")
+    parser.add_argument("--cutting-list", action="store_true",
+                        help="M2.5, off by default: add the member cutting list (SS-SCH-M-003); a total only when every row "
+                             "has a cut length, a grade and a quantity")
+    parser.add_argument("--cutting-list-records", help='JSON {"grades": {run: {"grade", "source"}}, "quantities": '
+                        '{run: {"quantity", "source"}}}: used only where a source is named')
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -388,7 +409,8 @@ def main() -> None:
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
         identity_register=(Path(a.identity_register) if a.identity_register
                            else (Path(a.out_dir) / "identity-register.json" if a.canonical_ids else None)),
-        member_information=a.member_information, assembly_schedule=a.assembly_schedule,
+        member_information=a.member_information, assembly_schedule=a.assembly_schedule, cutting_list=a.cutting_list,
+        cutting_list_records=load(a.cutting_list_records) if a.cutting_list_records else None,
         end_details=load(a.end_details) if a.end_details else None)
     s = report["stages"]
     if report.get("connection_corrections"):
