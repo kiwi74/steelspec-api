@@ -64,7 +64,7 @@ def test_default_register_still_holds_26_rows_a_page(tmp_path):
 def test_identity_columns_show_canonical_numbers_and_references(tmp_path):
     out = _build(_identity_sheets(tmp_path), tmp_path)
     register = _text(out)[1]
-    assert "CANONICAL ID (PROPOSED)" in register
+    assert "CANONICAL ID" in register
     assert "SS-MBR-001" in register and "SS-CON-001" in register
     assert "CONNECTION: SS-DWG-X-AAAA" in register
     assert "MEMBER: SS-MBR-001" in register
@@ -187,15 +187,15 @@ def test_pipeline_switch_adds_canonical_ids_keeps_numbers_and_is_stable(tmp_path
     report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path / "ids", project_id="PRJ",
                           package_id="PKG", issue_date=D, identity_register=reg)
     ids = report["identities"]
-    assert ids["scheme_status"] == "PROPOSED_NOT_APPROVED"
+    assert ids["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
     assert ids["unassigned"] == [] and ids["assigned"] == report["stages"]["package"]["drawings"]
     # the number every sheet shows is unchanged, and so is the page count
     assert report["stages"]["package"]["drawings"] == plain["stages"]["package"]["drawings"]
     text = _text(tmp_path / "ids" / "package.pdf")
-    assert "CANONICAL ID (PROPOSED)" in text[1]
+    assert "CANONICAL ID" in text[1]
     assert "SS-SCH-M-002" in text[1] and "SS-MBR-001" in text[1]
     data = json.loads(reg.read_text())
-    assert data["scheme_status"] == "PROPOSED_NOT_APPROVED"
+    assert data["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
     assert {d["canonical_id"] for d in data["drawings"]} >= {"SS-MBR-001", "SS-MBR-002"}
     # a second run keeps every number
     before = reg.read_text()

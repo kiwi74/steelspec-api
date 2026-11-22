@@ -76,7 +76,7 @@ class PackageSheet:
     status_note: str = ""
     # --- M2.1 identity and cross-references (all optional; a sheet that sets none of them is
     # --- registered and rendered exactly as before).
-    #: The canonical number (scheme PROPOSED, NOT APPROVED: see ``drawing_identity``).
+    #: The canonical number (scheme approved as proposed by Chad on 23 Nov 2026, authority not verified: see ``drawing_identity``).
     canonical_id: str = ""
     #: Every other number this drawing has been known by.
     legacy_aliases: tuple[str, ...] = ()
@@ -304,7 +304,7 @@ def _front_matter(
                              status, sheet.status_note))
         if with_identity:
             _table(cv, 14, zones.tables[3], (32, 28, 96, 11, 20, 40, 30, 70, 63),
-                   ("DRAWING", "CANONICAL ID (PROPOSED)", "TITLE", "REV", "PACKAGE PAGES",
+                   ("DRAWING", "CANONICAL ID", "TITLE", "REV", "PACKAGE PAGES",
                     "STATUS", "APPROVAL", "REFERS TO", "NOTE"), rows,
                    title=f"{project_id}", size=6.0, line_mm=2.8,
                    bottom=zones.title_block[3] + 10.0)

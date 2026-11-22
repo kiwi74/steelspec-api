@@ -41,6 +41,7 @@ from app.cad_engine.drawing_identity import (
     class_for_legacy_number,
 )
 from app.cad_engine.drawing_production_engine import EVIDENCE_ONLY_RENDERERS
+from app.cad_engine.package_cross_references import add_cross_references
 from app.cad_engine.package_inputs import arrangement_sheets_from_register, build_issues
 from app.cad_engine.bolt_list import BOLT_LIST_NUMBER, render_bolt_list
 from app.cad_engine.connection_corrections import apply_corrections
@@ -63,7 +64,9 @@ SCHEDULE_NUMBER = "SS-SCH-M-002"
 #: renderers named below stay as evidence-only code; nothing is deleted, and this pipeline never
 #: calls them (``tests/test_production_path.py`` checks that).
 PRODUCTION_PATH = {
-    "decision_status": "RECOMMENDED_BY_M2_PLAN_NOT_CONFIRMED_BY_CHAD",
+    # Chad's message of 23 Nov 2026 ("do these now ... finish M2.1") is read as his decision on the
+    # route; his name and the date are recorded, his authority is not verified.
+    "decision_status": "CONFIRMED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED",
     "route": "scripts/run_package_pipeline.py",
     "sheet_renderers": "the shop_* renderers, member_run_sheets and bolt_list",
     "evidence_only_renderers": EVIDENCE_ONLY_RENDERERS,
@@ -235,6 +238,7 @@ def run_pipeline(
     # 4 package --------------------------------------------------------------------------------------------
     sheets += list(extra_sheets or [])
     # 3b plate sheets and CNC files, only when a design package is given -----------------------------------
+    parts_written: list[dict] = []
     if design_package is not None:
         practice = R1_R2_R3_R4_R9_PROFILE
         if shop and library_store:
@@ -244,6 +248,7 @@ def run_pipeline(
         for item in parts["written"]:
             sheets.append(PackageSheet(item["drawing_number"], item["title"], out_dir / "parts" / item["pdf"],
                                        status_note=item["status"][:60]))
+        parts_written = list(parts["written"])
         report["stages"]["parts"] = {"practice": practice.name, "sheets": len(parts["written"]),
                                      "dxf_files": len(parts["written"]), "skipped": parts["skipped"]}
     else:
@@ -275,6 +280,11 @@ def run_pipeline(
     notes = (standing_notes(load_store(library_store), shop) if shop and library_store else [])
     questions = issues_for_summary(issues_json)
     if identity_register is not None:
+        # canonical numbers on: references are made only from recorded joins (see package_cross_references)
+        sheets, report["cross_references"] = add_cross_references(
+            sheets, runs=manifest["runs"], assemblies=assemblies, connection_rows=connection_rows,
+            parts_written=parts_written, schedule_number=SCHEDULE_NUMBER,
+            connection_schedule_number="SS-SCH-C-001", bolt_list_number=BOLT_LIST_NUMBER)
         sheets, report["identities"] = _with_canonical_ids(sheets, Path(identity_register))
     package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
                                issue_date=issue_date, rules_used=rules, questions=questions,
@@ -324,9 +334,12 @@ def main() -> None:
     parser.add_argument("--end-details", help='M2.4, needs --member-information: JSON {"<run>": {"start": {"detail", '
                         '"holes": [...], "welds": [...]}, "end": {...}}}. An item is used only with its own printed detail, '
                         "a source and a named confirmation (see app/cad_engine/member_end_details.py)")
-    parser.add_argument("--identity-register", help="PROPOSED, NOT APPROVED: JSON file of canonical drawing "
-                        "numbers (read if present, written back). Adds a canonical-number column to the register; "
-                        "each sheet keeps the number it shows today as an alias (see app/cad_engine/drawing_identity.py)")
+    parser.add_argument("--identity-register", help="JSON file of canonical drawing numbers (scheme SS-<CLASS>-<NNN>, "
+                        "read if present, written back). Adds canonical-number and cross-reference columns to the "
+                        "register; each sheet keeps the number it shows today as an alias "
+                        "(see app/cad_engine/drawing_identity.py)")
+    parser.add_argument("--canonical-ids", action="store_true",
+                        help="the same, with the register file kept at <out-dir>/identity-register.json")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -353,7 +366,8 @@ def main() -> None:
         connection_corrections=(load(a.connection_corrections)["corrections"] if a.connection_corrections else None),
         slopes=load(a.slopes)["slopes"] if a.slopes else None,
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
-        identity_register=Path(a.identity_register) if a.identity_register else None,
+        identity_register=(Path(a.identity_register) if a.identity_register
+                           else (Path(a.out_dir) / "identity-register.json" if a.canonical_ids else None)),
         member_information=a.member_information,
         end_details=load(a.end_details) if a.end_details else None)
     s = report["stages"]

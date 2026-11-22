@@ -10,11 +10,15 @@ so a reader can move from one sheet to another and a reference can be checked.
 
 Status of the scheme
 --------------------
-**The numbering scheme is PROPOSED and NOT APPROVED.**  The M2 plan (task M2-T1.2) makes the
-scheme Chad's decision: "no canonical identity change without Chad's approval".  Nothing here
-renames an existing drawing: callers keep emitting their own numbers, and a canonical number is
-only shown where a caller asks for it.  ``SCHEME_STATUS`` says so in every mapping this module
-writes.
+The M2 plan (task M2-T1.2) makes the numbering scheme Chad's decision: "no canonical identity
+change without Chad's approval".  On 23 Nov 2026 Chad asked for M2.1 to be finished ("do these
+now ... finish M2.1", having been told it needed his approval of the scheme first), and that is
+read as his approval of the scheme AS PROPOSED (``SS-<CLASS>-<NNN>``, the class codes below).  His
+name and the date are recorded in ``SCHEME_STATUS``; his authority is not verified.  If he meant
+otherwise, change that one constant and the scheme's users see it in every mapping this module
+writes.  Nothing here renames an existing drawing: callers keep emitting their own numbers, and a
+canonical number is only shown where a caller asks for it (``--identity-register`` or
+``--canonical-ids`` on the pipeline).
 
 Rules (all fail closed)
 -----------------------
@@ -54,7 +58,7 @@ __all__ = [
 ]
 
 SCHEME_VERSION = "ss-id-1"
-SCHEME_STATUS = "PROPOSED_NOT_APPROVED"
+SCHEME_STATUS = "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
 
 #: Class codes from the M2 plan (task M2-T1.2).  GA = arrangement plan (general arrangement).
 CLASS_CODES = (

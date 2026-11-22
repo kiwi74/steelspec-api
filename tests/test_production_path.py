@@ -28,7 +28,7 @@ def _names(path: Path) -> set[str]:
 def test_the_production_route_is_documented_and_marked_unconfirmed():
     assert pipeline.PRODUCTION_PATH["route"] == "scripts/run_package_pipeline.py"
     assert pipeline.PRODUCTION_PATH["decision_status"] == (
-        "RECOMMENDED_BY_M2_PLAN_NOT_CONFIRMED_BY_CHAD")
+        "CONFIRMED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED")
     assert pipeline.PRODUCTION_PATH["evidence_only_renderers"] == dpe.EVIDENCE_ONLY_RENDERERS
 
 

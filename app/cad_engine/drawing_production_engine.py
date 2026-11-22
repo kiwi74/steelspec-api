@@ -90,6 +90,7 @@ __all__ = [
     "DRAWING_CLASS_CONNECTION",
     "DRAWING_CLASSES",
     "EVIDENCE_ONLY_RENDERERS",
+    "EVIDENCE_ONLY_BANNER",
     "ConnectionDrawingModel",
     "build_connection_drawing_model",
     "connection_category",
@@ -196,6 +197,10 @@ QA_CODES = (
 )
 
 REVIEW_BANNER = "NOT FOR FABRICATION — ENGINEERING INFORMATION INCOMPLETE"
+#: M2.1 (task M2-T1.1), opt-in: printed on a sheet from an evidence-only renderer when asked, so a
+#: reader cannot take it for a production drawing.  Off by default (existing sheets are unchanged).
+EVIDENCE_ONLY_BANNER = ("EVIDENCE SHEET ONLY — NOT A PRODUCTION DRAWING. PRODUCTION SHEETS COME FROM "
+                        "scripts/run_package_pipeline.py")
 PLACEMENT_CLASSIFICATION_FACT = "FACT"
 
 _SHEET_W_MM = 420.0
@@ -2338,8 +2343,9 @@ class _Sheet:
     def __init__(
         self, c, *, drawing_number: str, drawing_class: str, subject: str,
         revision: str, package_id: str, project_id: str, banner: bool,
-        status: str, issue_date: str,
+        status: str, issue_date: str, evidence_only_banner: bool = False,
     ) -> None:
+        self.evidence_only_banner = evidence_only_banner
         self.c = c
         self.drawing_number = drawing_number
         self.drawing_class = drawing_class
@@ -2398,6 +2404,9 @@ class _Sheet:
             self.text(12, 270, REVIEW_BANNER,
                       ("Helvetica-Bold", 10), color=colors.HexColor("#B00020"))
             self.c.setFillColor(colors.black)
+        if self.evidence_only_banner:
+            self.text(12, 264, EVIDENCE_ONLY_BANNER,
+                      ("Helvetica-Bold", 7), color=colors.HexColor("#B00020"))
         # Title block
         x0, y0, w, h = _SHEET_W_MM - 10 - _TITLE_BLOCK_W_MM, 10, \
             _TITLE_BLOCK_W_MM, _TITLE_BLOCK_H_MM
@@ -2576,14 +2585,16 @@ def _draw_profile(sheet: _Sheet, x, y, w, h, profile: Mapping[str, Any]) -> None
 
 def render_part_drawing(model: PartDrawingModel, path: str | Path, *,
                         package: DesignFabricationPackage,
-                        issue_date: datetime.date) -> Path:
+                        issue_date: datetime.date,
+                    evidence_only_banner: bool = False) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
         c, drawing_number=model.drawing_number,
         drawing_class="PART", subject=model.part_id, revision=model.revision,
         package_id=package.identity.package_id,
         project_id=package.identity.project_id, banner=True,
-        status=model.status, issue_date=issue_date.isoformat())
+        status=model.status, issue_date=issue_date.isoformat(),
+        evidence_only_banner=evidence_only_banner)
     views = model.views or ()
     slot_w = 80
     for index, view in enumerate(views):
@@ -2621,7 +2632,8 @@ def render_part_drawing(model: PartDrawingModel, path: str | Path, *,
 
 def render_member_drawing(model: MemberDrawingModel, path: str | Path, *,
                           package: DesignFabricationPackage,
-                          issue_date: datetime.date) -> Path:
+                          issue_date: datetime.date,
+                      evidence_only_banner: bool = False) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
         c, drawing_number=model.drawing_number,
@@ -2629,7 +2641,8 @@ def render_member_drawing(model: MemberDrawingModel, path: str | Path, *,
         revision=model.revision,
         package_id=package.identity.package_id,
         project_id=package.identity.project_id, banner=True,
-        status=model.status, issue_date=issue_date.isoformat())
+        status=model.status, issue_date=issue_date.isoformat(),
+        evidence_only_banner=evidence_only_banner)
     views = list(model.views)
     if views:
         elevation = views[0]
@@ -2665,7 +2678,8 @@ def render_member_drawing(model: MemberDrawingModel, path: str | Path, *,
 
 def render_assembly_drawing(model: AssemblyDrawingModel, path: str | Path, *,
                             package: DesignFabricationPackage,
-                            issue_date: datetime.date) -> Path:
+                            issue_date: datetime.date,
+                        evidence_only_banner: bool = False) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
         c, drawing_number=model.drawing_number,
@@ -2673,7 +2687,8 @@ def render_assembly_drawing(model: AssemblyDrawingModel, path: str | Path, *,
         revision=model.revision,
         package_id=package.identity.package_id,
         project_id=package.identity.project_id, banner=True,
-        status=model.status, issue_date=issue_date.isoformat())
+        status=model.status, issue_date=issue_date.isoformat(),
+        evidence_only_banner=evidence_only_banner)
     placements = model.placements
     if placements:
         xs = [item["x_mm"] for item in placements]
@@ -2825,6 +2840,7 @@ def generate_drawing_package(
     placements: Sequence[PlacementEvidence] = (),
     overwrite: bool = False,
     practice: PracticeProfile | None = None,
+    evidence_only_banner: bool = False,
 ) -> DrawingProductionResult:
     """Build every evidence-supported drawing and a structured plan for the rest."""
     if not isinstance(package, DesignFabricationPackage):
@@ -2924,7 +2940,8 @@ def generate_drawing_package(
             continue
         path = drawings_dir / f"{model.drawing_number}-part.pdf"
         try:
-            render_part_drawing(model, path, package=package, issue_date=date)
+            render_part_drawing(model, path, package=package, issue_date=date,
+                                 evidence_only_banner=evidence_only_banner)
         except Exception as error:  # partial generation: record, never suppress
             global_qa.append(_qa(
                 QA_DRAWING_BLOCKED, QA_SEVERITY_BLOCKING,
@@ -2955,7 +2972,8 @@ def generate_drawing_package(
             continue
         path = drawings_dir / f"{model.drawing_number}-member.pdf"
         try:
-            render_member_drawing(model, path, package=package, issue_date=date)
+            render_member_drawing(model, path, package=package, issue_date=date,
+                                   evidence_only_banner=evidence_only_banner)
         except Exception as error:  # partial generation: record, never suppress
             global_qa.append(_qa(
                 QA_DRAWING_BLOCKED, QA_SEVERITY_BLOCKING,
@@ -2986,7 +3004,8 @@ def generate_drawing_package(
             continue
         path = drawings_dir / f"{model.drawing_number}-assembly.pdf"
         try:
-            render_assembly_drawing(model, path, package=package, issue_date=date)
+            render_assembly_drawing(model, path, package=package, issue_date=date,
+                                     evidence_only_banner=evidence_only_banner)
         except Exception as error:  # partial generation: record, never suppress
             global_qa.append(_qa(
                 QA_DRAWING_BLOCKED, QA_SEVERITY_BLOCKING,
@@ -3019,7 +3038,8 @@ def generate_drawing_package(
         path = drawings_dir / f"{model.drawing_number}-connection.pdf"
         try:
             render_connection_drawing(
-                model, path, package=package, issue_date=date)
+                model, path, package=package, issue_date=date,
+                evidence_only_banner=evidence_only_banner)
         except Exception as error:  # partial generation: record, never suppress
             global_qa.append(_qa(
                 QA_DRAWING_BLOCKED, QA_SEVERITY_BLOCKING,
@@ -3203,6 +3223,7 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
                               package: DesignFabricationPackage,
                               issue_date: datetime.date,
                               weld_symbols: bool = False,
+                              evidence_only_banner: bool = False,
                               hole_rows: Sequence[Mapping[str, Any]] | None = None) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
@@ -3211,7 +3232,8 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
         revision=model.revision,
         package_id=package.identity.package_id,
         project_id=package.identity.project_id, banner=True,
-        status=model.status, issue_date=issue_date.isoformat())
+        status=model.status, issue_date=issue_date.isoformat(),
+        evidence_only_banner=evidence_only_banner)
     if model.views and model.views[0].kind != "EVIDENCE":
         slot_w = 80
         for index, view in enumerate(model.views):

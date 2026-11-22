@@ -148,8 +148,8 @@ def test_round_trip_keeps_numbers_and_never_reuses_a_dropped_number():
     r = _register()
     data = r.to_mapping()
     assert data["scheme_version"] == SCHEME_VERSION
-    assert data["scheme_status"] == SCHEME_STATUS == "PROPOSED_NOT_APPROVED"
-    assert all(d["scheme_status"] == "PROPOSED_NOT_APPROVED" for d in data["drawings"])
+    assert data["scheme_status"] == SCHEME_STATUS == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
+    assert all(d["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED" for d in data["drawings"])
     back = IdentityRegister.from_mapping(data)
     assert back.to_mapping() == data
     # drop the highest MBR drawing from the file, but keep the declared next sequence
