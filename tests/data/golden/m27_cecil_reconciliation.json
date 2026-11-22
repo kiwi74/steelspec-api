@@ -1,0 +1,8 @@
+{
+ "sheet": "m27_cecil_reconciliation",
+ "dpi": 100,
+ "date": "2026-11-23",
+ "pages": 2,
+ "inputs": "REAL \u2014 tests/data/cecil/cecil-road-register-and-pairing.json (sha256 in its README)",
+ "source": "tests/test_m27_goldens.py"
+}
