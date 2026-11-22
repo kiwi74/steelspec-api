@@ -47,6 +47,7 @@ __all__ = [
     "build_weld_rows",
     "build_plate_rows",
     "render_connection_schedules",
+    "plate_list_totals",
     "STATUS_PLATE_COMPLETE",
     "STATUS_PLATE_INCOMPLETE",
 ]
@@ -224,6 +225,35 @@ _WELD_W = (24, 24, 40, 28, 28, 52, 168)
 _WELD_H = ("CONNECTION", "DETAIL", "TYPE", "SIZE (MM)", "LENGTH", "LOCATION / SIDE", "REMARKS")
 
 
+def plate_list_totals(plate_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Pieces and mass for the whole plate list, but ONLY when every row is complete.
+
+    A row counts only when its status says the outline, grade and quantity are held and nothing conflicts,
+    its quantity is a positive whole number and its mass (each) is a positive number.  One incomplete row
+    withholds both totals: a partial sum would read as the job's plate quantity.  Bolt and weld schedules
+    have no totals here: how often a detail occurs on the job is not established.
+    """
+    incomplete = 0
+    pieces, mass = 0, 0.0
+    for row in plate_rows:
+        qty = row.get("quantity")
+        try:
+            each = float(row.get("mass_kg"))
+        except (TypeError, ValueError):
+            each = 0.0
+        good = (row.get("status") == STATUS_PLATE_COMPLETE and isinstance(qty, int)
+                and not isinstance(qty, bool) and qty > 0 and each > 0 and each == each
+                and each != float("inf"))
+        if good:
+            pieces += qty
+            mass += qty * each
+        else:
+            incomplete += 1
+    complete = bool(plate_rows) and incomplete == 0
+    return {"rows": len(plate_rows), "incomplete_rows": incomplete,
+            "pieces": pieces if complete else None, "mass_kg": round(mass, 2) if complete else None}
+
+
 def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
     remarks = []
     missing = tuple(row.get("missing") or ())
@@ -269,12 +299,21 @@ def _weld_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
             f"{location} / {side}", row["remarks"])
 
 
+def _totals_note(plate_rows: Sequence[Mapping[str, Any]]) -> str:
+    t = plate_list_totals(plate_rows)
+    plates = (f"PLATE LIST TOTAL: {t['pieces']} PIECES, {t['mass_kg']:g} KG (EVERY ROW COMPLETE)"
+              if t["pieces"] is not None else
+              f"NO PLATE TOTAL: {t['incomplete_rows']} OF {t['rows']} ROWS ARE INCOMPLETE")
+    return plates + ".  NO BOLT OR WELD TOTAL IS GIVEN: HOW OFTEN EACH DETAIL OCCURS IS NOT ESTABLISHED."
+
+
 def render_connection_schedules(
     path: str | Path, *, bolt_rows: Sequence[Mapping[str, Any]],
     weld_rows: Sequence[Mapping[str, Any]], plate_rows: Sequence[Mapping[str, Any]],
     package_id: str, project_id: str, issue_date: datetime.date,
     hole_rows: Sequence[Mapping[str, Any]] = (),
     drawing_number: str = "SS-SCH-C-001", revision: str = "A", notes: Sequence[str] = (),
+    totals: bool = False,
 ) -> Path:
     """Render the plate list, bolt schedule and weld schedule, paginated per table."""
     if not (bolt_rows or weld_rows or plate_rows or hole_rows):
@@ -332,6 +371,7 @@ def render_connection_schedules(
                "EDGE DISTANCES ARE CENTRE TO EDGE, FROM THE PRINTED CHAIN: S | E = FROM THE START "
                "EDGE | TO THE END EDGE.  NO HOLE IS MADE FROM A BOLT SIZE OR COUNT.",)
               if hole_rows else ()),
+            *((_totals_note(plate_rows),) if totals and plate_rows else ()),
             f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED.",
             *notes,
         ]

@@ -136,7 +136,7 @@ def run_pipeline(
     member_information: bool = False, end_details: dict | None = None,
     assembly_schedule: bool = False, cutting_list: bool = False, cutting_list_records: dict | None = None,
     release_status: bool = False, approvals: list | None = None, revisions: list | None = None,
-    design_notes: list | None = None,
+    design_notes: list | None = None, schedule_totals: bool = False,
 ) -> dict:
     if end_details and not member_information:
         raise SystemExit("end details were given but --member-information is off: they would be ignored")
@@ -225,7 +225,8 @@ def run_pipeline(
             inputs_dir / "connection-schedules.pdf", bolt_rows=connection_rows.get("bolt_rows", []),
             weld_rows=connection_rows.get("weld_rows", []), plate_rows=connection_rows.get("plate_rows", []),
             hole_rows=connection_rows.get("hole_rows", []),
-            package_id=package_id, project_id=project_id, issue_date=issue_date, notes=tuple(reading_notes) + tuple(note_lines))
+            package_id=package_id, project_id=project_id, issue_date=issue_date, notes=tuple(reading_notes) + tuple(note_lines),
+            totals=schedule_totals)
         sheets.append(PackageSheet("SS-SCH-C-001", "CONNECTION SCHEDULES: PLATES, BOLTS, WELDS (DRAFT)", conn,
                                    status_note="rebuilt from the connection rows given"))
         if connection_rows.get("bolt_rows"):
@@ -414,6 +415,9 @@ def main() -> None:
     parser.add_argument("--revisions", help='JSON list of {"revision", "date", "description", "by"} added to the history')
     parser.add_argument("--design-notes", help='JSON list of {"text", "sheet", "note"}: the engineer\'s general notes, '
                         "adds SS-GEN-001; a note without text or citation is refused and listed")
+    parser.add_argument("--schedule-totals", action="store_true",
+                        help="M2.5, off by default: a plate list total on the connection schedules, only when every plate "
+                             "row is complete; never a bolt or weld total")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -442,7 +446,7 @@ def main() -> None:
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
         identity_register=(Path(a.identity_register) if a.identity_register
                            else (Path(a.out_dir) / "identity-register.json" if a.canonical_ids else None)),
-        member_information=a.member_information, assembly_schedule=a.assembly_schedule, cutting_list=a.cutting_list,
+        member_information=a.member_information, assembly_schedule=a.assembly_schedule, cutting_list=a.cutting_list, schedule_totals=a.schedule_totals,
         release_status=a.release_status, approvals=load(a.approvals) if a.approvals else None,
         revisions=load(a.revisions) if a.revisions else None,
         design_notes=load(a.design_notes) if a.design_notes else None,
