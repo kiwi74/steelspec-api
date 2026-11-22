@@ -236,6 +236,21 @@ def _positive(value: Any) -> float | None:
     return float(value)
 
 
+def _whole_quantity(value: Any) -> int | None:
+    """A printed quantity: a positive whole number.  A bool, zero, a negative or text is not."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _material_text(value: Any) -> str | None:
+    """A printed grade as text: non-blank text or a positive number.  Never a container repr."""
+    if isinstance(value, str):
+        return value.strip() or None
+    number = _positive(value)
+    return None if number is None else f"{number:g}"
+
+
 # ======================================================================================
 # Data model
 # ======================================================================================
@@ -1096,8 +1111,8 @@ def build_part_drawing_model(
         dimensions=dimensions,
         callouts=tuple(callouts),
         holes=holes,
-        material=str(part.material_grade) if part.material_grade else None,
-        quantity=part.quantity if isinstance(part.quantity, int) else None,
+        material=_material_text(part.material_grade),
+        quantity=_whole_quantity(part.quantity),
         views=tuple(views),
         source_ids=(part.source_id,) if part.source_id else (),
         citations=(part.citation,) if part.citation else (),

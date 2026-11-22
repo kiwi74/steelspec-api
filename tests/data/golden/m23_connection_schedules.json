@@ -1,0 +1,8 @@
+{
+ "sheet": "m23_connection_schedules",
+ "dpi": 100,
+ "date": "2026-11-23",
+ "pages": 3,
+ "inputs": "SYNTHETIC \u2014 no real job supplies this evidence",
+ "source": "tests/test_m23_goldens.py"
+}
