@@ -94,6 +94,19 @@ def build_bolt_rows(package: Any, practice: PracticeProfile | None = None) -> li
                 remark.append(f"{spec.basis} (R3)")
             if size and standard_hole_diameter_mm(size) is None:
                 remark.append(f"{size} IS NOT IN THE STANDARD HOLE TABLE: CHECK THE SIZE AGAINST THE DETAIL")
+            length_mm = bolt.get("length_mm")
+            if _num(length_mm):
+                length_text, length_status = f"{length_mm:g}", "PRINTED"
+            else:
+                length_text, length_status = NOT_ESTABLISHED, "NOT_ESTABLISHED"
+                remark.append("BOLT LENGTH NOT ESTABLISHED")
+            bolt_parts = bolt.get("part_ids")
+            if isinstance(bolt_parts, (list, tuple)) and bolt_parts and all(
+                    _text(item) for item in bolt_parts):
+                association = "PER BOLT GROUP: " + ", ".join(bolt_parts)
+            else:
+                association = "CONNECTION-LEVEL ONLY"
+                remark.append("BOLT-TO-PART ASSOCIATION NOT ESTABLISHED")
             rows.append({
                 "connection_id": connection.connection_id,
                 "detail": _detail(connection),
@@ -103,6 +116,8 @@ def build_bolt_rows(package: Any, practice: PracticeProfile | None = None) -> li
                 "grade": grade_text, "grade_status": grade_status,
                 "qty_per_detail": int(qty) if _num(qty) else None,
                 "hole": hole_text, "hole_status": hole_status,
+                "length": length_text, "length_status": length_status,
+                "association": association,
                 "remarks": "; ".join(remark),
             })
     return rows
@@ -169,6 +184,9 @@ def build_plate_rows(package: Any) -> list[dict[str, Any]]:
 _PLATE_W = (24, 30, 22, 26, 26, 26, 28, 14, 26, 166)
 _PLATE_H = ("PART", "TYPE", "DETAIL", "T (MM)", "W (MM)", "L (MM)", "GRADE", "QTY",
             "MASS EACH (KG)", "REMARKS")
+_HOLE_W = (24, 22, 14, 30, 30, 62, 26, 26, 52, 102)
+_HOLE_H = ("PART", "DETAIL", "COUNT", "DIA (MM)", "STATUS", "CENTRES (X, Y)",
+           "EDGE L (S | E)", "EDGE W (S | E)", "SOURCE", "REMARKS")
 _BOLT_W = (22, 22, 36, 36, 26, 26, 26, 30, 28, 136)
 _BOLT_H = ("CONNECTION", "DETAIL", "TYPE", "PARTS", "SIZE", "GRADE", "QTY / DETAIL",
            "HOLE DIA (MM)", "JOB TOTAL", "REMARKS")
@@ -195,6 +213,18 @@ def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
             row["mass_kg"] or "—", "; ".join(remarks))
 
 
+def _hole_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    remarks = list(row.get("reasons") or ())
+    if str(row.get("diameter_basis", "")).startswith("ASSUMED"):
+        remarks.append("DIAMETER ASSUMED; HOLE COUNT AND POSITIONS ARE NOT ESTABLISHED BY IT")
+    source = row.get("basis", "")
+    if row.get("confirmation") not in (None, "—"):
+        source = f"{source}; {row['confirmation']}"
+    return (row["part_id"], row["detail"], row["count"], row["diameter"], row["status"],
+            row["centres_text"], row["edge_length"], row["edge_width"], source,
+            "; ".join(remarks))
+
+
 def _bolt_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
     qty = row["qty_per_detail"]
     return (row["connection_id"], row["detail"], row["type"], row["parts"], row["size"],
@@ -211,16 +241,18 @@ def render_connection_schedules(
     path: str | Path, *, bolt_rows: Sequence[Mapping[str, Any]],
     weld_rows: Sequence[Mapping[str, Any]], plate_rows: Sequence[Mapping[str, Any]],
     package_id: str, project_id: str, issue_date: datetime.date,
+    hole_rows: Sequence[Mapping[str, Any]] = (),
     drawing_number: str = "SS-SCH-C-001", revision: str = "A", notes: Sequence[str] = (),
 ) -> Path:
     """Render the plate list, bolt schedule and weld schedule, paginated per table."""
-    if not (bolt_rows or weld_rows or plate_rows):
+    if not (bolt_rows or weld_rows or plate_rows or hole_rows):
         raise ValueError("nothing to schedule")
     blocks = [
         ("PLATE CUTTING LIST (PARTS)", _PLATE_W, _PLATE_H, [_plate_cells(r) for r in plate_rows]),
         ("BOLT SCHEDULE (QUANTITIES PER DETAIL)", _BOLT_W, _BOLT_H,
          [_bolt_cells(r) for r in bolt_rows]),
         ("WELD SCHEDULE", _WELD_W, _WELD_H, [_weld_cells(r) for r in weld_rows]),
+        ("PLATE HOLE SCHEDULE", _HOLE_W, _HOLE_H, [_hole_cells(r) for r in hole_rows]),
     ]
     pages: list[tuple[str, tuple, tuple, list]] = []
     for title, widths, headers, rows in blocks:
@@ -264,6 +296,10 @@ def render_connection_schedules(
             "ASSUMED R4 IS 8.8/S WHERE NONE IS PRINTED: CONFIRM BOTH AT ENGINEER APPROVAL.",
             "A WELD SIZE MARKED ASSUMED R2 IS THE S001 DEFAULT 6 MM CONTINUOUS FILLET WHERE A FILLET WELD "
             "PRINTS NO SIZE; R3 DESCRIBES 8.8 BOLTS AS HIGH-STRENGTH TO AS 1252: CONFIRM AT ENGINEER APPROVAL.",
+            *(("PLATE HOLES ARE PLACED ONLY FROM A SOURCE DETAIL WHOSE CHAINS CLOSE ON THE PLATE.  "
+               "EDGE DISTANCES ARE CENTRE TO EDGE, FROM THE PRINTED CHAIN: S | E = FROM THE START "
+               "EDGE | TO THE END EDGE.  NO HOLE IS MADE FROM A BOLT SIZE OR COUNT.",)
+              if hole_rows else ()),
             f"PACKAGE {package_id}.  FABRICATION MARKS ARE NOT ASSIGNED.",
             *notes,
         ]

@@ -211,6 +211,7 @@ def run_pipeline(
         conn = render_connection_schedules(
             inputs_dir / "connection-schedules.pdf", bolt_rows=connection_rows.get("bolt_rows", []),
             weld_rows=connection_rows.get("weld_rows", []), plate_rows=connection_rows.get("plate_rows", []),
+            hole_rows=connection_rows.get("hole_rows", []),
             package_id=package_id, project_id=project_id, issue_date=issue_date, notes=tuple(reading_notes) + tuple(note_lines))
         sheets.append(PackageSheet("SS-SCH-C-001", "CONNECTION SCHEDULES: PLATES, BOLTS, WELDS (DRAFT)", conn,
                                    status_note="rebuilt from the connection rows given"))
