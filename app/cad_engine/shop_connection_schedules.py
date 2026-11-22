@@ -32,6 +32,7 @@ from app.cad_engine.detailer_practice import (
     bolt_specification_note,
     standard_hole_diameter_mm,
 )
+from app.cad_engine.weld_symbols import symbol_refusals, weld_facts
 from app.cad_engine.shop_part_sheet import (
     BANNER_INCOMPLETE,
     _Canvas,
@@ -52,6 +53,7 @@ __all__ = [
 
 ROWS_PER_PAGE = 30
 NOT_ESTABLISHED = "NOT ESTABLISHED"
+NO_WELD_RECORD = "NO WELD RECORD"
 STATUS_PLATE_COMPLETE = "OUTLINE, GRADE AND QUANTITY HELD"
 STATUS_PLATE_INCOMPLETE = "INCOMPLETE"
 PLATE_OUTLINE_NOT_ESTABLISHED = "PLATE OUTLINE NOT ESTABLISHED — EVIDENCE INCOMPLETE"
@@ -123,11 +125,31 @@ def build_bolt_rows(package: Any, practice: PracticeProfile | None = None) -> li
     return rows
 
 
-def build_weld_rows(package: Any, practice: PracticeProfile | None = None) -> list[dict[str, Any]]:
-    """One row per weld record of every connection (R2 fills an unprinted fillet size)."""
+def build_weld_rows(
+    package: Any, practice: PracticeProfile | None = None, *, include_missing: bool = False,
+) -> list[dict[str, Any]]:
+    """One row per weld record of every connection (R2 fills an unprinted fillet size).
+
+    ``length``, ``location`` and ``side`` are shown only where the record prints them.  With
+    ``include_missing`` a connection with no weld record gets one NO WELD RECORD row (that
+    states the record is absent, not that no weld is required).
+    """
     rows: list[dict[str, Any]] = []
     for connection in package.connections:
+        if include_missing and not (connection.welds or ()):
+            rows.append({
+                "connection_id": connection.connection_id,
+                "detail": _detail(connection),
+                "type": NO_WELD_RECORD,
+                "size": NOT_ESTABLISHED, "size_status": "NOT_ESTABLISHED",
+                "length": NOT_ESTABLISHED,
+                "location": NOT_ESTABLISHED, "side": NOT_ESTABLISHED,
+                "symbol": "NO SYMBOL: NO WELD RECORD",
+                "remarks": "NO WELD RECORD IN THE PACKAGE FOR THIS CONNECTION; THIS DOES NOT "
+                           "STATE THAT NO WELD IS REQUIRED",
+            })
         for weld in connection.welds or ():
+            facts = weld_facts(weld)
             size = weld.get("size_mm")
             size_text, size_status = (f"{size:g}", "FACT") if _num(size) else (NOT_ESTABLISHED, "NOT_ESTABLISHED")
             remarks = "" if _num(size) else "SIZE NOT PRINTED IN THE PACKAGE RECORD"
@@ -137,12 +159,20 @@ def build_weld_rows(package: Any, practice: PracticeProfile | None = None) -> li
             if assumed is not None:
                 size_text, size_status = f"{assumed.value:g} (ASSUMED {assumed.rule_id})", STATUS_ASSUMED
                 remarks = "6 MM CONTINUOUS FILLET PER S001 STEELWORK NOTE 4"
+            refusals = symbol_refusals(facts)
+            symbol = ("SYMBOL POSSIBLE" if not refusals
+                      else "SYMBOL NOT DRAWN: " + "; ".join(refusals))
+            if refusals:
+                remarks = f"{remarks}; {symbol}" if remarks else symbol
             rows.append({
                 "connection_id": connection.connection_id,
                 "detail": _detail(connection),
                 "type": _text(weld.get("type")) or NOT_ESTABLISHED,
                 "size": size_text, "size_status": size_status,
-                "length": NOT_ESTABLISHED,
+                "length": f"{facts.length_mm:g}" if facts.length_mm else NOT_ESTABLISHED,
+                "location": facts.location or NOT_ESTABLISHED,
+                "side": facts.side or NOT_ESTABLISHED,
+                "symbol": symbol,
                 "remarks": remarks,
             })
     return rows
@@ -190,8 +220,8 @@ _HOLE_H = ("PART", "DETAIL", "COUNT", "DIA (MM)", "STATUS", "CENTRES (X, Y)",
 _BOLT_W = (22, 22, 36, 36, 26, 26, 26, 30, 28, 136)
 _BOLT_H = ("CONNECTION", "DETAIL", "TYPE", "PARTS", "SIZE", "GRADE", "QTY / DETAIL",
            "HOLE DIA (MM)", "JOB TOTAL", "REMARKS")
-_WELD_W = (24, 24, 50, 28, 28, 210)
-_WELD_H = ("CONNECTION", "DETAIL", "TYPE", "SIZE (MM)", "LENGTH", "REMARKS")
+_WELD_W = (24, 24, 40, 28, 28, 52, 168)
+_WELD_H = ("CONNECTION", "DETAIL", "TYPE", "SIZE (MM)", "LENGTH", "LOCATION / SIDE", "REMARKS")
 
 
 def _plate_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -233,8 +263,10 @@ def _bolt_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _weld_cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    location = row.get("location", NOT_ESTABLISHED)
+    side = row.get("side", NOT_ESTABLISHED)
     return (row["connection_id"], row["detail"], row["type"], row["size"], row["length"],
-            row["remarks"])
+            f"{location} / {side}", row["remarks"])
 
 
 def render_connection_schedules(

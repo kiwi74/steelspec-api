@@ -73,6 +73,12 @@ from app.cad_engine.detailer_practice import (
     PracticeProfile,
     assume_hole_diameter,
 )
+from app.cad_engine.weld_symbols import (
+    draw_weld_symbol,
+    symbol_refusals,
+    weld_facts,
+    weld_text,
+)
 from app.drawing_generator.drafting_style import DEFAULT_STYLE
 
 __all__ = [
@@ -1751,9 +1757,7 @@ def _connection_callouts(connection: PackageConnection) -> tuple[DrawingCallout,
     for weld in connection.welds:
         if not isinstance(weld, Mapping):
             continue
-        text = (
-            weld.get("verbatim") or weld.get("description")
-            or " ".join(str(item) for item in weld.values() if item))
+        text = weld_text(weld_facts(weld)) if any(weld.values()) else None
         if text:
             callouts.append(DrawingCallout(
                 kind="WELD", text=str(text), classification="FACT",
@@ -3084,9 +3088,36 @@ def _write_json(path: Path, value: Any) -> None:
         json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _draw_weld_symbols(sheet: "_Sheet", model: ConnectionDrawingModel) -> None:
+    """Weld symbol keys for welds whose record prints type, size, side and location.
+
+    Opt-in (``weld_symbols=True``).  A weld that cannot be drawn is listed with the reason;
+    nothing is drawn for an assumed size.  Room for three symbols; the rest are listed.
+    """
+    drawn = 0
+    skipped: list[str] = []
+    for index, weld in enumerate(model.welds, start=1):
+        facts = weld_facts(weld)
+        reasons = symbol_refusals(facts)
+        if reasons:
+            skipped.append(f"WELD {index}: SYMBOL NOT DRAWN — " + "; ".join(reasons))
+        elif drawn >= 3:
+            skipped.append(f"WELD {index}: SYMBOL NOT DRAWN — NO ROOM ON THIS SHEET")
+        else:
+            draw_weld_symbol(sheet, 28 + drawn * 80, 96, facts)
+            drawn += 1
+    if len(skipped) > 3:
+        skipped = skipped[:2] + [f"AND {len(skipped) - 2} MORE WELD SYMBOLS NOT DRAWN"]
+    cursor = 77.0
+    for line in skipped:
+        sheet.text(20, cursor, line, _FONT.info, size=5.8)
+        cursor -= 3.5
+
+
 def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *,
                               package: DesignFabricationPackage,
-                              issue_date: datetime.date) -> Path:
+                              issue_date: datetime.date,
+                              weld_symbols: bool = False) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
         c, drawing_number=model.drawing_number,
@@ -3114,6 +3145,8 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
         for line in lines:
             sheet.text(20, cursor, line, _FONT.info, size=6.5)
             cursor -= 4.5
+    if weld_symbols:
+        _draw_weld_symbols(sheet, model)
     sheet.notes_block(
         "CONNECTION EVIDENCE",
         list(model.notes)
