@@ -43,6 +43,7 @@ def add_cross_references(
     schedule_number: str = "",
     connection_schedule_number: str = "",
     bolt_list_number: str = "",
+    assembly_schedule_number: str = "",
 ) -> tuple[list[PackageSheet], dict[str, Any]]:
     """Return the sheets with the references set, and a count of what was made.
 
@@ -60,12 +61,14 @@ def add_cross_references(
     connection_sheet = connection_schedule_number if connection_schedule_number in present else ""
     bolt_sheet = bolt_list_number if bolt_list_number in present else ""
     schedule_sheet = schedule_number if schedule_number in present else ""
+    assembly_schedule_sheet = assembly_schedule_number if assembly_schedule_number in present else ""
 
     for asm in assemblies:
         number = str(asm.get("drawing_number"))
         if number not in present:
             continue
         detail_of[number] = f"DETAIL {asm.get('number')}"
+        _add(refs, assembly_schedule_sheet, "assembly", number)
         _add(refs, number, "connection", connection_sheet)
         for member in asm.get("members") or ():
             target = member_sheet.get(str(member.get("run")))

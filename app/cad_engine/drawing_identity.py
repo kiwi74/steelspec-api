@@ -61,8 +61,9 @@ SCHEME_VERSION = "ss-id-1"
 SCHEME_STATUS = "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
 
 #: Class codes from the M2 plan (task M2-T1.2).  GA = arrangement plan (general arrangement).
+#: SCH-A (assembly schedule, M2-T4.3) was added after the scheme was approved; Chad has not seen it.
 CLASS_CODES = (
-    "GA", "ASM", "MBR", "PLT", "CON", "SCH-C", "SCH-M", "BLT", "COV", "REG", "SUM", "STD",
+    "GA", "ASM", "MBR", "PLT", "CON", "SCH-C", "SCH-M", "SCH-A", "BLT", "COV", "REG", "SUM", "STD",
 )
 
 #: What a cross-reference may say about its target.
@@ -289,7 +290,7 @@ class IdentityRegister:
 #: no class here: it is left without a canonical number rather than guessed.
 LEGACY_PREFIX_CLASSES = (
     ("SS-GA-", "GA"), ("SS-ASM-", "ASM"), ("SS-MBR-", "MBR"), ("SS-DWG-P-", "PLT"),
-    ("SS-DWG-X-", "CON"), ("SS-SCH-C-", "SCH-C"), ("SS-SCH-M-", "SCH-M"), ("SS-BLT-", "BLT"),
+    ("SS-DWG-X-", "CON"), ("SS-SCH-C-", "SCH-C"), ("SS-SCH-M-", "SCH-M"), ("SS-SCH-A-", "SCH-A"), ("SS-BLT-", "BLT"),
     ("SS-COV-", "COV"), ("SS-REG-", "REG"), ("SS-SUM-", "SUM"), ("SS-STD-", "STD"),
 )
 

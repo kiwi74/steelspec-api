@@ -48,6 +48,8 @@ from app.cad_engine.connection_corrections import apply_corrections
 from app.cad_engine.register_overlay import apply_register_overlay
 from app.cad_engine.run_slope import apply_slopes
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
+from app.cad_engine.assembly_register import build_assembly_register
+from app.cad_engine.shop_assembly_schedule import ASSEMBLY_SCHEDULE_NUMBER, render_assembly_schedule
 from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
 from app.cad_engine.shop_connection_schedules import render_connection_schedules
 from app.cad_engine.detailer_practice import R1_R2_R3_R4_R9_PROFILE, with_shop_library
@@ -127,6 +129,7 @@ def run_pipeline(
     slopes: dict | None = None, register_overlay: dict | None = None,
     identity_register: Path | None = None,
     member_information: bool = False, end_details: dict | None = None,
+    assembly_schedule: bool = False,
 ) -> dict:
     if end_details and not member_information:
         raise SystemExit("end details were given but --member-information is off: they would be ignored")
@@ -264,6 +267,18 @@ def run_pipeline(
         sheets.append(PackageSheet(asm["drawing_number"], f"FITTING / ASSEMBLY: DETAIL {asm['number']} ({asm['section']})",
                                    asm_path, status_note=f"member ends: {ends}"))
     report["stages"]["assemblies"] = {"sheets": len(assemblies), "details": [a["number"] for a in assemblies]}
+    if assembly_schedule:
+        # opt-in (M2.4): the assembly candidate register as a schedule sheet; no mark, no quantity, no total
+        register_rows = build_assembly_register(assemblies, manifest["runs"], connection_rows)
+        if register_rows["rows"] or register_rows["not_assembled"]:
+            asm_dir.mkdir(exist_ok=True)
+            sched_path = render_assembly_schedule(
+                asm_dir / f"{ASSEMBLY_SCHEDULE_NUMBER}.pdf", register=register_rows,
+                package_id=package_id, project_id=project_id, issue_date=issue_date)
+            sheets.append(PackageSheet(ASSEMBLY_SCHEDULE_NUMBER, "ASSEMBLY SCHEDULE (DRAFT)", sched_path,
+                                       status_note=f"{register_rows['summary']['assembly_rows']} assembly sheets; "
+                                                   "no mark or quantity"))
+        report["stages"]["assembly_schedule"] = register_rows["summary"]
     sheets.append(PackageSheet(SCHEDULE_NUMBER, "MEMBER SCHEDULE OF RUNS (DRAFT)", runs_dir / manifest["schedule"],
                                status_note="cut length only where both ends and both deductions exist"))
     for item in manifest["runs"]:
@@ -284,7 +299,8 @@ def run_pipeline(
         sheets, report["cross_references"] = add_cross_references(
             sheets, runs=manifest["runs"], assemblies=assemblies, connection_rows=connection_rows,
             parts_written=parts_written, schedule_number=SCHEDULE_NUMBER,
-            connection_schedule_number="SS-SCH-C-001", bolt_list_number=BOLT_LIST_NUMBER)
+            connection_schedule_number="SS-SCH-C-001", bolt_list_number=BOLT_LIST_NUMBER,
+            assembly_schedule_number=ASSEMBLY_SCHEDULE_NUMBER)
         sheets, report["identities"] = _with_canonical_ids(sheets, Path(identity_register))
     package = assemble_package(sheets, out_dir / "package.pdf", package_id=package_id, project_id=project_id,
                                issue_date=issue_date, rules_used=rules, questions=questions,
@@ -340,6 +356,10 @@ def main() -> None:
                         "(see app/cad_engine/drawing_identity.py)")
     parser.add_argument("--canonical-ids", action="store_true",
                         help="the same, with the register file kept at <out-dir>/identity-register.json")
+    parser.add_argument("--assembly-schedule", action="store_true",
+                        help="M2.4, off by default: add the assembly schedule sheet (SS-SCH-A-001): one row per assembly "
+                             "sheet with mark NOT ASSIGNED, quantity NOT ESTABLISHED, a fit status, and the member ends "
+                             "that name a detail but are in no assembly")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -368,7 +388,7 @@ def main() -> None:
         register_overlay=load(a.register_overlay) if a.register_overlay else None,
         identity_register=(Path(a.identity_register) if a.identity_register
                            else (Path(a.out_dir) / "identity-register.json" if a.canonical_ids else None)),
-        member_information=a.member_information,
+        member_information=a.member_information, assembly_schedule=a.assembly_schedule,
         end_details=load(a.end_details) if a.end_details else None)
     s = report["stages"]
     if report.get("connection_corrections"):
