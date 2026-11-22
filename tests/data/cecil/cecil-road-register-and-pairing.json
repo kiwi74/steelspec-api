@@ -1,0 +1,706 @@
+{
+ "job": "26 Cecil Road, Milford (Smale House)",
+ "design_set": "36113 MSC Consulting Group, COORDINATION, S102 rev J, S103 rev I, S206 rev B",
+ "shop_contract": "C1159 (detailer DLR)",
+ "design_schedule_as_printed": {
+  "B2": "150 PFC",
+  "B3": "180 UB 18",
+  "B4": "200 UB 25",
+  "B6": "200 UC 46",
+  "B7": "FACETED 200 PFC",
+  "B8": "250 UB 31",
+  "B9": "200 PFC",
+  "B10": "250 UB 37",
+  "B11": "200 UB 22",
+  "B12": "250 UB 31",
+  "B15": "180 PFC",
+  "B17": "2/200 PFC WELDED TOE TO TOE",
+  "B21": "89 x 6 SHS",
+  "B26": "150 UC 23",
+  "B27": "250 UC 73",
+  "B28": "2/250 PFC (WELDED TOE TO TOE)",
+  "B29": "310 UB 40",
+  "B31": "101.6 x 3.2 CHS",
+  "EA1": "100 x 10 EA",
+  "EA2": "200 x 16 EA",
+  "EA3": "200 x 16 EA",
+  "PT1": "230 PFC PORTAL FRAME",
+  "PT2": "200 UC 46 PORTAL FRAME",
+  "PT3": "250 UC 73 PORTAL BEAM",
+  "C2": "89 x 6.0 SHS",
+  "C3": "150 x 9 SHS",
+  "C4": "310 UB 46",
+  "C5": "230 PFC",
+  "C6": "250 x 100 x 9 S/S RHS",
+  "C10": "219 x 6 CHS"
+ },
+ "design_prints_member_lengths": false,
+ "shop_straight_members": {
+  "019": [
+   "89X6.0SHS",
+   2617,
+   1,
+   1
+  ],
+  "025": [
+   "200UB25",
+   3526,
+   1,
+   3
+  ],
+  "049x": [
+   "230X75PFC",
+   4211,
+   1,
+   4
+  ],
+  "054": [
+   "150X75PFC",
+   2953,
+   1,
+   7
+  ],
+  "059": [
+   "219X6.4CHS",
+   3600,
+   1,
+   8
+  ],
+  "060": [
+   "150X75PFC",
+   1454,
+   1,
+   9
+  ],
+  "061": [
+   "200UB25",
+   4281,
+   1,
+   10
+  ],
+  "062": [
+   "89X6.0SHS",
+   2617,
+   1,
+   11
+  ],
+  "064": [
+   "200UB25",
+   3884,
+   1,
+   13
+  ],
+  "080x": [
+   "200UB25",
+   4159,
+   1,
+   16
+  ],
+  "081": [
+   "200UC46",
+   6947,
+   1,
+   17
+  ],
+  "082": [
+   "150X9.0SHS",
+   2627,
+   1,
+   18
+  ],
+  "084": [
+   "180UB18",
+   3529,
+   1,
+   20
+  ],
+  "086x": [
+   "200UB25",
+   1595,
+   1,
+   22
+  ],
+  "087x": [
+   "200UB25",
+   1227,
+   1,
+   23
+  ],
+  "088x": [
+   "200UB25",
+   1452,
+   1,
+   24
+  ],
+  "089": [
+   "180UB18",
+   3915,
+   1,
+   25
+  ],
+  "090x": [
+   "200UB25",
+   1157,
+   1,
+   26
+  ],
+  "093": [
+   "200UB25",
+   4056,
+   1,
+   29
+  ],
+  "094": [
+   "200UB25",
+   3548,
+   1,
+   30
+  ],
+  "095x": [
+   "200UC46",
+   1012,
+   1,
+   31
+  ],
+  "096x": [
+   "200UC46",
+   813,
+   1,
+   32
+  ],
+  "097x": [
+   "200UC46",
+   1987,
+   1,
+   33
+  ],
+  "104x": [
+   "230X75PFC",
+   2590,
+   1,
+   34
+  ],
+  "117x": [
+   "200X75PFC",
+   799,
+   1,
+   35
+  ],
+  "118x": [
+   "200X75PFC",
+   809,
+   1,
+   36
+  ],
+  "CRV008": [
+   "200X75PFC",
+   3787,
+   1,
+   31
+  ],
+  "CRV012": [
+   "200X75PFC",
+   3614,
+   1,
+   32
+  ],
+  "CRV020": [
+   "200X75PFC",
+   6318,
+   1,
+   33
+  ],
+  "CRV034": [
+   "200X75PFC",
+   1169,
+   1,
+   34
+  ],
+  "CRV035": [
+   "200X75PFC",
+   1559,
+   1,
+   35
+  ],
+  "CRV036": [
+   "200X75PFC",
+   1423,
+   1,
+   36
+  ],
+  "CRV037": [
+   "200X75PFC",
+   1836,
+   1,
+   37
+  ],
+  "024": [
+   "89X6.0SHS",
+   2704,
+   1,
+   2
+  ],
+  "051": [
+   "89X6.0SHS",
+   2697,
+   1,
+   5
+  ],
+  "053": [
+   "89X6.0SHS",
+   3305,
+   1,
+   6
+  ],
+  "083": [
+   "89X6.0SHS",
+   2609,
+   1,
+   19
+  ],
+  "085": [
+   "89X6.0SHS",
+   2607,
+   1,
+   21
+  ],
+  "092": [
+   "89X6.0SHS",
+   2797,
+   1,
+   28
+  ]
+ },
+ "shop_curved_level1": {
+  "CRV001": [
+   "100X10EA",
+   1088,
+   1,
+   1
+  ],
+  "CRV002": [
+   "200X75PFC",
+   677,
+   1,
+   2
+  ],
+  "CRV003x": [
+   "200X75PFC",
+   9748,
+   1,
+   3
+  ],
+  "CRV005x": [
+   "200X75PFC",
+   9749,
+   1,
+   4
+  ],
+  "CRV006": [
+   "200X75PFC",
+   1346,
+   1,
+   5
+  ],
+  "CRV007": [
+   "200X75PFC",
+   989,
+   1,
+   6
+  ],
+  "CRV009": [
+   "200X75PFC",
+   4416,
+   1,
+   7
+  ],
+  "CRV010x": [
+   "200X75PFC",
+   2473,
+   1,
+   8
+  ],
+  "CRV011": [
+   "200X75PFC",
+   1880,
+   1,
+   9
+  ],
+  "CRV014x": [
+   "200X75PFC",
+   4233,
+   1,
+   10
+  ],
+  "CRV015": [
+   "200X75PFC",
+   829,
+   1,
+   11
+  ],
+  "CRV016": [
+   "200X75PFC",
+   761,
+   1,
+   12
+  ],
+  "CRV017": [
+   "200X75PFC",
+   1237,
+   1,
+   13
+  ],
+  "CRV018": [
+   "200X75PFC",
+   1438,
+   1,
+   14
+  ],
+  "CRV019x": [
+   "200X75PFC",
+   2501,
+   1,
+   15
+  ],
+  "CRV022": [
+   "200X75PFC",
+   1798,
+   1,
+   16
+  ],
+  "CRV023": [
+   "200X75PFC",
+   1759,
+   1,
+   17
+  ],
+  "CRV024x": [
+   "200X75PFC",
+   2630,
+   1,
+   18
+  ],
+  "CRV025x": [
+   "200X75PFC",
+   2799,
+   1,
+   19
+  ],
+  "CRV026": [
+   "250X90PFC",
+   3514,
+   1,
+   20
+  ],
+  "CRV027": [
+   "250X90PFC",
+   3361,
+   1,
+   21
+  ],
+  "CRV028": [
+   "200X75PFC",
+   2786,
+   1,
+   22
+  ],
+  "CRV029": [
+   "200X75PFC",
+   2892,
+   1,
+   23
+  ],
+  "CRV030x": [
+   "200X75PFC",
+   3381,
+   1,
+   24
+  ],
+  "CRV031x": [
+   "200X75PFC",
+   3560,
+   1,
+   25
+  ],
+  "CRV033": [
+   "200X75PFC",
+   785,
+   1,
+   27
+  ]
+ },
+ "shop_assembly_members": {
+  "004x": {
+   "desc": "200UC46",
+   "length": 4798,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "015x": {
+   "desc": "200UC46",
+   "length": 2897,
+   "qty": 2,
+   "assembly": "A003"
+  },
+  "043x": {
+   "desc": "150UC23",
+   "length": 558,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "045x": {
+   "desc": "150UC23",
+   "length": 1089,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "046x": {
+   "desc": "250UC73",
+   "length": 706,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "070x": {
+   "desc": "250UC73",
+   "length": 364,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "100x": {
+   "desc": "250UB37",
+   "length": 1322,
+   "qty": 1,
+   "assembly": "A003"
+  },
+  "003x": {
+   "desc": "310UB46",
+   "length": 2921,
+   "qty": 2,
+   "assembly": "A004"
+  },
+  "005x": {
+   "desc": "250UC73",
+   "length": 3236,
+   "qty": 1,
+   "assembly": "A004"
+  },
+  "002x": {
+   "desc": "250UC73",
+   "length": 4249,
+   "qty": 1,
+   "assembly": "A005"
+  },
+  "069x": {
+   "desc": "250UC73",
+   "length": 1842,
+   "qty": 1,
+   "assembly": "A005"
+  },
+  "074x": {
+   "desc": "250UC73",
+   "length": 1700,
+   "qty": 1,
+   "assembly": "A005"
+  },
+  "055x": {
+   "desc": "200X75PFC",
+   "length": 1408,
+   "qty": 1,
+   "assembly": "A006"
+  },
+  "057x": {
+   "desc": "200X75PFC",
+   "length": 323,
+   "qty": 1,
+   "assembly": "A006"
+  },
+  "CRV003x": {
+   "desc": "200X75PFC",
+   "length": 9754,
+   "qty": 1,
+   "assembly": "A007"
+  },
+  "022x": {
+   "desc": "180X75PFC",
+   "length": 1640,
+   "qty": 1,
+   "assembly": "A008"
+  },
+  "023x": {
+   "desc": "180X75PFC",
+   "length": 1303,
+   "qty": 1,
+   "assembly": "A008"
+  },
+  "028x": {
+   "desc": "180X75PFC",
+   "length": 1650,
+   "qty": 1,
+   "assembly": "A008"
+  },
+  "CL017": {
+   "desc": "100X10EA",
+   "length": 1086,
+   "qty": 1,
+   "assembly": "A008"
+  },
+  "CL018": {
+   "desc": "SHEAR-STUD-19X65",
+   "length": 65,
+   "qty": 15,
+   "assembly": "A008"
+  },
+  "CRV009": {
+   "desc": "200X75PFC",
+   "length": 4416,
+   "qty": 1,
+   "assembly": "A009"
+  },
+  "CRV014x": {
+   "desc": "200X75PFC",
+   "length": 4240,
+   "qty": 1,
+   "assembly": "A009"
+  },
+  "CRV025": {
+   "desc": "200X75PFC",
+   "length": 2799,
+   "qty": 1,
+   "assembly": "A011"
+  },
+  "CRV024x": {
+   "desc": "200X75PFC",
+   "length": 2647,
+   "qty": 1,
+   "assembly": "A011"
+  },
+  "033x": {
+   "desc": "89X6.0SHS",
+   "length": 1992,
+   "qty": 1,
+   "assembly": "A012"
+  },
+  "072x": {
+   "desc": "89X6.0SHS",
+   "length": 5889,
+   "qty": 1,
+   "assembly": "A012"
+  },
+  "076x": {
+   "desc": "200X75PFC",
+   "length": 2456,
+   "qty": 1,
+   "assembly": "A013"
+  },
+  "071x": {
+   "desc": "200X75PFC",
+   "length": 2008,
+   "qty": 1,
+   "assembly": "A014"
+  },
+  "116x": {
+   "desc": "200X75PFC",
+   "length": 2008,
+   "qty": 1,
+   "assembly": "A014"
+  },
+  "CRV030x": {
+   "desc": "200X75PFC",
+   "length": 3428,
+   "qty": 1,
+   "assembly": "A015"
+  },
+  "CRV031x": {
+   "desc": "200X75PFC",
+   "length": 3573,
+   "qty": 1,
+   "assembly": "A015"
+  },
+  "CRV026": {
+   "desc": "250X90PFC",
+   "length": 3514,
+   "qty": 1,
+   "assembly": "A016"
+  },
+  "CRV027": {
+   "desc": "250X90PFC",
+   "length": 3363,
+   "qty": 1,
+   "assembly": "A016"
+  },
+  "CRV029": {
+   "desc": "200X75PFC",
+   "length": 2903,
+   "qty": 1,
+   "assembly": "A017"
+  },
+  "CRV022": {
+   "desc": "200X75PFC",
+   "length": 1798,
+   "qty": 1,
+   "assembly": "A018"
+  },
+  "CRV023": {
+   "desc": "200X75PFC",
+   "length": 1774,
+   "qty": 1,
+   "assembly": "A018"
+  }
+ },
+ "section_pairing_by_name_only": {
+  "B4": "200UB25",
+  "B6": "200UC46",
+  "PT2": "200UC46",
+  "B3": "180UB18",
+  "B2": "150X75PFC",
+  "B9": "200X75PFC",
+  "B7": "200X75PFC (curved CRV marks)",
+  "B17": "200X75PFC (curved CRV marks)",
+  "PT1": "230X75PFC",
+  "C5": "230X75PFC",
+  "C2": "89X6.0SHS",
+  "B21": "89X6.0SHS",
+  "C3": "150X9.0SHS",
+  "C10": "219X6.4CHS",
+  "B28": "250X90PFC (curved CRV026/027)",
+  "B27": "250UC73 (in ASSY A003-A005)",
+  "PT3": "250UC73 (in ASSY A003-A005)",
+  "C4": "310UB46 (ASSY A004)",
+  "B26": "150UC23 (ASSY A003)",
+  "B10": "250UB37 (ASSY A003 mark 100x)",
+  "EA1": "100X10EA (CRV001, CL017)",
+  "B15": "180X75PFC (ASSY A008, marks 022x/023x/028x)"
+ },
+ "design_marks_with_no_shop_section_found_in_provided_files": [
+  "B8",
+  "B11",
+  "B12",
+  "B29",
+  "B31",
+  "EA2",
+  "EA3",
+  "C6"
+ ],
+ "discrepancies": [
+  {
+   "item": "C10 219 x 6 CHS (design) vs 219X6.4CHS (shop mark 059)",
+   "status": "CONFLICTED_OR_DETAILER_COMPLETION",
+   "note": "wall thickness differs 6 vs 6.4; needs engineer confirmation"
+  },
+  {
+   "item": "Mark 064 200UB25 length 3874 in FAB.pdf (rev 1, 20/02/20) vs 3884 in FABS ROOF.pdf (rev 1, 20/12/19)",
+   "status": "CONFLICTED",
+   "note": "same mark, two lengths in two issues"
+  },
+  {
+   "item": "CRV marks renumbered/re-cut between approval set (19/11/19) and construction set (20/12/19)",
+   "status": "INFO",
+   "note": "e.g. CRV006 9678 -> 1346, CRV007 7498 -> 989; lengths are not stable between revisions"
+  },
+  {
+   "item": "Design sections B8 250UB31, B11 200UB22, B12 250UB31, B29 310UB40, B31 CHS, EA2/EA3, C6 RHS",
+   "status": "NOT_ESTABLISHED",
+   "note": "not found in the shop files in the folder; either another package or not supplied"
+  }
+ ]
+}
