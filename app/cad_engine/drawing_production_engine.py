@@ -73,6 +73,7 @@ from app.cad_engine.detailer_practice import (
     PracticeProfile,
     assume_hole_diameter,
 )
+from app.cad_engine.hole_schedule import hole_text
 from app.cad_engine.weld_symbols import (
     draw_weld_symbol,
     symbol_refusals,
@@ -3114,10 +3115,59 @@ def _draw_weld_symbols(sheet: "_Sheet", model: ConnectionDrawingModel) -> None:
         cursor -= 3.5
 
 
+HOLES_WITHHELD_LINE = "HOLES: WITHHELD — NO EXPLICIT HOLE EVIDENCE"
+HOLES_BLOCK_POINTER = "HOLES: SEE THE HOLES BLOCK ON THIS SHEET (FROM THE PLATE HOLE SCHEDULE)"
+HOLES_BLOCK_TITLE = "HOLES — FROM THE PLATE HOLE SCHEDULE"
+_MAX_HOLE_PARTS = 3
+_HOLE_BLOCK_X, _HOLE_BLOCK_Y, _HOLE_BLOCK_BOTTOM, _HOLE_BLOCK_CHARS = 262, 205, 72, 85
+
+
+def _hole_block_lines(model: ConnectionDrawingModel,
+                      hole_rows: Sequence[Mapping[str, Any]] | None) -> list[str]:
+    """Structured hole text for this connection (empty when no ``hole_rows`` were passed).
+
+    One entry per part of this connection that has a hole-schedule row (up to three; the rest
+    are counted), or one entry saying no part has a row.  Rows for other connections' parts
+    are ignored.
+    """
+    if hole_rows is None:
+        return []
+    mine = [row for row in hole_rows
+            if isinstance(row, Mapping) and row.get("part_id") in model.part_ids]
+    if not mine:
+        return ["NOT PLACED — NO PART OF THIS CONNECTION HAS A HOLE-SCHEDULE ROW"]
+    lines = [hole_text(row) for row in mine[:_MAX_HOLE_PARTS]]
+    if len(mine) > _MAX_HOLE_PARTS:
+        lines.append(f"AND {len(mine) - _MAX_HOLE_PARTS} MORE PARTS: SEE THE PLATE HOLE SCHEDULE")
+    return lines
+
+
+def _draw_hole_block(sheet: "_Sheet", lines: Sequence[str]) -> None:
+    """Hole text in its own block beside the views, never shortened silently.
+
+    If the wrapped text does not fit, the last visible line says so and points to the schedule.
+    """
+    x, y = _HOLE_BLOCK_X, _HOLE_BLOCK_Y
+    sheet.text(x, y, HOLES_BLOCK_TITLE, _FONT.notes_heading)
+    sheet.line(x, y - 1.5, x + 140, y - 1.5, width=0.5)
+    wrapped: list[str] = []
+    for line in lines:
+        wrapped.extend(_wrap(str(line), _HOLE_BLOCK_CHARS))
+        wrapped.append("")
+    capacity = int((y - 5 - _HOLE_BLOCK_BOTTOM) / 3.4)
+    if len(wrapped) > capacity:
+        wrapped = wrapped[:capacity - 1] + ["CONTINUED — SEE THE PLATE HOLE SCHEDULE"]
+    cursor = y - 5
+    for text in wrapped:
+        sheet.text(x, cursor, text, _FONT.info, size=6.0)
+        cursor -= 3.4
+
+
 def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *,
                               package: DesignFabricationPackage,
                               issue_date: datetime.date,
-                              weld_symbols: bool = False) -> Path:
+                              weld_symbols: bool = False,
+                              hole_rows: Sequence[Mapping[str, Any]] | None = None) -> Path:
     c, buffer = _new_canvas()
     sheet = _Sheet(
         c, drawing_number=model.drawing_number,
@@ -3147,13 +3197,16 @@ def render_connection_drawing(model: ConnectionDrawingModel, path: str | Path, *
             cursor -= 4.5
     if weld_symbols:
         _draw_weld_symbols(sheet, model)
+    hole_lines = _hole_block_lines(model, hole_rows)
+    if hole_lines:
+        _draw_hole_block(sheet, hole_lines)
     sheet.notes_block(
         "CONNECTION EVIDENCE",
         list(model.notes)
         + [f"APPLICABILITY: {model.applicability_status}",
            f"MEMBER DRAWINGS: {', '.join(model.member_drawing_numbers) or 'NONE'}",
            f"PART DRAWINGS: {', '.join(model.part_drawing_numbers) or 'NONE'}",
-           f"HOLES: WITHHELD — NO EXPLICIT HOLE EVIDENCE"],
+           HOLES_BLOCK_POINTER if hole_lines else HOLES_WITHHELD_LINE],
         x=12, y=62, width=245)
     _finish(c, buffer, path)
     return Path(path)

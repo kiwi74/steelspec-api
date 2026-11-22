@@ -45,6 +45,7 @@ __all__ = [
     "STATUS_PLACED",
     "SuppliedHoleDetail",
     "build_hole_rows",
+    "hole_text",
 ]
 
 HOLE_NOT_ESTABLISHED = "NOT ESTABLISHED"
@@ -204,3 +205,37 @@ def build_hole_rows(
         })
         rows.append(row)
     return rows
+
+
+def hole_text(row: Mapping[str, Any]) -> str:
+    """One labelled line of hole text for a connection sheet, from one hole-schedule row.
+
+    A row is described as placed only if it says so AND holds at least one centre; a row that
+    claims placement without centres is described as not placed.  Nothing is added to the row:
+    every number comes from the row, which got it from the printed chains.
+    """
+    part = _text(row.get("part_id")) or "NOT STATED"
+    detail = _text(row.get("detail")) or "NOT STATED"
+    count = _text(row.get("count")) or HOLE_NOT_ESTABLISHED
+    diameter = _text(row.get("diameter")) or HOLE_NOT_ESTABLISHED
+    basis = _text(row.get("diameter_basis"))
+    if basis and basis.startswith("ASSUMED") and "ASSUMED" not in diameter:
+        diameter = f"{diameter} ({basis})"
+    centres = row.get("centres") or ()
+    placed = row.get("status") == STATUS_PLACED and len(centres) > 0
+    head = f"HOLES — PART {part} (DETAIL {detail}): "
+    if not placed:
+        reasons = list(row.get("reasons") or ())
+        if row.get("status") == STATUS_PLACED:
+            reasons.append("THE ROW CLAIMS PLACEMENT BUT HOLDS NO CENTRES")
+        if not reasons:
+            reasons.append(_text(row.get("basis")) or NO_DETAIL)
+        return (head + f"{STATUS_NOT_PLACED}; COUNT {count}; DIAMETER {diameter}; "
+                + "; ".join(reasons))
+    source = _text(row.get("basis")) or "SOURCE NOT NAMED"
+    confirmation = _text(row.get("confirmation")) or "NOT CONFIRMED BY A NAMED PERSON"
+    return (head + f"{STATUS_PLACED}; COUNT {count}; DIAMETER {diameter}; "
+            f"CENTRES (MM, FROM THE PLATE CORNER) {row.get('centres_text', HOLE_NOT_ESTABLISHED)}; "
+            f"EDGE DISTANCES ALONG LENGTH {row.get('edge_length', HOLE_NOT_ESTABLISHED)}; "
+            f"ALONG WIDTH {row.get('edge_width', HOLE_NOT_ESTABLISHED)}; "
+            f"SOURCE {source}; {confirmation}; LISTED IN TEXT, NOT DRAWN ON THE VIEWS")
