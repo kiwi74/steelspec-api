@@ -49,6 +49,10 @@ from app.cad_engine.register_overlay import apply_register_overlay
 from app.cad_engine.run_slope import apply_slopes
 from app.cad_engine.shop_arrangement_plan import render_arrangement_plan
 from app.cad_engine.assembly_register import build_assembly_register
+from app.cad_engine.shop_release_status_sheet import (
+    GENERAL_NOTES_NUMBER, RELEASE_STATUS_NUMBER, build_release_status, render_design_general_notes,
+    render_release_status,
+)
 from app.cad_engine.shop_member_cutting_list import CUTTING_LIST_NUMBER, build_cutting_list, render_cutting_list
 from app.cad_engine.shop_assembly_schedule import ASSEMBLY_SCHEDULE_NUMBER, render_assembly_schedule
 from app.cad_engine.shop_assembly_sheet import assemblies_from_manifest, render_assembly_sheet
@@ -131,6 +135,8 @@ def run_pipeline(
     identity_register: Path | None = None,
     member_information: bool = False, end_details: dict | None = None,
     assembly_schedule: bool = False, cutting_list: bool = False, cutting_list_records: dict | None = None,
+    release_status: bool = False, approvals: list | None = None, revisions: list | None = None,
+    design_notes: list | None = None,
 ) -> dict:
     if end_details and not member_information:
         raise SystemExit("end details were given but --member-information is off: they would be ignored")
@@ -309,6 +315,25 @@ def run_pipeline(
         rules.append(dict(R11.as_mapping(), uses=str(r11_uses)))
     notes = (standing_notes(load_store(library_store), shop) if shop and library_store else [])
     questions = issues_for_summary(issues_json)
+    if design_notes:
+        # opt-in (M2.5): the engineer's general notes, each cited; a note without text or citation is refused
+        notes_path, refused_notes = render_design_general_notes(
+            out_dir / f"{GENERAL_NOTES_NUMBER}.pdf", notes=design_notes, package_id=package_id,
+            project_id=project_id, issue_date=issue_date)
+        sheets.append(PackageSheet(GENERAL_NOTES_NUMBER, "DESIGN GENERAL NOTES (CITED)", notes_path,
+                                   status_note="the engineer's notes, not shop practice"))
+        report["design_general_notes"] = {"printed": len(design_notes) - len(refused_notes), "refused": refused_notes}
+    if release_status:
+        # opt-in (M2.5): built from the sheets above (itself excluded); it never raises the package status
+        status = build_release_status(sheets, issues_json, revision="A", issue_date=issue_date,
+                                      revisions=revisions or (), approvals=approvals or ())
+        status_path = render_release_status(out_dir / f"{RELEASE_STATUS_NUMBER}.pdf", status=status,
+                                            package_id=package_id, project_id=project_id, issue_date=issue_date)
+        sheets.append(PackageSheet(RELEASE_STATUS_NUMBER, "ISSUE, APPROVAL AND RELEASE STATUS", status_path,
+                                   status_note=f"{status['summary']['blocking_waiting']} blocking issues waiting"))
+        report["release_status"] = {"summary": status["summary"], "all_conditions_met": status["all_conditions_met"],
+                                    "approvals_refused": status["approvals_refused"],
+                                    "revision_problems": status["revision_problems"]}
     if identity_register is not None:
         # canonical numbers on: references are made only from recorded joins (see package_cross_references)
         sheets, report["cross_references"] = add_cross_references(
@@ -381,6 +406,14 @@ def main() -> None:
                              "has a cut length, a grade and a quantity")
     parser.add_argument("--cutting-list-records", help='JSON {"grades": {run: {"grade", "source"}}, "quantities": '
                         '{run: {"quantity", "source"}}}: used only where a source is named')
+    parser.add_argument("--release-status", action="store_true",
+                        help="M2.5, off by default: add SS-SUM-002, the issue, approval and release status sheet; it "
+                             "never raises the package status")
+    parser.add_argument("--approvals", help='JSON list of {"role": "CHECKED"|"APPROVED", "name", "date", "source"}; '
+                        "a record missing any field is refused and listed; the name is printed as authority not verified")
+    parser.add_argument("--revisions", help='JSON list of {"revision", "date", "description", "by"} added to the history')
+    parser.add_argument("--design-notes", help='JSON list of {"text", "sheet", "note"}: the engineer\'s general notes, '
+                        "adds SS-GEN-001; a note without text or citation is refused and listed")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -410,6 +443,9 @@ def main() -> None:
         identity_register=(Path(a.identity_register) if a.identity_register
                            else (Path(a.out_dir) / "identity-register.json" if a.canonical_ids else None)),
         member_information=a.member_information, assembly_schedule=a.assembly_schedule, cutting_list=a.cutting_list,
+        release_status=a.release_status, approvals=load(a.approvals) if a.approvals else None,
+        revisions=load(a.revisions) if a.revisions else None,
+        design_notes=load(a.design_notes) if a.design_notes else None,
         cutting_list_records=load(a.cutting_list_records) if a.cutting_list_records else None,
         end_details=load(a.end_details) if a.end_details else None)
     s = report["stages"]
