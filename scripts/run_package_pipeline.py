@@ -137,6 +137,7 @@ def run_pipeline(
     assembly_schedule: bool = False, cutting_list: bool = False, cutting_list_records: dict | None = None,
     release_status: bool = False, approvals: list | None = None, revisions: list | None = None,
     design_notes: list | None = None, schedule_totals: bool = False,
+    plan_readings_pdf: Path | None = None, plan_readings_pages: list[int] | None = None,
 ) -> dict:
     if end_details and not member_information:
         raise SystemExit("end details were given but --member-information is off: they would be ignored")
@@ -324,6 +325,19 @@ def run_pipeline(
         sheets.append(PackageSheet(GENERAL_NOTES_NUMBER, "DESIGN GENERAL NOTES (CITED)", notes_path,
                                    status_note="the engineer's notes, not shop practice"))
         report["design_general_notes"] = {"printed": len(design_notes) - len(refused_notes), "refused": refused_notes}
+    if plan_readings_pdf is not None:
+        # opt-in: what the engineer's PRINTED plan details give (Blair's Q10, Q11, Q1/Q12).  Evidence only: it feeds
+        # no cut length, hole, weld record, total or status, and the package status is unchanged by it.
+        from app.cad_engine.plan_readings_sheet import (
+            PLAN_READINGS_NUMBER, PLAN_READINGS_TITLE, read_plan_pdf, render_plan_readings,
+        )
+        plan_readings = read_plan_pdf(plan_readings_pdf, plan_readings_pages)
+        readings_path = render_plan_readings(
+            out_dir / f"{PLAN_READINGS_NUMBER}.pdf", readings=plan_readings, package_id=package_id,
+            project_id=project_id, issue_date=issue_date, source_name=Path(plan_readings_pdf).name)
+        sheets.append(PackageSheet(PLAN_READINGS_NUMBER, PLAN_READINGS_TITLE, readings_path,
+                                   status_note="printed plan readings; evidence only"))
+        report["plan_readings"] = plan_readings
     if release_status:
         # opt-in (M2.5): built from the sheets above (itself excluded); it never raises the package status
         status = build_release_status(sheets, issues_json, revision="A", issue_date=issue_date,
@@ -418,6 +432,10 @@ def main() -> None:
     parser.add_argument("--schedule-totals", action="store_true",
                         help="M2.5, off by default: a plate list total on the connection schedules, only when every plate "
                              "row is complete; never a bolt or weld total")
+    parser.add_argument("--plan-readings", help="opt-in: the engineer's plan PDF. Adds SS-SUM-003 (printed dimensions "
+                        "resolved only by a named answer, scaled seats in orange, weld symbols drawn on the details). "
+                        "Evidence only; feeds no cut length, hole, weld record, total or status")
+    parser.add_argument("--plan-readings-pages", help="zero-based page indexes for --plan-readings, comma separated")
     parser.add_argument("--extra-sheet", action="append", default=[], help="NUMBER|TITLE|PATH, repeatable")
     parser.add_argument("--shop", help="shop whose practice the shop-practice answers describe")
     parser.add_argument("--library-store", help="stored shop library JSON updated with those answers")
@@ -451,7 +469,9 @@ def main() -> None:
         revisions=load(a.revisions) if a.revisions else None,
         design_notes=load(a.design_notes) if a.design_notes else None,
         cutting_list_records=load(a.cutting_list_records) if a.cutting_list_records else None,
-        end_details=load(a.end_details) if a.end_details else None)
+        end_details=load(a.end_details) if a.end_details else None,
+        plan_readings_pdf=Path(a.plan_readings) if a.plan_readings else None,
+        plan_readings_pages=([int(p) for p in a.plan_readings_pages.split(",")] if a.plan_readings_pages else None))
     s = report["stages"]
     if report.get("connection_corrections"):
         print(f"connection corrections applied: {len(report['connection_corrections'])}")
