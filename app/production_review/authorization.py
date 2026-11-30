@@ -57,6 +57,7 @@ from app.production_review.identity import ReviewerIdentity
 
 __all__ = [
     "ACCESS_ALLOWED",
+    "ACCESS_NOT_SHARED",
     "ACCESS_PROJECT_UNKNOWN",
     "ACCESS_UNIDENTIFIED",
     "AccessDecision",
@@ -66,6 +67,9 @@ __all__ = [
 ACCESS_ALLOWED = "ACCESS_ALLOWED"
 ACCESS_UNIDENTIFIED = "ACCESS_UNIDENTIFIED"
 ACCESS_PROJECT_UNKNOWN = "ACCESS_PROJECT_UNKNOWN"
+# Only returned when the workspace rule is switched on (app/workspace_access.py): the person is
+# neither the project's creator nor in a workspace the project is shared with.
+ACCESS_NOT_SHARED = "ACCESS_NOT_SHARED"
 
 PROJECT_ID_COLUMN = "id"
 
@@ -92,7 +96,7 @@ def _text(value) -> str | None:
     return None
 
 
-def authorize_project(identity, project_row) -> AccessDecision:
+def authorize_project(identity, project_row, workspace_access=None) -> AccessDecision:
     """May `identity` see `project_row`?
 
     `identity` is a `ReviewerIdentity` — which only `verify_access_token`
@@ -147,6 +151,28 @@ def authorize_project(identity, project_row) -> AccessDecision:
                 "reviewer may be shown."
             ),
             project_id=None,
+        )
+
+    if workspace_access is not None:
+        # The workspace rule is on: the database said whether this person may open this project.
+        # Anything but an explicit True is a refusal.
+        if getattr(workspace_access, "allowed", None) is not True:
+            return AccessDecision(
+                allowed=False,
+                code=ACCESS_NOT_SHARED,
+                detail=(
+                    "this project was not created by the caller and is not shared with a "
+                    "workspace the caller belongs to."
+                ),
+                project_id=None,
+            )
+        return AccessDecision(
+            allowed=True,
+            code=ACCESS_ALLOWED,
+            detail=(
+                "the caller created this project or belongs to a workspace it is shared with."
+            ),
+            project_id=project_id,
         )
 
     return AccessDecision(

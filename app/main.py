@@ -92,6 +92,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app.config import ALLOWED_ORIGINS, REVIEW_UI_ENABLED, SUPABASE_URL
+from app.workspace_access import (
+    AccessCheckUnavailable,
+    read_workspace_access,
+    workspace_access_enabled,
+)
 from app.storage_download import download_from_uploads
 from app.supabase_client import supabase
 from app.drawing_reading.dxf_parser import parse_dxf_and_save
@@ -456,6 +461,33 @@ def require_reviewer(authorization: str | None = Header(default=None)):
         )
 
 
+def _project_access_decision(reviewer, project: dict):
+    """The access decision for one loaded project row.
+
+    With the workspace rule OFF (the default) this is exactly `authorize_project(reviewer,
+    project)`. With it ON (`STEELSPEC_PROJECT_ACCESS=workspace`) the database is asked whether
+    this person created the project or belongs to a workspace it is shared with; a failure to
+    ask is a 503, never an allow.
+    """
+    if not workspace_access_enabled():
+        return authorize_project(reviewer, project)
+    project_id = project.get("id") if isinstance(project, dict) else None
+    user_id = getattr(reviewer, "user_id", None)
+    if not (isinstance(project_id, str) and isinstance(user_id, str) and user_id.strip()):
+        # No identity or no project to ask about: the rule itself refuses with its own code.
+        return authorize_project(reviewer, project)
+    try:
+        access = read_workspace_access(supabase, user_id, project_id)
+    except AccessCheckUnavailable as unavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"refusal": "ACCESS_CHECK_UNAVAILABLE", "reason": str(unavailable)},
+        )
+    if access is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return authorize_project(reviewer, project, workspace_access=access)
+
+
 def _authorized_project(project_id: str, reviewer) -> dict:
     """The project row this authenticated workspace user may see, or a refusal.
 
@@ -470,7 +502,7 @@ def _authorized_project(project_id: str, reviewer) -> dict:
     project = result.data
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    decision = authorize_project(reviewer, project)
+    decision = _project_access_decision(reviewer, project)
     if not decision.allowed:
         raise HTTPException(
             status_code=403,
@@ -1065,7 +1097,7 @@ def _bound_review(project_id: str, project_row: dict, reviewer):
     return bind_project_review(
         identity=reviewer,
         record=record,
-        decision=authorize_project(reviewer, project_row),
+        decision=_project_access_decision(reviewer, project_row),
         # M1.1.1 — the project's RECORDED owner is the storage namespace. The
         # caller may be a different workspace member, and using the caller's id
         # here would file artifacts where this project's readers do not look.
