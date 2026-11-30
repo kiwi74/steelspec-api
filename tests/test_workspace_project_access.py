@@ -272,3 +272,152 @@ def test_the_reader_returns_none_for_an_unknown_project_and_refuses_bad_input():
 def test_the_reader_refuses_an_answer_in_an_unexpected_shape():
     with pytest.raises(AccessCheckUnavailable):
         read_workspace_access(_Client(["allowed"]), MEMBER, PROJECT)
+
+
+# --------------------------------------------------------------------------------------
+# Sign-off: the right role, and a record of who
+# --------------------------------------------------------------------------------------
+class _LogClient(_Client):
+    """Adds the sign-off log table to the doubled database."""
+
+    def __init__(self, outcome, *, log_fails=False):
+        super().__init__(outcome)
+        self.log_rows: list[dict] = []
+        self.log_fails = log_fails
+
+    def table(self, name):
+        if name == "production_signoff_log":
+            owner = self
+
+            class _Insert:
+                def insert(self, row):
+                    self.row = row
+                    return self
+
+                def execute(self):
+                    if owner.log_fails:
+                        raise RuntimeError("log down")
+                    owner.log_rows.append(self.row)
+                    return types.SimpleNamespace(data=[self.row])
+
+            return _Insert()
+        return super().table(name)
+
+
+@pytest.fixture()
+def signoff(monkeypatch):
+    import app.main as main
+
+    decided: list[str] = []
+
+    def install(outcome, **kw):
+        client = _LogClient(outcome, **kw)
+        monkeypatch.setattr(main, "supabase", client)
+        monkeypatch.setattr(
+            main, "record_member_identity",
+            lambda project_id, reviewer, body: decided.append(reviewer) or {
+                "member_id": "m1", "reviewer": reviewer, "decision_kind": "x"},
+        )
+        return client
+
+    yield install, decided
+    main.app.dependency_overrides.clear()
+
+
+def _post(user_id, path="section-identities"):
+    import app.main as main
+
+    main.app.dependency_overrides[main.require_reviewer] = lambda: _identity(user_id)
+    return TestClient(main.app).post(f"/production/review/{PROJECT}/{path}", json={})
+
+
+def test_a_fabricator_signs_off_and_is_recorded_with_their_roles(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    client = install(_row(roles=("fabricator",)))
+    response = _post(MEMBER)
+    assert response.status_code == 200, response.text
+    assert decided == [MEMBER]
+    assert client.log_rows == [{
+        "project_id": PROJECT, "user_id": MEMBER, "workspace_id": "ws-1",
+        "roles": ["fabricator"], "is_creator": False, "route": "section-identities"}]
+
+
+def test_a_member_with_no_signoff_role_is_refused_and_nothing_runs(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    client = install(_row(roles=()))
+    response = _post(MEMBER)
+    assert response.status_code == 403
+    assert response.json()["detail"]["refusal"] == "ROLE_REQUIRED"
+    assert decided == [] and client.log_rows == []
+
+
+def test_the_owner_role_alone_does_not_sign_off(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    install(_row(roles=("owner",)))
+    assert _post(MEMBER).status_code == 403
+    assert decided == []
+
+
+def test_the_projects_creator_may_sign_off_without_a_role(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    client = install(_row(creator=True, roles=()))
+    assert _post(CREATOR).status_code == 200
+    assert client.log_rows[0]["is_creator"] is True and client.log_rows[0]["user_id"] == CREATOR
+
+
+def test_if_the_signoff_cannot_be_recorded_it_does_not_run(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    install(_row(roles=("fabricator",)), log_fails=True)
+    response = _post(MEMBER)
+    assert response.status_code == 503
+    assert response.json()["detail"]["refusal"] == "SIGNOFF_LOG_UNAVAILABLE"
+    assert decided == []
+
+
+def test_with_the_rule_off_signoff_is_unchanged_and_nothing_is_logged(monkeypatch, signoff):
+    install, decided = signoff
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    client = install(_row(roles=()))
+    assert _post(MEMBER).status_code == 200
+    assert decided == [MEMBER] and client.log_rows == [] and client.rpc_calls == []
+
+
+@pytest.mark.parametrize("roles,refused", [
+    (("fabricator",), True), ((), True), (("owner",), True),
+    (("checker",), False), (("approver",), False),
+])
+def test_resolving_a_connection_needs_the_checker_or_approver_role(monkeypatch, signoff, roles, refused):
+    install, _ = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    install(_row(roles=roles))
+    import app.main as main
+
+    main.app.dependency_overrides[main.require_reviewer] = lambda: _identity(MEMBER)
+    # Past the role gate the real handler runs on and fails on its own (no database here); that
+    # failure is not a role refusal, which is all this test needs to tell apart.
+    response = TestClient(main.app, raise_server_exceptions=False).post(
+        f"/production/review/{PROJECT}/connections/pkg-1/resolve", json={})
+    is_role_refusal = (
+        response.status_code == 403
+        and isinstance(response.json().get("detail"), dict)
+        and response.json()["detail"].get("refusal") == "ROLE_REQUIRED")
+    assert is_role_refusal is refused
+
+
+def test_every_decision_route_is_role_gated(monkeypatch, signoff):
+    """A sign-off route added later without the gate would let a role-less member through."""
+    install, _ = signoff
+    monkeypatch.setenv(ENV_VAR, "workspace")
+    install(_row(roles=()))
+    for path in ["section-identities", "source-issues", "mark-identities", "assembly-memberships",
+                 "plate-joints", "plate-hole-data", "plate-hole-source-evidence", "positions",
+                 "coordinate-frames", "coordinate-frame-invalidations",
+                 "connections/pkg-1/resolve", "coexistence-decisions"]:
+        response = _post(MEMBER, path=path)
+        detail = response.json().get("detail")
+        assert response.status_code == 403 and detail["refusal"] == "ROLE_REQUIRED", path

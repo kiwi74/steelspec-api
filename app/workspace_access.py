@@ -34,6 +34,11 @@ from dataclasses import dataclass
 __all__ = [
     "AccessCheckUnavailable",
     "ENV_VAR",
+    "RESOLVE_ROLES",
+    "SIGNOFF_ROLES",
+    "SignoffLogUnavailable",
+    "record_signoff",
+    "signoff_permitted",
     "MODEL_WORKSPACE",
     "WORKSPACE_ROLES",
     "WorkspaceAccess",
@@ -103,3 +108,45 @@ def read_workspace_access(client, user_id: str, project_id: str) -> WorkspaceAcc
         workspace_id=workspace_id if isinstance(workspace_id, str) and workspace_id else None,
         roles=_roles(row.get("roles")),
     )
+
+
+# --------------------------------------------------------------------------------------
+# Who may sign off, and the record of who did
+# --------------------------------------------------------------------------------------
+#: Roles whose holders may record a decision about the drawings (proposed mapping; the project's
+#: creator may always do so). ``owner`` is the workspace administrator role and does not by itself
+#: allow signing off.
+SIGNOFF_ROLES: tuple[str, ...] = ("fabricator", "checker", "approver")
+#: Roles whose holders may resolve a connection (the checking step).
+RESOLVE_ROLES: tuple[str, ...] = ("checker", "approver")
+
+
+class SignoffLogUnavailable(Exception):
+    """The sign-off could not be written down, so it must not run."""
+
+
+def signoff_permitted(access: WorkspaceAccess, roles: tuple[str, ...]) -> bool:
+    """The project's creator, or a holder of at least one of ``roles`` in its workspace."""
+    return access.allowed is True and (access.is_creator or access.holds_any(*roles))
+
+
+def record_signoff(client, project_id: str, user_id: str, access: WorkspaceAccess, route: str) -> None:
+    """Write who is signing off, in what roles, on which step, BEFORE the step runs.
+
+    The person is the verified signed-in identity and the roles are the database's, both passed in
+    by the caller, never read from a request. Raises ``SignoffLogUnavailable`` if the row cannot be
+    written. (It is an attempt log: a step the engine then refuses on its own grounds still has a
+    row; the decision tables carry the same verified person in their ``reviewer`` column.)
+    """
+    row = {
+        "project_id": project_id,
+        "user_id": user_id,
+        "workspace_id": access.workspace_id,
+        "roles": list(access.roles),
+        "is_creator": access.is_creator,
+        "route": route,
+    }
+    try:
+        client.table("production_signoff_log").insert(row).execute()
+    except Exception as exc:
+        raise SignoffLogUnavailable("the sign-off log could not be written.") from exc

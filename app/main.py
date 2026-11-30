@@ -94,7 +94,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from app.config import ALLOWED_ORIGINS, REVIEW_UI_ENABLED, SUPABASE_URL
 from app.workspace_access import (
     AccessCheckUnavailable,
+    RESOLVE_ROLES,
+    SIGNOFF_ROLES,
+    SignoffLogUnavailable,
     read_workspace_access,
+    record_signoff,
+    signoff_permitted,
     workspace_access_enabled,
 )
 from app.storage_download import download_from_uploads
@@ -461,21 +466,21 @@ def require_reviewer(authorization: str | None = Header(default=None)):
         )
 
 
-def _project_access_decision(reviewer, project: dict):
-    """The access decision for one loaded project row.
+def _decide_access(reviewer, project: dict):
+    """(decision, workspace_access) for one loaded project row.
 
     With the workspace rule OFF (the default) this is exactly `authorize_project(reviewer,
-    project)`. With it ON (`STEELSPEC_PROJECT_ACCESS=workspace`) the database is asked whether
-    this person created the project or belongs to a workspace it is shared with; a failure to
-    ask is a 503, never an allow.
+    project)` and the second value is None. With it ON (`STEELSPEC_PROJECT_ACCESS=workspace`) the
+    database is asked whether this person created the project or belongs to a workspace it is
+    shared with; a failure to ask is a 503, never an allow.
     """
     if not workspace_access_enabled():
-        return authorize_project(reviewer, project)
+        return authorize_project(reviewer, project), None
     project_id = project.get("id") if isinstance(project, dict) else None
     user_id = getattr(reviewer, "user_id", None)
     if not (isinstance(project_id, str) and isinstance(user_id, str) and user_id.strip()):
         # No identity or no project to ask about: the rule itself refuses with its own code.
-        return authorize_project(reviewer, project)
+        return authorize_project(reviewer, project), None
     try:
         access = read_workspace_access(supabase, user_id, project_id)
     except AccessCheckUnavailable as unavailable:
@@ -485,29 +490,56 @@ def _project_access_decision(reviewer, project: dict):
         )
     if access is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    return authorize_project(reviewer, project, workspace_access=access)
+    return authorize_project(reviewer, project, workspace_access=access), access
 
 
-def _authorized_project(project_id: str, reviewer) -> dict:
+def _project_access_decision(reviewer, project: dict):
+    return _decide_access(reviewer, project)[0]
+
+
+def _authorized_project(project_id: str, reviewer, *, signoff=None) -> dict:
     """The project row this authenticated workspace user may see, or a refusal.
 
     The rule is `app/production_review/authorization.py`'s, and this function adds
     nothing to it: it loads the row, asks the rule, and refuses with the rule's own
-    code. M1.1.1 removes the owner-only comparison — any authenticated workspace
-    member may reach any existing project — so the only project refusal here is an
-    unknown project (404). The row is still loaded first, which keeps the existence
-    check and gives the decision the actual project id it binds.
+    code. Without the workspace rule (the default) any authenticated workspace member may
+    reach any existing project, so the only project refusal is an unknown project (404).
+
+    `signoff=(route, roles)` marks a route that records a person's decision. With the workspace
+    rule ON, the person must be the project's creator or hold one of `roles` in the project's
+    workspace (403 ROLE_REQUIRED), and the person, their roles and the route are written to
+    `production_signoff_log` BEFORE the decision runs; if that cannot be written the decision
+    does not run (503). With the rule OFF a sign-off route behaves exactly as before.
     """
     result = supabase.table("projects").select("*").eq("id", project_id).single().execute()
     project = result.data
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    decision = _project_access_decision(reviewer, project)
+    decision, access = _decide_access(reviewer, project)
     if not decision.allowed:
         raise HTTPException(
             status_code=403,
             detail={"refusal": decision.code, "reason": decision.detail},
         )
+    if signoff is not None and access is not None:
+        route, roles = signoff
+        if not signoff_permitted(access, roles):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "refusal": "ROLE_REQUIRED",
+                    "reason": "this step needs one of these roles in the project's workspace: "
+                    + ", ".join(roles) + ".",
+                },
+            )
+        try:
+            record_signoff(supabase, project_id, reviewer.user_id, access, route)
+        except SignoffLogUnavailable:
+            raise HTTPException(
+                status_code=503,
+                detail={"refusal": "SIGNOFF_LOG_UNAVAILABLE",
+                        "reason": "the sign-off could not be recorded, so it was not allowed to run."},
+            )
     return project
 
 
@@ -2517,7 +2549,7 @@ def production_member_identity_decision(
     refusal vocabulary is this route's own and each refusal is answered with its code, so a
     caller can branch on it. Nothing below the route decides a gate or a status.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("section-identities", SIGNOFF_ROLES))
     try:
         decision = record_member_identity(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2593,7 +2625,7 @@ def production_source_issue_decision(
     two. `record_source_issue_decision` refuses with 403 in that state; an authorized caller
     still receives the refusal, and nothing is written.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("source-issues", SIGNOFF_ROLES))
     try:
         decision = record_source_issue_decision(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2656,7 +2688,7 @@ def production_mark_identity_decision(
     Authorized before anything is read or written, from this request's own credential. It merges
     nothing itself: the assembly schedule applies the record only when it is approved.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("mark-identities", SIGNOFF_ROLES))
     try:
         decision = mark_identities.record_mark_identity(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2687,7 +2719,7 @@ def production_assembly_membership_decision(
     Authorized before anything is read or written, from this request's own credential. Nothing
     below the route composes a schedule, draws a sheet or decides a gate.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("assembly-memberships", SIGNOFF_ROLES))
     try:
         decision = membership.record_assembly_membership(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2745,7 +2777,7 @@ def production_plate_joint_decision(
     Authorized before anything is read or written, from this request's own credential. Nothing
     below the route places a plate, draws a weld or decides a gate.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("plate-joints", SIGNOFF_ROLES))
     try:
         decision = record_plate_joint(project_id, reviewer=reviewer.user_id, body=body)
     except PlateJointRouteRefused as refused:
@@ -2807,7 +2839,7 @@ def production_plate_hole_datum_decision(
     the route places a hole, draws a weld or decides a gate; a stored decision clears no gate in
     this stage.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("plate-hole-data", SIGNOFF_ROLES))
     try:
         decision = record_plate_hole_datum(project_id, reviewer=reviewer.user_id, body=body)
     except PlateHoleDatumRouteRefused as refused:
@@ -2867,7 +2899,7 @@ def production_plate_hole_source_observation(
     the route places a hole, decides a datum or takes a gate decision; a recorded observation clears
     no gate.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("plate-hole-source-evidence", SIGNOFF_ROLES))
     try:
         observation = record_source_observation(project_id, reviewer=reviewer.user_id, body=body)
     except PlateHoleSourceRouteRefused as refused:
@@ -2922,7 +2954,7 @@ def production_member_position_decision(
     refusal is answered with its own code so a caller can branch on it. Nothing below the route
     decides a gate, a placement or a status.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("positions", SIGNOFF_ROLES))
     try:
         decision = record_member_position(project_id, reviewer=reviewer.user_id, body=body)
     except MemberPositionRouteRefused as refused:
@@ -2972,7 +3004,7 @@ def production_declare_coordinate_frame(
     Authorized before anything is read or written, from this request's own credential. The
     frame records what a human declared; it makes no claim of engineering verification.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("coordinate-frames", SIGNOFF_ROLES))
     try:
         frame = declare_project_frame(project_id, reviewer=reviewer.user_id, body=body)
     except FrameRouteRefused as refused:
@@ -3003,7 +3035,7 @@ def production_invalidate_coordinate_frame(
     Every placement referencing the frame is excluded from reconstruction afterwards. No
     placement is rewritten, converted or deleted.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("coordinate-frame-invalidations", SIGNOFF_ROLES))
     try:
         invalidation = invalidate_project_frame(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -3132,7 +3164,7 @@ def production_connection_resolve(
     artifact rather than assuming nothing was written. No local path is ever returned.
     """
     # AUTHORIZATION before anything is read, from this request's own credential.
-    project = _authorized_project(project_id, reviewer)
+    project = _authorized_project(project_id, reviewer, signoff=("connections/{package_id}/resolve", RESOLVE_ROLES))
     binding = _bound_review(project_id, project, reviewer)
     # M1.1.1 — a resolve can WRITE artifacts and pointers, and every one of them lives
     # under the project's RECORDED owner namespace. A project that records no owner has
@@ -3583,7 +3615,7 @@ def production_coexistence_decision(
     refusal vocabulary is this route's own where the state is this route's, and the domain's
     where it is the domain's, and every refusal is answered with its code.
     """
-    _authorized_project(project_id, reviewer)
+    _authorized_project(project_id, reviewer, signoff=("coexistence-decisions", SIGNOFF_ROLES))
     arguments = _coexistence_request(body)
     try:
         decision = record_reviewer_coexistence_decision(
