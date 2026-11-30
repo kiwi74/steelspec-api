@@ -3,11 +3,14 @@
 A SteelSpec drawing identity (``SS-MBR-...``) is a traceability number.  It is not a fabrication mark,
 a piece mark or an assembly mark, and nothing here turns one into the other.
 
-What is true today:
+What is true today, and it is a DECISION, not a gap (``MARK_DECISION``):
 
-* there is no approved mark structure (``MARK_POLICY_APPROVED`` is False): nobody with the authority to
-  decide has said how pieces and assemblies are to be marked;
-* so every member's mark is NOT ASSIGNED, and the member sheet and schedule keep saying so.
+* Blair Ashton answered Q17 on the review page on 30 Nov 2026 with "The shop gives its own marks.
+  SteelSpec prints no mark", and Chad Sunde decided on 1 Dec 2026, in chat, to go with that.  Both are named
+  people, authority not verified.  So SteelSpec has no mark structure of its own to approve:
+  ``MARK_POLICY_APPROVED`` stays False on purpose;
+* so every member's mark is NOT ASSIGNED, and the member sheet and schedule keep saying so.  The shop
+  assigns its own marks on its own drawings.
 
 What this module provides for the day a policy is approved:
 
@@ -28,6 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 __all__ = [
+    "MARK_DECISION",
     "MARK_POLICY_APPROVED",
     "NOT_ASSIGNED",
     "STATUS_NOT_ASSIGNED",
@@ -40,9 +44,17 @@ __all__ = [
     "mark_text",
 ]
 
-#: No fabrication mark structure has been approved.  Change this only when a named person with the
-#: authority to decide has approved one and it is recorded in the project docs.
+#: SteelSpec has no mark structure of its own, by decision (see ``MARK_DECISION``).  Change this only when a
+#: named person with the authority to decide has approved one and it is recorded in the project docs.
 MARK_POLICY_APPROVED = False
+
+#: The decision on marks, and whose it is.  Nothing reads this to print a mark; it is the record.
+MARK_DECISION = {
+    "decision": "SHOP_ASSIGNS_ITS_OWN_MARKS_STEELSPEC_PRINTS_NONE",
+    "answered_by": "Blair Ashton, review page Q17 choice c, 30 Nov 2026 (account u_9vsyqxH4_V8f1EcQwbvGXw)",
+    "decided_by": "Chad Sunde, in chat, 1 Dec 2026",
+    "authority": "NAMED PEOPLE, AUTHORITY NOT VERIFIED",
+}
 
 NOT_ASSIGNED = "NOT ASSIGNED"
 STATUS_NOT_ASSIGNED = "NOT_ASSIGNED"

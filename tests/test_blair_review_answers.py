@@ -84,6 +84,10 @@ def test_q10_q19_fillet_only_default_in_force():
 
 def test_q17_no_mark_policy_in_force():
     assert M.MARK_POLICY_APPROVED is False
+    # a decision, not a gap: Blair answered Q17c and Chad decided to go with it
+    assert M.MARK_DECISION["decision"] == "SHOP_ASSIGNS_ITS_OWN_MARKS_STEELSPEC_PRINTS_NONE"
+    assert "Blair Ashton" in M.MARK_DECISION["answered_by"] and "Chad Sunde" in M.MARK_DECISION["decided_by"]
+    assert "NOT VERIFIED" in M.MARK_DECISION["authority"]
     assert M.mark_text(None) == "FABRICATION MARK NOT ASSIGNED"
 
 
