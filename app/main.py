@@ -3153,14 +3153,14 @@ def _status_for_route_refusal(refused: ResolutionRouteRefused) -> int:
     return 500
 
 
-@app.post("/production/review/{project_id}/connections/{package_id}/resolve",
-          dependencies=[Depends(_signoff_gate("connections/{package_id}/resolve", RESOLVE_ROLES))])
+@app.post("/production/review/{project_id}/connections/{package_id}/resolve")
 def production_connection_resolve(
     project_id: str,
     package_id: str,
     body: dict = Body(...),
     document_id: str | None = Query(default=None),
     reviewer=Depends(require_reviewer),
+    _signoff: None = Depends(_signoff_gate("connections/{package_id}/resolve", RESOLVE_ROLES)),
 ):
     """Records one human review of one connection, and delivers what it earns.
 
