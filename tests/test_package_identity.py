@@ -187,7 +187,7 @@ def test_pipeline_switch_adds_canonical_ids_keeps_numbers_and_is_stable(tmp_path
     report = run_pipeline(REGISTER, CLASSIFICATION, tmp_path / "ids", project_id="PRJ",
                           package_id="PKG", issue_date=D, identity_register=reg)
     ids = report["identities"]
-    assert ids["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
+    assert ids["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_CONFIRMED_IN_CHAT_2026-11-30_AUTHORITY_NOT_VERIFIED"
     assert ids["unassigned"] == [] and ids["assigned"] == report["stages"]["package"]["drawings"]
     # the number every sheet shows is unchanged, and so is the page count
     assert report["stages"]["package"]["drawings"] == plain["stages"]["package"]["drawings"]
@@ -195,7 +195,7 @@ def test_pipeline_switch_adds_canonical_ids_keeps_numbers_and_is_stable(tmp_path
     assert "CANONICAL ID" in text[1]
     assert "SS-SCH-M-002" in text[1] and "SS-MBR-001" in text[1]
     data = json.loads(reg.read_text())
-    assert data["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
+    assert data["scheme_status"] == "APPROVED_BY_CHAD_SUNDE_2026-11-23_CONFIRMED_IN_CHAT_2026-11-30_AUTHORITY_NOT_VERIFIED"
     assert {d["canonical_id"] for d in data["drawings"]} >= {"SS-MBR-001", "SS-MBR-002"}
     # a second run keeps every number
     before = reg.read_text()

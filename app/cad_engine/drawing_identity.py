@@ -13,10 +13,11 @@ Status of the scheme
 The M2 plan (task M2-T1.2) makes the numbering scheme Chad's decision: "no canonical identity
 change without Chad's approval".  On 23 Nov 2026 Chad asked for M2.1 to be finished ("do these
 now ... finish M2.1", having been told it needed his approval of the scheme first), and that is
-read as his approval of the scheme AS PROPOSED (``SS-<CLASS>-<NNN>``, the class codes below).  His
-name and the date are recorded in ``SCHEME_STATUS``; his authority is not verified.  If he meant
-otherwise, change that one constant and the scheme's users see it in every mapping this module
-writes.  Nothing here renames an existing drawing: callers keep emitting their own numbers, and a
+read as his approval of the scheme AS PROPOSED (``SS-<CLASS>-<NNN>``, the class codes below).  On
+30 Nov 2026 Chad confirmed it in chat in so many words ("let's confirm the scheme approval").  His
+name and both dates are recorded in ``SCHEME_STATUS``; his authority is still not verified (a named
+person's statement in chat, never a ``CONFIRMED`` record).  If that changes, change that one constant
+and the scheme's users see it in every mapping this module writes.  Nothing here renames an existing drawing: callers keep emitting their own numbers, and a
 canonical number is only shown where a caller asks for it (``--identity-register`` or
 ``--canonical-ids`` on the pipeline).
 
@@ -58,7 +59,7 @@ __all__ = [
 ]
 
 SCHEME_VERSION = "ss-id-1"
-SCHEME_STATUS = "APPROVED_BY_CHAD_SUNDE_2026-11-23_IN_CHAT_AUTHORITY_NOT_VERIFIED"
+SCHEME_STATUS = "APPROVED_BY_CHAD_SUNDE_2026-11-23_CONFIRMED_IN_CHAT_2026-11-30_AUTHORITY_NOT_VERIFIED"
 
 #: Class codes from the M2 plan (task M2-T1.2).  GA = arrangement plan (general arrangement).
 #: SCH-A (assembly schedule, M2-T4.3) and GEN (design general notes, M2-T5.3) were added after the scheme
