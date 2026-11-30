@@ -14,6 +14,8 @@ vocabulary (named, authority not verified), never a fact and never a ``CONFIRMED
 WHAT EACH ROW SAYS ABOUT THE CODE (``application``)
 ===================================================
 * ``IN_FORCE``: the code already behaves as the answer says; ``code`` names where, and a test pins it.
+* ``BUILT_OPT_IN``: built as a reader or an opt-in builder (``code`` names it), flagged orange or unconfirmed as the
+  answer says, and wired to nothing: no default output, sheet or pipeline uses it.
 * ``NOT_YET_BUILT``: the answer is clear, no code reads it yet.  Nothing is hard-coded from it.
 * ``HELD``: the answer is unclear or contradicts itself; a follow-up question is on the page (``followup``).
 * ``NO_CODE_CHANGE``: the answer confirms a statement or a default that needs no change.
@@ -26,13 +28,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
-    "ACCOUNT", "STATUS_ANSWERED", "IN_FORCE", "NOT_YET_BUILT", "HELD", "NO_CODE_CHANGE", "NOT_ANSWERED",
+    "ACCOUNT", "STATUS_ANSWERED", "IN_FORCE", "BUILT_OPT_IN", "NOT_YET_BUILT", "HELD", "NO_CODE_CHANGE", "NOT_ANSWERED",
     "Answer", "ANSWERS", "UNANSWERED_QUESTIONS", "by_item", "held_items",
 ]
 
 ACCOUNT = "u_9vsyqxH4_V8f1EcQwbvGXw"
 STATUS_ANSWERED = "ANSWERED_ON_REVIEW_PAGE_AUTHORITY_NOT_VERIFIED"
 IN_FORCE = "IN_FORCE"
+BUILT_OPT_IN = "BUILT_OPT_IN"
 NOT_YET_BUILT = "NOT_YET_BUILT"
 HELD = "HELD"
 NO_CODE_CHANGE = "NO_CODE_CHANGE"
@@ -66,7 +69,7 @@ def _s(item, choice, note, at, application, **kw):
 
 ANSWERS: tuple[Answer, ...] = (
     _q("seat-e27", "Q1", "d", "Show the scaled suggestion (about 160) in orange, unconfirmed and flagged",
-       "", 1796009367580, NOT_YET_BUILT,
+       "", 1796009367580, BUILT_OPT_IN, code="plan_seat_scaling (E-27 about 160 mm, OBSERVED_SCALED, orange)",
        reading="E-27 seat may be shown as a scaled suggestion in orange, unconfirmed, flagged (OBSERVED_SCALED)."),
     _q("seat-e08", "Q2", "c", "Flag it: the engineer has to give the seat",
        "the 75mm measurement shows from the inside edge of the wall to the hole centre , use the same scaled "
@@ -101,21 +104,28 @@ ANSWERS: tuple[Answer, ...] = (
                "MD 05' is read as E-07 and E-09 (symbols are drawn there); E-05 draws none."),
     _q("e21-dims", "Q11", "a", "Use the 30 | 30 as printed",
        "always follow the printed measurements , if there is conflicting information flag it in orange ",
-       1796010929152, NOT_YET_BUILT,
+       1796010929152, BUILT_OPT_IN, code="printed_dimension_answers (E-21 3030 -> 30 | 30, orange, conflict carried)",
        reading="E-21 keeps the printed 30 | 30; a conflict is flagged orange. The reader already flags "
                "AMBIGUOUS_DIGITS on E-21."),
     _q("seat-e26", "Q12", "a", "Show the scaled suggestion (about 190, the full wall) in orange, unconfirmed and flagged",
-       "", 1796010937443, NOT_YET_BUILT, reading="E-26 seat may be a scaled suggestion in orange."),
+       "", 1796010937443, BUILT_OPT_IN, code="plan_seat_scaling (E-26 about 190 mm, OBSERVED_SCALED, orange)",
+       reading="E-26 seat may be a scaled suggestion in orange."),
     _q("anchors-e07", "Q13", "c", "Scaling is fine for these holes too (they would be shown in orange, unconfirmed)",
-       "", 1796010987046, NOT_YET_BUILT,
+       "", 1796010987046, BUILT_OPT_IN,
+       code="pilot_plate_victoria.build_model(blair_30nov=True): anchors (45, 75) and (165, 195), scaled, orange",
        reading="Anchor hole positions on E-07 and E-09 may be scaled, orange, unconfirmed. Extends scaling beyond "
                "seats; Chad gave the go-ahead on 30 Nov."),
     _q("plate-shape-e09", "Q14", "a", "Two different plates (E-07 square, E-09 L shape)",
-       "E07 supports B23 and E09 supports B8", 1796011372418, NOT_YET_BUILT,
-       reading="Two plates: E-07 square under B23, E-09 L shape under B8. Only the E-07 plate is drawn today."),
+       "E07 supports B23 and E09 supports B8", 1796011372418, BUILT_OPT_IN,
+       code="pilot_plate_victoria.build_e09_base_plate_model (VIC-BP-E09, L shape, notch scaled, orange)",
+       reading="Two plates: E-07 square under B23, E-09 L shape under B8. Both are drawn (E-07 and E-09 sheets); "
+               "the B names are his statement, not read from the plans."),
     _q("endplate-depth", "Q15", "c", "Use a standard (put the depth, bolt rows and spacing in the note)",
-       "keep the same 39/39 border from the 150x6 shs , flag in orange ", 1796011468913, NOT_YET_BUILT,
-       reading="A 39 mm border, orange. No depth or bolt rows are given, so no depth is taken."),
+       "keep the same 39/39 border from the 150x6 shs , flag in orange ", 1796011468913, BUILT_OPT_IN,
+       code="pilot_plate_victoria.build_end_plate_model(blair_30nov=True): 306 deep, bolts 39 in, orange",
+       reading="A 39 mm border, orange. He gave no depth or bolt rows: the build reads 'same border' as the printed "
+               "width chain applied in the depth direction (306 deep, bolts 39 from each edge). Our reading, put back "
+               "to him as a confirmation (review page Q26)."),
     _q("repeat-names", "Q16", "a", "A number added in plan order, B2-1, B2-2 and so on",
        "left to right or top to bottom ", 1796011521362, HELD,
        reading="Numbered in plan order, but 'left to right or top to bottom' is not one order.",

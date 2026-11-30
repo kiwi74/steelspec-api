@@ -51,6 +51,8 @@ _MM = 72.0 / 25.4
 _RED = colors.HexColor("#B00020")
 _BLUE = colors.HexColor("#0B3D91")
 _GREY = colors.HexColor("#555555")
+_ORANGE = colors.HexColor("#E8710A")      # scaled or assumed, unconfirmed (Blair, 30 Nov 2026)
+_FLAGGED = ("OBSERVED_SCALED", "ASSUMED_STANDARD")   # classifications drawn orange and in brackets
 
 
 def _pt(mm: float) -> float:
@@ -74,6 +76,19 @@ def _open_dimension(model: Any, label: str) -> bool:
 def _derived(model: Any, label: str) -> bool:
     """True when the model says this overall dimension is arithmetic on printed values."""
     return any(item.label == label and str(getattr(item, "classification", "")) == "DERIVED"
+               for item in model.dimensions)
+
+
+def _flag_kind(model: Any, label: str) -> str | None:
+    for item in model.dimensions:
+        if item.label == label and str(getattr(item, "classification", "")) in _FLAGGED:
+            return str(item.classification)
+    return None
+
+
+def _flagged(model: Any, label: str) -> bool:
+    """True when the model says this overall dimension was scaled off the plan or taken from an assumed standard."""
+    return any(item.label == label and str(getattr(item, "classification", "")) in _FLAGGED
                for item in model.dimensions)
 
 
@@ -168,9 +183,22 @@ class _Canvas:
         self.c.rect(_pt(x), _pt(y), _pt(w), _pt(h))
         self.c.setStrokeColor(colors.black)
 
-    def circle(self, x, y, r, *, width=0.6):
+    def circle(self, x, y, r, *, width=0.6, color=colors.black):
+        self.c.setStrokeColor(color)
         self.c.setLineWidth(width)
         self.c.circle(_pt(x), _pt(y), _pt(r))
+        self.c.setStrokeColor(colors.black)
+
+    def polygon(self, points, *, width=1.0, color=colors.black):
+        path = self.c.beginPath()
+        path.moveTo(_pt(points[0][0]), _pt(points[0][1]))
+        for px, py in points[1:]:
+            path.lineTo(_pt(px), _pt(py))
+        path.close()
+        self.c.setStrokeColor(color)
+        self.c.setLineWidth(width)
+        self.c.drawPath(path, stroke=1, fill=0)
+        self.c.setStrokeColor(colors.black)
 
     def triangle(self, x, y, size, label):
         """Assumption flag: a small triangle with its id inside."""
@@ -190,24 +218,25 @@ class _Canvas:
         self.c.save()
 
 
-def _dim_h(cv: _Canvas, x1, x2, y, label, *, ref_y, bracket=False):
-    cv.line(x1, ref_y, x1, y - 1.5, width=0.2)
-    cv.line(x2, ref_y, x2, y - 1.5, width=0.2)
-    cv.line(x1, y, x2, y, width=0.3)
+def _dim_h(cv: _Canvas, x1, x2, y, label, *, ref_y, bracket=False, color=colors.black):
+    cv.line(x1, ref_y, x1, y - 1.5, width=0.2, color=color)
+    cv.line(x2, ref_y, x2, y - 1.5, width=0.2, color=color)
+    cv.line(x1, y, x2, y, width=0.3, color=color)
     for x in (x1, x2):
-        cv.line(x - 0.9, y - 0.9, x + 0.9, y + 0.9, width=0.4)
+        cv.line(x - 0.9, y - 0.9, x + 0.9, y + 0.9, width=0.4, color=color)
     shown = f"({label})" if bracket else str(label)
-    cv.text_c((x1 + x2) / 2, y + 1.2, shown, size=6.5)
+    cv.text_c((x1 + x2) / 2, y + 1.2, shown, size=6.5, color=color)
 
 
-def _dim_v(cv: _Canvas, y1, y2, x, label, *, ref_x, bracket=False):
-    cv.line(ref_x, y1, x - 1.5, y1, width=0.2)
-    cv.line(ref_x, y2, x - 1.5, y2, width=0.2)
-    cv.line(x, y1, x, y2, width=0.3)
+def _dim_v(cv: _Canvas, y1, y2, x, label, *, ref_x, bracket=False, color=colors.black):
+    cv.line(ref_x, y1, x - 1.5, y1, width=0.2, color=color)
+    cv.line(ref_x, y2, x - 1.5, y2, width=0.2, color=color)
+    cv.line(x, y1, x, y2, width=0.3, color=color)
     for y in (y1, y2):
-        cv.line(x - 0.9, y - 0.9, x + 0.9, y + 0.9, width=0.4)
+        cv.line(x - 0.9, y - 0.9, x + 0.9, y + 0.9, width=0.4, color=color)
     shown = f"({label})" if bracket else str(label)
     cv.c.saveState()
+    cv.c.setFillColor(color)
     cv.c.translate(_pt(x - 1.4), _pt((y1 + y2) / 2))
     cv.c.rotate(90)
     cv.c.setFont("Helvetica", 6.5)
@@ -289,13 +318,25 @@ def render_shop_part_sheet(
         raise ValueError(
             "a shop part sheet needs an established LENGTH, WIDTH and THICKNESS")
     width_text = f"{width:g}" if width else "NOT ESTABLISHED"
+    flagged_length, flagged_width = _flagged(model, "LENGTH"), _flagged(model, "WIDTH")
+    if width and flagged_width:
+        width_text += " (ASSUMED)" if _flag_kind(model, "WIDTH") == "ASSUMED_STANDARD" else " (SCALED)"
     holes = tuple(model.holes)
+    holes_basis = getattr(model, "holes_basis", None)          # None | "SCALED" | "ASSUMED_STANDARD"
+    hole_color = _ORANGE if holes_basis else colors.black
+    outline = next((tuple(v.outline) for v in model.views if getattr(v, "outline", ())), ())
+    notch = next((v.notch for v in model.views if getattr(v, "notch", None)), None)
+    any_orange = bool(holes_basis or flagged_length or flagged_width or notch)
     assumed = any(view.holes_assumed for view in model.views)
     status = issue_status(model)
     draw_width = width if width else length * 0.5   # open width: a drawn stub only, not a dimension
     denominator = choose_scale(length, draw_width)
     scale = 1.0 / denominator
-    mass = plate_mass_kg(length, width, thickness) if width else None
+    area = getattr(model, "area_mm2", None)             # an outline that is not a full rectangle
+    if width and area:
+        mass = float(area) * thickness * 1e-9 * STEEL_DENSITY_KG_M3
+    else:
+        mass = plate_mass_kg(length, width, thickness) if width else None
     material = model.material or "NOT ESTABLISHED"
     quantity = model.quantity if model.quantity is not None else "NOT ESTABLISHED"
     finish = next((text for text, _ in general_notes if "galvanis" in text.lower()), None)
@@ -324,6 +365,11 @@ def render_shop_part_sheet(
                 "ASSUMPTIONS ARE FLAGGED A1... AND LISTED IN TABLE A — "
                 "EACH TO BE CONFIRMED AT ENGINEER APPROVAL", size=6.5, color=_BLUE)
 
+    if any_orange:
+        cv.text(14, min(269.5, zones.masthead_bottom - 2.0) - (3.2 if assumed else 0.0),
+                "ORANGE = SCALED OFF THE PLAN OR ASSUMED, UNCONFIRMED (BLAIR ASHTON, 30 NOV 2026: NAMED PERSON, "
+                "AUTHORITY NOT VERIFIED)", size=6.5, color=_ORANGE)
+
     # ---------------------------------------------------------------------- plate view
     x0, _y0, x1, y1 = zones.drawing
     pw, ph = length * scale, draw_width * scale
@@ -332,7 +378,10 @@ def render_shop_part_sheet(
     cv.text(x0, y1 - 2.0, f"PLATE VIEW   SCALE {_scale_label(denominator)}",
             size=8.5, bold=True)
     if width:
-        cv.rect(ox, oy, pw, ph, width=1.0)
+        if outline:
+            cv.polygon([(ox + px * scale, oy + py * scale) for px, py in outline], width=1.0)
+        else:
+            cv.rect(ox, oy, pw, ph, width=1.0)
         cv.line(ox - 4, oy, ox + 3, oy, width=0.5, color=_BLUE)
         cv.line(ox, oy - 4, ox, oy + 3, width=0.5, color=_BLUE)
         cv.text(ox + 2, oy + 1.5, "DATUM (0,0) — DETAIL-LOCAL, AS PRINTED", size=4.8, color=_BLUE)
@@ -358,34 +407,52 @@ def render_shop_part_sheet(
             cv.text_c(ox + (rx + rw / 2) * scale, oy + (ry + rh / 2) * scale, label, size=6.0, color=_GREY)
     for hx, hy, diameter in holes:
         cx, cy = ox + hx * scale, oy + hy * scale
-        cv.circle(cx, cy, max(diameter * scale / 2, 0.4), width=0.7)
-        cv.line(cx - 6, cy, cx + 6, cy, width=0.2, dash=(4, 1, 1, 1))
-        cv.line(cx, cy - 6, cx, cy + 6, width=0.2, dash=(4, 1, 1, 1))
+        cv.circle(cx, cy, max(diameter * scale / 2, 0.4), width=0.7, color=hole_color)
+        cv.line(cx - 6, cy, cx + 6, cy, width=0.2, dash=(4, 1, 1, 1), color=hole_color)
+        cv.line(cx, cy - 6, cx, cy + 6, width=0.2, dash=(4, 1, 1, 1), color=hole_color)
     if holes:
         diameters = sorted({d for _, _, d in holes})
         if len(diameters) == 1:
             callout = f"{len(holes)} HOLES Ø{diameters[0]:g}"
+            callout_flag = {"SCALED": "SCALED, UNCONFIRMED", "ASSUMED_STANDARD": "ASSUMED STANDARD, UNCONFIRMED"}.get(
+                holes_basis or "", "")
             hx, hy, _ = holes[-1]
             tip_x, tip_y = ox + hx * scale, oy + hy * scale
             text_w = stringWidth(callout, "Helvetica-Bold", 7.5) / _MM
             text_x = min(max(x0 + 2, ox + pw * 0.62), x1 - text_w - 2)
             text_y = oy + ph * 0.60
-            cv.line(tip_x - 1.6, tip_y - 1.6, text_x + text_w + 1, text_y + 1.2, width=0.3)
-            cv.text(text_x, text_y, callout, size=7.5, bold=True)
+            cv.line(tip_x - 1.6, tip_y - 1.6, text_x + text_w + 1, text_y + 1.2, width=0.3, color=hole_color)
+            cv.text(text_x, text_y, callout, size=7.5, bold=True, color=hole_color)
+            if callout_flag:
+                cv.text(text_x, text_y - 3.0, f"({callout_flag})", size=5.6, color=hole_color)
             if assumed:
-                cv.triangle(text_x + text_w / 2, text_y - 6.5, 3.2, "A1")
+                cv.triangle(text_x + text_w / 2, text_y - (9.5 if callout_flag else 6.5), 3.2, "A1")
     # dimension chains (bottom: x positions, left: y positions)
     xs = [h[0] for h in holes]
     ys = [h[1] for h in holes]
+    x_flag = holes_basis == "SCALED"                       # an assumed-standard layout has printed x positions
+    y_flag = bool(holes_basis)
     for start, end, label, reference in _inner_chain(xs, length):
         _dim_h(cv, ox + start * scale, ox + end * scale, oy - 8, label,
-               ref_y=oy, bracket=reference)
-    _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy, bracket=_derived(model, "LENGTH"))
+               ref_y=oy, bracket=reference or x_flag, color=_ORANGE if x_flag else colors.black)
+    _dim_h(cv, ox, ox + pw, oy - 16, f"{length:g}", ref_y=oy,
+           bracket=_derived(model, "LENGTH") or flagged_length, color=_ORANGE if flagged_length else colors.black)
     for start, end, label, reference in (_inner_chain(ys, width) if width else []):
         _dim_v(cv, oy + start * scale, oy + end * scale, ox - 8, label,
-               ref_x=ox, bracket=reference)
+               ref_x=ox, bracket=reference or y_flag, color=_ORANGE if y_flag else colors.black)
     if width:
-        _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox, bracket=_derived(model, "WIDTH"))
+        _dim_v(cv, oy, oy + ph, ox - 16, f"{width:g}", ref_x=ox,
+               bracket=_derived(model, "WIDTH") or flagged_width, color=_ORANGE if flagged_width else colors.black)
+    if notch and width:
+        corner, nw, nh = notch
+        top, left = corner.startswith("top"), corner.endswith("left")
+        hx0, hx1 = (0.0, nw) if left else (length - nw, length)
+        vy0, vy1 = (width - nh, width) if top else (0.0, nh)
+        _dim_h(cv, ox + hx0 * scale, ox + hx1 * scale, oy + ph + 6 if top else oy - 24,
+               f"{nw:g}", ref_y=oy + (vy0 if top else vy1) * scale, bracket=True, color=_ORANGE)
+        vx = ox - 24 if left else ox + pw + 8
+        _dim_v(cv, oy + vy0 * scale, oy + vy1 * scale, vx, f"{nh:g}",
+               ref_x=ox + (hx1 if left else hx0) * scale, bracket=True, color=_ORANGE)
 
     # ------------------------------------------------------------------ side elevation
     sx, sy = ox, oy - 18.0
@@ -405,8 +472,11 @@ def render_shop_part_sheet(
         ("DESCRIPTION", f"{thickness:g} PL  {length:g} x {width_text}"),
         ("MATERIAL", material),
         ("QUANTITY", str(quantity)),
-        ("MASS", f"{mass:.1f} kg   (DERIVED: {length:g} x {width:g} x {thickness:g} mm x "
-                 f"{STEEL_DENSITY_KG_M3:g} kg/m3)" if mass is not None else "NOT ESTABLISHED (depth not printed)"),
+        ("MASS", (f"{mass:.1f} kg   (DERIVED: " + (f"area {float(area):g} mm2 x {thickness:g} mm x " if area
+                                                   else f"{length:g} x {width:g} x {thickness:g} mm x ")
+                  + f"{STEEL_DENSITY_KG_M3:g} kg/m3" + ("; FROM AN ASSUMED OR SCALED DIMENSION, UNCONFIRMED"
+                                                        if (flagged_length or flagged_width or notch) else "") + ")")
+                 if mass is not None else "NOT ESTABLISHED (depth not printed)"),
         ("FINISH", finish if finish else "NOT ESTABLISHED"),
         ("FABRICATION MARK", "NOT ASSIGNED"),
         ("DETAIL", model.detail_reference or "NOT STATED"),
@@ -417,6 +487,10 @@ def render_shop_part_sheet(
     y -= 5
     if holes:
         basis = "ASSUMED R1" if assumed else "AS PRINTED"
+        if holes_basis == "SCALED":
+            basis = "SCALED (UNCONFIRMED)"
+        elif holes_basis == "ASSUMED_STANDARD":
+            basis = "X PRINTED, Y ASSUMED"
         hole_rows = [(str(index), f"{hx:g}", f"{hy:g}", f"{diameter:g}", basis)
                      for index, (hx, hy, diameter) in enumerate(holes, start=1)]
         y = _table(cv, tx0, y, (14, 40, 40, 40, 44), ("NO", "X", "Y", "Ø", "BASIS"),
@@ -439,9 +513,10 @@ def render_shop_part_sheet(
     rows = [(field, status_text, statement)
             for field, status_text, statement in open_items(model)]
     if rows:
-        y = _table(cv, tx0, y, (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), rows,
+        compact = {"size": 5.4, "line_mm": 2.45} if any_orange else {}     # keeps every open item on the sheet
+        y = _table(cv, tx0, y, (28, 40, 110) if any_orange else (28, 46, 104), ("FIELD", "STATUS", "STATEMENT"), rows,
                    title="TABLE B — OPEN ITEMS (NOT ESTABLISHED / CONFLICTED)",
-                   bottom=table_bottom)
+                   bottom=table_bottom, **compact)
 
     # ------------------------------------------------------------------ notes / revision
     notes = [
@@ -452,6 +527,9 @@ def render_shop_part_sheet(
         "ESTABLISHED.",
         f"SOURCE: {'; '.join(model.citations) if model.citations else 'NOT RECORDED'}.",
     ]
+    if any_orange:
+        notes.append("ORANGE VALUES ARE SCALED OFF THE DESIGN DRAWING OR TAKEN FROM AN ASSUMED STANDARD, ARE NOT PRINTED "
+                     "THERE, AND ARE UNCONFIRMED UNTIL THE ENGINEER APPROVES THEM.")
     for text, citation in general_notes:
         notes.append(f"{text} [{citation}]")
     draw_notes_area(cv, notes, zones.notes)

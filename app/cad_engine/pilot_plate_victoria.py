@@ -36,6 +36,21 @@ WHAT IS NOT ESTABLISHED (listed in Table B; the sheet keeps the NOT FOR FABRICAT
 * The plate's quantity, its plan name and plate code (the post has no B / RB plan name, and which
   beam's name a plate carries is still an open question for Blair), and the finish.
 
+BLAIR'S 30 NOV 2026 ANSWERS (opt-in: ``blair_30nov=True``; the default output is unchanged)
+===============================================================================================
+Answered on the review page by one named account (authority not verified), orange = unconfirmed:
+* Q13 (anchors-e07, c): scaling is fine for the anchor holes.  The plans draw the two anchor symbols
+  (a green hex nut in a 24 mm circle) in the plan view of E-07 and of E-09; their centres are measured
+  off the drawing at 1:10 and drawn orange, unconfirmed.  The measured circle (24.0 mm) agrees with the
+  assumed R9 hole size but is not used as a printed value.
+* Q14 (plate-shape-e09, a): two plates.  "E07 supports B23 and E09 supports B8".  E-07 stays the square
+  base plate (VIC-BP-E07); E-09 is its own L-shaped plate (VIC-BP-E09, a corner removed, measured from
+  the drawing, orange).  The beam names are Blair's statement, not read from the plans here.
+* Q15 (endplate-depth, c): use a standard, "keep the same 39/39 border from the 150x6 SHS, flag in
+  orange".  Read as the printed width chain 39 | 39 | 150 | 39 | 39 applied in the depth direction too:
+  a 306 deep end plate with the four M20 bolts 39 in from each edge.  Blair gave no depth and no bolt
+  rows; this reading is ours, drawn orange and put back to him as a confirmation (review page Q26).
+
 This module renders through the existing part-sheet renderer.  It is not wired into the member
 schedule or the package builder.
 """
@@ -51,8 +66,9 @@ from app.cad_engine import plan_detail_reader as reader
 from app.cad_engine.detailer_practice import AssumedValue
 from app.cad_engine.shop_part_sheet import render_shop_part_sheet
 
-__all__ = ["PilotPlateError", "read_pilot_plate", "build_model", "build_end_plate_model", "render_pilot_plate",
-           "render_pilot_end_plate", "PilotPartModel", "SOURCE_NOTE"]
+__all__ = ["PilotPlateError", "read_pilot_plate", "build_model", "build_end_plate_model",
+           "build_e09_base_plate_model", "render_pilot_plate", "render_pilot_end_plate",
+           "render_pilot_e09_base_plate", "PilotPartModel", "SOURCE_NOTE", "BLAIR_30NOV"]
 
 _MM_PER_PT_AT_1_10 = 10 * 25.4 / 72.0     # the details are 1:10
 SOURCE_NOTE = "MDS A-12 detail E-07 and A-16 detail E-09 (issue 7/08/19)"
@@ -64,6 +80,8 @@ CITE = {
     "R1": "Blair Ashton checklist answer R1 'Yes' (9 Nov 2026, steelspec-blair-answers-2026-11-09); M20 = 22 mm "
           "(steelspec-decisions-log 9 Nov); R1 (M24 = 26) 'yes' again 17 Nov",
 }
+BLAIR_30NOV = ("Blair Ashton's answers on the review page, 30 Nov 2026 (steelspec-blair-page-answers-2026-11-30): "
+               "one named account, authority not verified")
 _PLATE_NOTE = "6mm Base plate with 2/M20 Chemset anchors (70mm min distance to slab edge) orientate to fit within wall"
 
 
@@ -88,6 +106,8 @@ class _View:
     note: str = ""
     holes_assumed: bool = False
     overlays: tuple = ()          # (x_mm, y_mm, w_mm, h_mm, label): reference outlines, drawn dashed
+    outline: tuple = ()           # plate outline vertices (x_mm, y_mm) when it is not a full rectangle
+    notch: tuple | None = None    # (corner, w_mm, h_mm): the removed corner, dimensioned in orange
 
 
 @dataclasses.dataclass(frozen=True)
@@ -119,6 +139,8 @@ class PilotPartModel:
     qa: tuple
     assumptions: tuple
     conflicted_fields: tuple = ()
+    holes_basis: str | None = None      # None | "SCALED" | "ASSUMED_STANDARD": drawn orange by the renderer
+    area_mm2: float | None = None       # set when the outline is not a full rectangle
 
 
 def _drawing_number(package_id: str, subject_id: str, revision: str = "A") -> str:
@@ -135,6 +157,8 @@ _GREY = 0.8
 _POST_RED = (0.6588, 0.0588, 0.0078)
 _END_CHAIN_EXPECTED = (39, 39, 150, 39, 39)     # 3939 | 150 | 3939, read as 39|39 and confirmed by ticks
 _END_CHAIN_TOKENS = ("3939", "150", "3939")
+_ANCHOR_GREEN = (0.01, 0.62, 0.13)           # the plans draw the anchor symbols in this stroke colour
+_ANCHOR_DIAMETER_MM = (22.0, 26.0)           # the drawn hole circle (24 mm); other green circles are bolts in elevation
 
 
 def _close(a, b, tol):
@@ -234,6 +258,39 @@ def _chain_sum(detail: reader.PlanDetail, plate: Any, vertical: bool) -> tuple[i
     return sum(vals), vals
 
 
+def _anchor_holes(page: Any, plate: Any) -> dict[str, Any]:
+    """The anchor holes the plan view draws, scaled at 1:10.  OBSERVED_SCALED, never printed.
+
+    Each anchor is a green hex nut inside a circle drawn four arcs round; the circle centre is the hole
+    centre.  Positions are in the base-plate frame (x from the left edge, y up from the bottom edge) and
+    rounded to the nearest mm, the raw measurement kept.  The count printed on the plans is 2 (2/M20): any
+    other count is NOT ESTABLISHED and nothing is taken.
+    """
+    k = _MM_PER_PT_AT_1_10
+    found = []
+    for d in page.get_drawings():
+        col, r = d.get("color"), d["rect"]
+        if not col or not _close(col, _ANCHOR_GREEN, 0.03):
+            continue
+        if len(d["items"]) != 4 or any(it[0] != "c" for it in d["items"]) or abs(r.width - r.height) > 0.1:
+            continue
+        dia = r.width * k
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        if not (_ANCHOR_DIAMETER_MM[0] <= dia <= _ANCHOR_DIAMETER_MM[1]
+                and plate.x0 <= cx <= plate.x1 and plate.y0 <= cy <= plate.y1):
+            continue
+        found.append({"x_mm": round((cx - plate.x0) * k), "y_mm": round((plate.y1 - cy) * k),
+                      "raw_x_mm": round((cx - plate.x0) * k, 2), "raw_y_mm": round((plate.y1 - cy) * k, 2),
+                      "drawn_diameter_mm": round(dia, 1)})
+    found.sort(key=lambda h: (h["x_mm"], h["y_mm"]))
+    if len(found) != 2:
+        return {"status": "NOT_ESTABLISHED", "holes": [],
+                "reason": f"the plan view draws {len(found)} anchor symbols inside the plate; the plans print 2/M20"}
+    return {"status": "OBSERVED_SCALED", "holes": found,
+            "method": "centres of the drawn anchor circles in the plan view, measured at 1:10 "
+                      "(x from the plate's left edge, y up from its bottom edge), rounded to 1 mm"}
+
+
 def _end_plate_chain(page: Any, detail: reader.PlanDetail, plate: Any) -> dict[str, Any]:
     """The 39|39|150|39|39 chain above the base plate: printed tokens, confirmed by the drawn ticks."""
     k = _MM_PER_PT_AT_1_10
@@ -310,6 +367,7 @@ def read_pilot_plate(pdf_path: str) -> dict[str, Any]:
                 "seated_in_rebate_note": any("thresh rebate" in i.text for i in d.items),
                 "note": note,
                 "end_plate": _end_plate_chain(page, d, plate),
+                "anchors": _anchor_holes(page, plate),
                 "tag_flags": [f["code"] for f in d.flags],
             }
     if set(out["details"]) != {"E-07", "E-09"}:
@@ -343,6 +401,7 @@ def read_pilot_plate(pdf_path: str) -> dict[str, Any]:
     out["hole_count"], out["bolt"] = 2, "M20"
     out["post"] = {"x_mm": 90.0, "y_mm": 0.0, "size_mm": [150.0, 150.0]}
     out["variant_e09"] = b["outline"] if b["outline"] != a["outline"] else None
+    out["anchors"] = a["anchors"]
     out["end_plate"] = {"width_mm": a["end_plate"]["width_mm"], "thickness_mm": 6, "bolt_count": 4, "bolt": "M20",
                         "details": ["E-07", "E-09"]}
     return out
@@ -354,13 +413,39 @@ def _qa_factory(drawing_id: str, pid: str, source: str):
     return qa
 
 
-def build_model(facts: dict[str, Any]) -> PilotPartModel:
-    """The base plate, from E-07 (a full square).  The E-09 variant is an open item, not drawn."""
+def _anchor_holes_for(facts: dict[str, Any], detail_id: str, diameter: float) -> tuple[tuple, dict[str, Any]]:
+    """((x, y, d) tuples, the anchors record) for one detail; no tuples when the anchors are not established."""
+    rec = facts["details"][detail_id].get("anchors") or {"status": "NOT_ESTABLISHED", "holes": [],
+                                                          "reason": "the anchors were not read"}
+    if rec["status"] != "OBSERVED_SCALED":
+        return (), rec
+    return tuple((float(h["x_mm"]), float(h["y_mm"]), float(diameter)) for h in rec["holes"]), rec
+
+
+def _hole_qa(qa, detail_id: str, holes: tuple, rec: dict[str, Any]):
+    pos = " and ".join(f"({x:g}, {y:g})" for x, y, _ in holes)
+    drawn = sorted({h["drawn_diameter_mm"] for h in rec["holes"]})
+    return qa("PILOT_HOLE_SCALED", "hole positions",
+              f"The 2 anchor holes are not dimensioned on {detail_id}. Blair (Q13, 30 Nov; named account, authority not "
+              f"verified) allowed scaling: centres measured off the drawn anchor symbols at 1:10, {pos} mm from the left "
+              f"and bottom edges, to 1 mm. The drawn circle ({', '.join(f'{d:g}' for d in drawn)} mm) agrees with the "
+              "assumed 24 (A1); not used as printed. Orange, unconfirmed.",
+              "Engineer to confirm the anchor positions at approval", "OBSERVED_SCALED")
+
+
+def build_model(facts: dict[str, Any], *, blair_30nov: bool = False) -> PilotPartModel:
+    """The base plate, from E-07 (a full square).
+
+    Default: the E-09 variant is an open item and the holes are withheld.  ``blair_30nov=True`` applies Blair's
+    answers: Q13 (the two anchor holes scaled off the plan, orange, unconfirmed), Q14 (E-09 is its own plate,
+    VIC-BP-E09; this one supports B23 on Blair's statement).
+    """
     pid = "VIC-BP-E07"
     number = _drawing_number("SS-C1152-PILOT", pid, "A")
     drawing_id = number
     length, width, thick = float(facts["length_mm"]), float(facts["width_mm"]), float(facts["thickness_mm"])
-    printed = BASE_SOURCE_NOTE
+    printed = (BASE_SOURCE_NOTE if not blair_30nov
+               else "MDS A-12 detail E-07 (issue 7/08/19); E-09 is a separate plate (VIC-BP-E09)")
     e7 = facts["details"]["E-07"]
     post = facts.get("post", {"x_mm": 90.0, "y_mm": 0.0, "size_mm": [150.0, 150.0]})
     dims = (
@@ -377,14 +462,22 @@ def build_model(facts: dict[str, Any]) -> PilotPartModel:
                      CITE["R5"], "no grade printed on E-07 or E-09; no contrary note read on A-12 or A-16"),
     )
     qa = _qa_factory(drawing_id, pid, printed)
-    qas = [
-        qa("PILOT_HOLE_POSITIONS", "hole positions",
-           "2 chemset holes are printed (2/M20) but neither E-07 nor E-09 dimensions their positions. "
-           "They are not scaled (scaling is allowed for seats only, Blair 19 Nov). Holes withheld.",
-           "Engineer or Blair to give the anchor positions, or confirm a standard layout"),
-    ]
+    holes: tuple = ()
+    basis = None
+    qas = []
+    if blair_30nov:
+        holes, rec = _anchor_holes_for(facts, "E-07", 24)
+    if holes:
+        qas.append(_hole_qa(qa, "E-07", holes, rec))
+        basis = "SCALED"
+    else:
+        why = (f" The anchors could not be scaled: {rec['reason']}." if blair_30nov else
+               " They are not scaled (scaling is allowed for seats only, Blair 19 Nov). Holes withheld.")
+        qas.append(qa("PILOT_HOLE_POSITIONS", "hole positions",
+                      "2 chemset holes are printed (2/M20) but neither E-07 nor E-09 dimensions their positions." + why,
+                      "Engineer or Blair to give the anchor positions, or confirm a standard layout"))
     v = facts.get("variant_e09")
-    if v:
+    if v and not blair_30nov:
         w, h = v["notch_mm"]
         qas.append(qa("PILOT_E09_VARIANT", "plate shape",
                       f"E-09 draws this base plate with a {w:g} x {h:g} corner removed ({v['notch_corner']}, beside the note "
@@ -405,48 +498,179 @@ def build_model(facts: dict[str, Any]) -> PilotPartModel:
     ]
     overlay = (float(post["x_mm"]), float(post["y_mm"]), float(post["size_mm"][0]), float(post["size_mm"][1]),
                "150x6 SHS POST (REF.)")
-    view = _View("plate", "PLATE", length, width, holes=(), note="plan view of the base plate",
+    view = _View("plate", "PLATE", length, width, holes=holes, note="plan view of the base plate",
                  holes_assumed=True, overlays=(overlay,))
+    ref = "E-07 (A-12), MDS 7/08/19; post 150x6 SHS 90 from the left edge, flush bottom and right"
+    if blair_30nov:
+        ref += "; supports B23 (Blair, Q14: named account, authority not verified; not read from the plans here)"
+    return PilotPartModel(
+        drawing_id=drawing_id, drawing_number=number, part_id=pid, detail_reference=ref,
+        revision="A", dimensions=dims,
+        holes=holes, material="300 (ASSUMED R5)", quantity=None, views=(view,), citations=(printed,),
+        qa=tuple(qas), assumptions=assumptions, holes_basis=basis)
+
+
+def _notch_outline(length: float, width: float, corner: str, nw: float, nh: float) -> tuple:
+    """Plate outline vertices (x from the left, y up from the bottom) with one corner of the envelope removed."""
+    if corner == "top-left":
+        pts = [(0, 0), (length, 0), (length, width), (nw, width), (nw, width - nh), (0, width - nh)]
+    elif corner == "top-right":
+        pts = [(0, 0), (length, 0), (length, width - nh), (length - nw, width - nh), (length - nw, width), (0, width)]
+    elif corner == "bottom-left":
+        pts = [(nw, 0), (length, 0), (length, width), (0, width), (0, nh), (nw, nh)]
+    elif corner == "bottom-right":
+        pts = [(0, 0), (length - nw, 0), (length - nw, nh), (length, nh), (length, width), (0, width)]
+    else:
+        raise PilotPlateError(f"unknown notch corner {corner!r}")
+    return tuple((float(x), float(y)) for x, y in pts)
+
+
+def build_e09_base_plate_model(facts: dict[str, Any], *, scaled_holes: bool = True) -> PilotPartModel:
+    """The second base plate (Blair, Q14, 30 Nov 2026: two plates, E-09 supports B8): E-09's L-shaped plate.
+
+    The 240 length is the printed 90 + 150 chain.  The 240 height is not printed on E-09 (only the 150 of the
+    vertical chain is) and the corner removed is not dimensioned, so both are measured off the drawing: orange,
+    unconfirmed.  The notch width (90) equals the printed 90 post offset, but is shown as measured.  The anchor
+    holes follow Q13 as on the E-07 plate (``scaled_holes=False`` withholds them).
+    """
+    v = facts.get("variant_e09")
+    if not v or v.get("shape") != "L_NOTCH":
+        raise PilotPlateError("E-09 does not draw an L-shaped plate: there is no second plate to build")
+    pid = "VIC-BP-E09"
+    number = _drawing_number("SS-C1152-PILOT", pid, "A")
+    drawing_id = number
+    e9 = facts["details"]["E-09"]
+    length, width, thick = float(facts["length_mm"]), float(facts["width_mm"]), float(facts["thickness_mm"])
+    nw, nh = (float(n) for n in v["notch_mm"])
+    printed = "MDS A-16 detail E-09 (issue 7/08/19)"
+    dims = (
+        _Dim("LENGTH", length, "DERIVED", printed,
+             f"E-09 plan-view chain {' + '.join(map(str, e9['chain_horizontal']))}; arithmetic on printed values"),
+        _Dim("WIDTH", width, "OBSERVED_SCALED", printed,
+             f"E-09 prints only the {' + '.join(map(str, e9['chain_vertical'])) or 'none'} vertical chain items; the drawn "
+             f"plate is {e9['plate_drawn_mm'][1]:g} mm high at 1:10 and E-07 prints 90 + 150; orange, unconfirmed"),
+        _Dim("THICKNESS", thick, "FACT", printed, "printed note: 6mm Base plate"),
+    )
+    assumptions = (
+        AssumedValue("hole diameter", 24, "mm", "R9", "Chemset hole = bolt size + 4 mm, from the MDS plans",
+                     CITE["R9"], "M20 chemset anchor printed; 20 + 4 = 24"),
+        AssumedValue("steel grade", 300, "grade", "R5", "Grade 300 covers all plates unless the engineer's notes say otherwise",
+                     CITE["R5"], "no grade printed on E-07 or E-09; no contrary note read on A-12 or A-16"),
+    )
+    qa = _qa_factory(drawing_id, pid, printed)
+    holes, rec = _anchor_holes_for(facts, "E-09", 24) if scaled_holes else ((), {"reason": "withheld on request"})
+    qas = [qa("PILOT_E09_NOTCH", "plate shape",
+              f"E-09 draws a {nw:g} x {nh:g} corner removed ({v['notch_corner']}). The notch and the 240 height are not "
+              "printed on E-09: measured off the drawing at 1:10 (the 90 notch width equals the printed 90 post offset). "
+              "Blair (Q14, 30 Nov; named account, authority not verified): E-09 is its own plate. Orange, unconfirmed.",
+              "Engineer to confirm the plate outline and notch at approval", "OBSERVED_SCALED")]
+    if holes:
+        qas.append(_hole_qa(qa, "E-09", holes, rec))
+    else:
+        qas.append(qa("PILOT_HOLE_POSITIONS", "hole positions",
+                      "2 chemset holes are printed (2/M20) but their positions are not dimensioned. "
+                      f"Not taken: {rec['reason']}.", "Engineer or Blair to give the anchor positions"))
+    qas += [
+        qa("PILOT_PLATE_NAME", "plate code",
+           "The post has no B or RB plan name and which beam's name a plate on a two-beam connection carries "
+           "is still open (review page Q3). No plate code assigned.", "Blair to answer Q3 and name the post"),
+        qa("PILOT_QUANTITY", "quantity", "How many posts use this plate has not been counted from the plans.",
+           "Count the SHS posts on the plans"),
+        qa("PILOT_FINISH", "finish", "No finish is printed on E-09.", "Engineer to state the finish"),
+        qa("PILOT_ORIENT", "orientation",
+           "The post outline is drawn as it sits in E-09's plan view and the plate is seated within the threshold "
+           "rebate; orientation to the structure is not established.",
+           "Read from the structural plan once the post location is read"),
+    ]
+    post = e9["post"]
+    overlay = (float(post["x_mm"]), float(post["y_mm"]), float(post["size_mm"][0]), float(post["size_mm"][1]),
+               "150x6 SHS POST (REF.)")
+    view = _View("plate", "PLATE", length, width, holes=holes, note="plan view of the base plate",
+                 holes_assumed=True, overlays=(overlay,),
+                 outline=_notch_outline(length, width, v["notch_corner"], nw, nh),
+                 notch=(v["notch_corner"], nw, nh))
     return PilotPartModel(
         drawing_id=drawing_id, drawing_number=number, part_id=pid,
-        detail_reference="E-07 (A-12), MDS 7/08/19; post 150x6 SHS 90 from the left edge, flush bottom and right",
-        revision="A", dimensions=dims,
-        holes=(), material="300 (ASSUMED R5)", quantity=None, views=(view,), citations=(printed,),
-        qa=tuple(qas), assumptions=assumptions)
+        detail_reference=("E-09 (A-16), MDS 7/08/19; post 150x6 SHS 90 from the left edge, flush bottom and right; "
+                          "supports B8 (Blair, Q14: named account, authority not verified; not read from the plans here)"),
+        revision="A", dimensions=dims, holes=holes, material="300 (ASSUMED R5)", quantity=None, views=(view,),
+        citations=(printed,), qa=tuple(qas), assumptions=assumptions,
+        holes_basis="SCALED" if holes else None, area_mm2=length * width - nw * nh)
 
 
-def build_end_plate_model(facts: dict[str, Any]) -> PilotPartModel:
-    """The 6 mm end plate under the 310UC (E-07 and E-09): 306 wide, depth not printed."""
+def build_end_plate_model(facts: dict[str, Any], *, blair_30nov: bool = False) -> PilotPartModel:
+    """The 6 mm end plate under the 310UC (E-07 and E-09): 306 wide.
+
+    Default: depth not printed, drawn open-ended.  ``blair_30nov=True`` applies Q15: "use a standard ... keep the
+    same 39/39 border from the 150x6 SHS, flag in orange", read as the printed 39 | 39 | 150 | 39 | 39 chain applied
+    in the depth direction too, so 306 deep with the four M20 bolts 39 in from each edge.  Blair gave neither a
+    depth nor bolt rows; the reading is ours and every value that comes from it is orange and unconfirmed.
+    """
     pid = "VIC-EP-E07-E09"
     number = _drawing_number("SS-C1152-PILOT", pid, "A")
     drawing_id = number
     e = facts["end_plate"]
     e7 = facts["details"]["E-07"]["end_plate"]
     printed = SOURCE_NOTE
+    chain = e7.get("chain_read_mm") or [39, 39, 150, 39, 39]
+    border = float(chain[0])
+    depth = float(sum(chain)) if blair_30nov else None
+    length_note = ("chain 39 + 39 + 150 + 39 + 39 (printed 3939, 150, 3939; the 3939 is two numbers, confirmed by the six "
+                   f"dimension-line ticks, measured {e7['ticks_measured_mm']} mm); identical on E-07 and E-09")
+    if blair_30nov:
+        width_dim = _Dim("WIDTH", depth, "ASSUMED_STANDARD", BLAIR_30NOV,
+                         "Blair Q15 c: use a standard, keep the same 39/39 border from the 150x6 SHS. Read as the printed "
+                         "width chain applied in the depth direction (39 + 39 + 150 + 39 + 39); he gave no depth; orange, "
+                         "unconfirmed")
+    else:
+        width_dim = _Dim("WIDTH", None, "NOT_ESTABLISHED", printed,
+                         "the plate is drawn edge-on in E-07 and E-09 and no depth is printed; not scaled (scaling is for "
+                         "seats only)")
     dims = (
-        _Dim("LENGTH", float(e["width_mm"]), "DERIVED", printed,
-             "chain 39 + 39 + 150 + 39 + 39 (printed 3939, 150, 3939; the 3939 is two numbers, confirmed by the six "
-             f"dimension-line ticks, measured {e7['ticks_measured_mm']} mm); identical on E-07 and E-09"),
-        _Dim("WIDTH", None, "NOT_ESTABLISHED", printed,
-             "the plate is drawn edge-on in E-07 and E-09 and no depth is printed; not scaled (scaling is for seats only)"),
+        _Dim("LENGTH", float(e["width_mm"]), "DERIVED", printed, length_note),
+        width_dim,
         _Dim("THICKNESS", float(e["thickness_mm"]), "FACT", printed, "printed note: 6mm end plate with 4/M20 bolts"),
     )
     assumptions = (
         AssumedValue("hole diameter", 22, "mm", "R1", "Standard bolt hole = M20 + 2 mm (M20 gives 22)",
-                     CITE["R1"], "4/M20 bolts printed; the holes themselves are withheld (positions not printed)"),
+                     CITE["R1"], "4/M20 bolts printed" + ("" if blair_30nov else "; the holes themselves are withheld "
+                                                                                 "(positions not printed)")),
         AssumedValue("steel grade", 300, "grade", "R5", "Grade 300 covers all plates unless the engineer's notes say otherwise",
                      CITE["R5"], "no grade printed on E-07 or E-09; no contrary note read on A-12 or A-16"),
     )
     qa = _qa_factory(drawing_id, pid, printed)
+    holes: tuple = ()
+    if blair_30nov:
+        far_x, far_y = float(e["width_mm"]) - border, depth - border
+        holes = tuple((x, y, 22.0) for x in (border, far_x) for y in (border, far_y))
+        first = qa("PILOT_EP_DEPTH", "plate depth",
+                   f"Depth not printed (E-07, E-09 show the plate edge-on). Blair (Q15 c, 30 Nov; named account, authority "
+                   f"not verified): use a standard, keep the same 39/39 border from the 150x6 SHS. Read as the width chain "
+                   f"applied in the depth direction: {depth:g} deep, SHS centred. He gave no depth; this is our reading "
+                   "(review page Q26). Orange, unconfirmed.",
+                   "Blair or the engineer to confirm the depth (review page Q26)", "ASSUMED_STANDARD")
+        second = qa("PILOT_EP_HOLES", "hole positions",
+                    f"4/M20 bolts printed. Bolt lines across the width: the printed 39 ticks ({border:g}, {far_x:g}). "
+                    f"Rows along the depth are not printed: placed {border:g} from each depth edge ({border:g}, {far_y:g}), "
+                    "Ø22 (A1). Orange, unconfirmed.", "Blair or the engineer to confirm the bolt layout (review page Q26)",
+                    "ASSUMED_STANDARD")
+        post_overlay = ((float(e["width_mm"]) - 150.0) / 2, (depth - 150.0) / 2, 150.0, 150.0, "150x6 SHS POST (REF.)")
+        view = _View("plate", "PLATE", float(e["width_mm"]), depth, holes=holes,
+                     note="end plate on the 150x6 SHS; depth and bolt rows from the 39/39 border standard",
+                     holes_assumed=True, overlays=(post_overlay,))
+    else:
+        first = qa("PILOT_EP_DEPTH", "plate depth",
+                   "The end plate's depth along the beam is not printed: E-07 and E-09 show it edge-on. It is not scaled "
+                   "(scaling is allowed for seats only, Blair 19 Nov). Sheet drawn open-ended.",
+                   "Blair or the engineer to give the depth or say where on the plans it is printed (review page Q15)")
+        second = qa("PILOT_EP_HOLES", "hole positions",
+                    "4/M20 bolts are printed. The chain puts two bolt lines 39 from each plate edge (the 39 | 39 ticks), but "
+                    "the positions along the plate's depth are not printed. Holes withheld.",
+                    "Blair or the engineer to give the bolt layout (review page Q15)")
+        view = _View("plate", "PLATE", float(e["width_mm"]), None, holes=(), note="open-ended plate: depth not printed",
+                     holes_assumed=True)
     qas = (
-        qa("PILOT_EP_DEPTH", "plate depth",
-           "The end plate's depth along the beam is not printed: E-07 and E-09 show it edge-on. It is not scaled "
-           "(scaling is allowed for seats only, Blair 19 Nov). Sheet drawn open-ended.",
-           "Blair or the engineer to give the depth or say where on the plans it is printed (review page Q15)"),
-        qa("PILOT_EP_HOLES", "hole positions",
-           "4/M20 bolts are printed. The chain puts two bolt lines 39 from each plate edge (the 39 | 39 ticks), but "
-           "the positions along the plate's depth are not printed. Holes withheld.",
-           "Blair or the engineer to give the bolt layout (review page Q15)"),
+        first, second,
         qa("PILOT_EP_BEAMS", "applicability",
            f"E-07 is 150 SHS to 310UC97 and E-09 is 310UC118 to 150 SHS. Both print the same chain and note, so one "
            f"plate is drawn; that the two flanges take the same plate is not established.",
@@ -458,18 +682,18 @@ def build_end_plate_model(facts: dict[str, Any]) -> PilotPartModel:
            "Count the SHS posts on the plans"),
         qa("PILOT_FINISH", "finish", "No finish is printed on E-07 or E-09.", "Engineer to state the finish"),
     )
-    view = _View("plate", "PLATE", float(e["width_mm"]), None, holes=(), note="open-ended plate: depth not printed",
-                 holes_assumed=True)
     return PilotPartModel(
         drawing_id=drawing_id, drawing_number=number, part_id=pid,
         detail_reference="E-07 (A-12) and E-09 (A-16), MDS 7/08/19", revision="A", dimensions=dims,
-        holes=(), material="300 (ASSUMED R5)", quantity=None, views=(view,), citations=(SOURCE_NOTE,),
-        qa=qas, assumptions=assumptions)
+        holes=holes, material="300 (ASSUMED R5)", quantity=None, views=(view,),
+        citations=(SOURCE_NOTE,) + ((BLAIR_30NOV,) if blair_30nov else ()),
+        qa=qas, assumptions=assumptions, holes_basis="ASSUMED_STANDARD" if holes else None)
 
 
-def render_pilot_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.date) -> dict[str, Any]:
+def render_pilot_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.date, *,
+                       blair_30nov: bool = False) -> dict[str, Any]:
     facts = read_pilot_plate(pdf_path)
-    model = build_model(facts)
+    model = build_model(facts, blair_30nov=blair_30nov)
     cite = "MDS A-12 E-07"
     general_notes = [(facts["details"]["E-07"]["note"], cite), ("20mm Drypack Mortar", cite),
                      ("M20 Bolts through base plates", cite)]
@@ -478,10 +702,22 @@ def render_pilot_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.
     return facts
 
 
-def render_pilot_end_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.date,
-                           facts: dict[str, Any] | None = None) -> dict[str, Any]:
+def render_pilot_e09_base_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.date,
+                                facts: dict[str, Any] | None = None) -> dict[str, Any]:
     facts = facts or read_pilot_plate(pdf_path)
-    model = build_end_plate_model(facts)
+    model = build_e09_base_plate_model(facts)
+    cite = "MDS A-16 E-09"
+    general_notes = [(facts["details"]["E-09"]["note"], cite), ("20mm Drypack Mortar", cite),
+                     ("M20 Bolts through base plates", cite), ("Baseplate seated within thresh rebate", cite)]
+    render_shop_part_sheet(model, out_pdf, package_id="SS-C1152-PILOT", project_id="49 Victoria Ave (C1152)",
+                           issue_date=issue_date, general_notes=general_notes)
+    return facts
+
+
+def render_pilot_end_plate(pdf_path: str, out_pdf: str | Path, issue_date: datetime.date,
+                           facts: dict[str, Any] | None = None, *, blair_30nov: bool = False) -> dict[str, Any]:
+    facts = facts or read_pilot_plate(pdf_path)
+    model = build_end_plate_model(facts, blair_30nov=blair_30nov)
     cite = "MDS A-12 E-07 and A-16 E-09"
     general_notes = [(facts["details"]["E-07"]["end_plate"]["note"], cite), ("10mm Stiffener both sides", cite)]
     render_shop_part_sheet(model, out_pdf, package_id="SS-C1152-PILOT", project_id="49 Victoria Ave (C1152)",

@@ -39,8 +39,8 @@ def test_held_rows_are_exactly_the_unclear_ones_and_each_names_its_followup():
 
 def test_in_force_rows_name_their_code_and_others_do_not_claim_code():
     for a in B.ANSWERS:
-        assert a.application in (B.IN_FORCE, B.NOT_YET_BUILT, B.HELD, B.NO_CODE_CHANGE), a.item
-        assert bool(a.code) == (a.application == B.IN_FORCE), a.item
+        assert a.application in (B.IN_FORCE, B.BUILT_OPT_IN, B.NOT_YET_BUILT, B.HELD, B.NO_CODE_CHANGE), a.item
+        assert bool(a.code) == (a.application in (B.IN_FORCE, B.BUILT_OPT_IN)), a.item
 
 
 def test_statement_choices_and_the_one_correction():
