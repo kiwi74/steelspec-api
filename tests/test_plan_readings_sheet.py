@@ -52,7 +52,7 @@ def test_a_scaled_seat_is_a_suggestion_never_confirmed():
                     method="m", allowed_by="Q1", confirmed=False, limits="SEATS ONLY; NOT A DIMENSION")
     n = SeatScaling("E-08", "NOT ESTABLISHED", "ORANGE", reason="NO NAMED ANSWER ALLOWS A SCALED SEAT ON THIS DETAIL")
     r = build_plan_readings([], [s, n])
-    assert r["seats"][0]["reading"].startswith("ABOUT 160") and r["seats"][0]["confirmed"] == "NO"
+    assert r["seats"][0]["reading"].startswith("ABOUT 160") and r["seats"][0]["confirmation"] == "NONE"
     assert r["seats"][1]["reading"] == "NOT ESTABLISHED" and "NO NAMED ANSWER" in r["seats"][1]["note"]
     assert r["summary"]["seats_suggested"] == 1 and r["summary"]["seats_not_established"] == 1
 

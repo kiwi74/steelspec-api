@@ -543,6 +543,20 @@ def _authorized_project(project_id: str, reviewer, *, signoff=None) -> dict:
     return project
 
 
+def _signoff_gate(route: str, roles):
+    """A route dependency for a step that records a person's decision.
+
+    Runs before the route's body: with the workspace rule ON it requires the project's creator or
+    one of `roles`, and writes who is signing off BEFORE the step runs (see `_authorized_project`).
+    With the rule OFF it does nothing beyond what the route already does.
+    """
+    def gate(project_id: str, reviewer=Depends(require_reviewer)) -> None:
+        if workspace_access_enabled():
+            _authorized_project(project_id, reviewer, signoff=(route, roles))
+
+    return gate
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -2537,7 +2551,8 @@ def _status_for_member_identity_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/section-identities")
+@app.post("/production/review/{project_id}/section-identities",
+          dependencies=[Depends(_signoff_gate("section-identities", SIGNOFF_ROLES))])
 def production_member_identity_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2549,7 +2564,7 @@ def production_member_identity_decision(
     refusal vocabulary is this route's own and each refusal is answered with its code, so a
     caller can branch on it. Nothing below the route decides a gate or a status.
     """
-    _authorized_project(project_id, reviewer, signoff=("section-identities", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = record_member_identity(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2608,7 +2623,8 @@ def _status_for_source_issue_decision_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/source-issues")
+@app.post("/production/review/{project_id}/source-issues",
+          dependencies=[Depends(_signoff_gate("source-issues", SIGNOFF_ROLES))])
 def production_source_issue_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2625,7 +2641,7 @@ def production_source_issue_decision(
     two. `record_source_issue_decision` refuses with 403 in that state; an authorized caller
     still receives the refusal, and nothing is written.
     """
-    _authorized_project(project_id, reviewer, signoff=("source-issues", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = record_source_issue_decision(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2677,7 +2693,8 @@ def _status_for_mark_identity_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/mark-identities")
+@app.post("/production/review/{project_id}/mark-identities",
+          dependencies=[Depends(_signoff_gate("mark-identities", SIGNOFF_ROLES))])
 def production_mark_identity_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2688,7 +2705,7 @@ def production_mark_identity_decision(
     Authorized before anything is read or written, from this request's own credential. It merges
     nothing itself: the assembly schedule applies the record only when it is approved.
     """
-    _authorized_project(project_id, reviewer, signoff=("mark-identities", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = mark_identities.record_mark_identity(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2708,7 +2725,8 @@ def production_mark_identity_decision(
     }
 
 
-@app.post("/production/review/{project_id}/assembly-memberships")
+@app.post("/production/review/{project_id}/assembly-memberships",
+          dependencies=[Depends(_signoff_gate("assembly-memberships", SIGNOFF_ROLES))])
 def production_assembly_membership_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2719,7 +2737,7 @@ def production_assembly_membership_decision(
     Authorized before anything is read or written, from this request's own credential. Nothing
     below the route composes a schedule, draws a sheet or decides a gate.
     """
-    _authorized_project(project_id, reviewer, signoff=("assembly-memberships", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = membership.record_assembly_membership(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -2766,7 +2784,8 @@ def _status_for_plate_joint_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/plate-joints")
+@app.post("/production/review/{project_id}/plate-joints",
+          dependencies=[Depends(_signoff_gate("plate-joints", SIGNOFF_ROLES))])
 def production_plate_joint_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2777,7 +2796,7 @@ def production_plate_joint_decision(
     Authorized before anything is read or written, from this request's own credential. Nothing
     below the route places a plate, draws a weld or decides a gate.
     """
-    _authorized_project(project_id, reviewer, signoff=("plate-joints", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = record_plate_joint(project_id, reviewer=reviewer.user_id, body=body)
     except PlateJointRouteRefused as refused:
@@ -2827,7 +2846,8 @@ def _status_for_plate_hole_datum_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/plate-hole-data")
+@app.post("/production/review/{project_id}/plate-hole-data",
+          dependencies=[Depends(_signoff_gate("plate-hole-data", SIGNOFF_ROLES))])
 def production_plate_hole_datum_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2839,7 +2859,7 @@ def production_plate_hole_datum_decision(
     the route places a hole, draws a weld or decides a gate; a stored decision clears no gate in
     this stage.
     """
-    _authorized_project(project_id, reviewer, signoff=("plate-hole-data", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = record_plate_hole_datum(project_id, reviewer=reviewer.user_id, body=body)
     except PlateHoleDatumRouteRefused as refused:
@@ -2887,7 +2907,8 @@ def _status_for_plate_hole_source_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/plate-hole-source-evidence")
+@app.post("/production/review/{project_id}/plate-hole-source-evidence",
+          dependencies=[Depends(_signoff_gate("plate-hole-source-evidence", SIGNOFF_ROLES))])
 def production_plate_hole_source_observation(
     project_id: str,
     body: dict = Body(...),
@@ -2899,7 +2920,7 @@ def production_plate_hole_source_observation(
     the route places a hole, decides a datum or takes a gate decision; a recorded observation clears
     no gate.
     """
-    _authorized_project(project_id, reviewer, signoff=("plate-hole-source-evidence", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         observation = record_source_observation(project_id, reviewer=reviewer.user_id, body=body)
     except PlateHoleSourceRouteRefused as refused:
@@ -2942,7 +2963,8 @@ def _status_for_member_position_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/positions")
+@app.post("/production/review/{project_id}/positions",
+          dependencies=[Depends(_signoff_gate("positions", SIGNOFF_ROLES))])
 def production_member_position_decision(
     project_id: str,
     body: dict = Body(...),
@@ -2954,7 +2976,7 @@ def production_member_position_decision(
     refusal is answered with its own code so a caller can branch on it. Nothing below the route
     decides a gate, a placement or a status.
     """
-    _authorized_project(project_id, reviewer, signoff=("positions", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         decision = record_member_position(project_id, reviewer=reviewer.user_id, body=body)
     except MemberPositionRouteRefused as refused:
@@ -2993,7 +3015,8 @@ def _status_for_frame_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/coordinate-frames")
+@app.post("/production/review/{project_id}/coordinate-frames",
+          dependencies=[Depends(_signoff_gate("coordinate-frames", SIGNOFF_ROLES))])
 def production_declare_coordinate_frame(
     project_id: str,
     body: dict = Body(...),
@@ -3004,7 +3027,7 @@ def production_declare_coordinate_frame(
     Authorized before anything is read or written, from this request's own credential. The
     frame records what a human declared; it makes no claim of engineering verification.
     """
-    _authorized_project(project_id, reviewer, signoff=("coordinate-frames", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         frame = declare_project_frame(project_id, reviewer=reviewer.user_id, body=body)
     except FrameRouteRefused as refused:
@@ -3024,7 +3047,8 @@ def production_declare_coordinate_frame(
     }
 
 
-@app.post("/production/review/{project_id}/coordinate-frame-invalidations")
+@app.post("/production/review/{project_id}/coordinate-frame-invalidations",
+          dependencies=[Depends(_signoff_gate("coordinate-frame-invalidations", SIGNOFF_ROLES))])
 def production_invalidate_coordinate_frame(
     project_id: str,
     body: dict = Body(...),
@@ -3035,7 +3059,7 @@ def production_invalidate_coordinate_frame(
     Every placement referencing the frame is excluded from reconstruction afterwards. No
     placement is rewritten, converted or deleted.
     """
-    _authorized_project(project_id, reviewer, signoff=("coordinate-frame-invalidations", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     try:
         invalidation = invalidate_project_frame(
             project_id, reviewer=reviewer.user_id, body=body,
@@ -3129,7 +3153,8 @@ def _status_for_route_refusal(refused: ResolutionRouteRefused) -> int:
     return 500
 
 
-@app.post("/production/review/{project_id}/connections/{package_id}/resolve")
+@app.post("/production/review/{project_id}/connections/{package_id}/resolve",
+          dependencies=[Depends(_signoff_gate("connections/{package_id}/resolve", RESOLVE_ROLES))])
 def production_connection_resolve(
     project_id: str,
     package_id: str,
@@ -3164,7 +3189,7 @@ def production_connection_resolve(
     artifact rather than assuming nothing was written. No local path is ever returned.
     """
     # AUTHORIZATION before anything is read, from this request's own credential.
-    project = _authorized_project(project_id, reviewer, signoff=("connections/{package_id}/resolve", RESOLVE_ROLES))
+    project = _authorized_project(project_id, reviewer)
     binding = _bound_review(project_id, project, reviewer)
     # M1.1.1 — a resolve can WRITE artifacts and pointers, and every one of them lives
     # under the project's RECORDED owner namespace. A project that records no owner has
@@ -3601,7 +3626,8 @@ def _status_for_coexistence_refusal(refused: CoexistenceRefused) -> int:
     return 409
 
 
-@app.post("/production/review/{project_id}/coexistence-decisions")
+@app.post("/production/review/{project_id}/coexistence-decisions",
+          dependencies=[Depends(_signoff_gate("coexistence-decisions", SIGNOFF_ROLES))])
 def production_coexistence_decision(
     project_id: str,
     body: dict = Body(...),
@@ -3615,7 +3641,7 @@ def production_coexistence_decision(
     refusal vocabulary is this route's own where the state is this route's, and the domain's
     where it is the domain's, and every refusal is answered with its code.
     """
-    _authorized_project(project_id, reviewer, signoff=("coexistence-decisions", SIGNOFF_ROLES))
+    _authorized_project(project_id, reviewer)
     arguments = _coexistence_request(body)
     try:
         decision = record_reviewer_coexistence_decision(

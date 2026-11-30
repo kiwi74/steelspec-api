@@ -59,7 +59,7 @@ def _seat_row(s: SeatScaling) -> dict[str, str]:
         reading = f"ABOUT {s.suggested_mm:g} mm (RAW {s.seat_mm:g})"
         note = f"{s.method}; {s.limits}; ALLOWED BY {s.allowed_by}"
     return {"detail": s.detail_id, "reading": reading, "status": s.status, "display": s.display,
-            "confirmed": "NO", "note": note}
+            "confirmation": "NONE", "note": note}
 
 
 def _symbol_row(w: WeldSymbolRead) -> dict[str, str]:
@@ -149,9 +149,9 @@ def render_plan_readings(
                title="PRINTED DIMENSIONS THE PLAN TEXT RUNS TOGETHER (ONLY A NAMED ANSWER RESOLVES ONE)",
                size=5.2, line_mm=2.5, bottom=bottom)
     y = more(dims, y) - 3
-    y = _table(cv, 14, y, (22, 56, 60, 18, 18, 166),
-               ("DETAIL", "SCALED SEAT", "STATUS", "DISPLAY", "CONFIRMED", "NOTE"),
-               rows(seats, ("detail", "reading", "status", "display", "confirmed", "note")) or
+    y = _table(cv, 14, y, (22, 56, 60, 18, 22, 162),
+               ("DETAIL", "SCALED SEAT", "STATUS", "DISPLAY", "CONFIRMATION", "NOTE"),
+               rows(seats, ("detail", "reading", "status", "display", "confirmation", "note")) or
                [("-", "NONE REQUESTED", "-", "-", "-", "-")],
                title="SEATS SCALED OFF THE DRAWN WALL (SUGGESTIONS ONLY)", size=5.2, line_mm=2.5, bottom=bottom)
     y = more(seats, y) - 3
