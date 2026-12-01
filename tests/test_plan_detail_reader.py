@@ -132,3 +132,17 @@ def test_victoria_a12_a16_real_read():
     assert "40 40" in [i.text for i in by["E-18"].items if i.kind == "dimension"]
     assert any(f["code"] == "AMBIGUOUS_DIGITS" and f["item"] == "3030" for f in by["E-21"].flags)
     assert any(b.cross_sheet for d in a16.details for b in d.bubbles)   # the A-12 E-23 bubble points to A-16
+
+
+def test_bracketed_title_number_is_a_quantity_of_that_connection_and_changes_nothing_else():
+    """Blair, Q4 (1 Dec 2026): "(3)" is how many of that connection there are."""
+    page = R.read_page(e18_with_neighbour_above())
+    d = [x for x in page.details if x.detail_id == "E-18"][0]
+    assert d.title_quantity == 1 and d.title_suffix == "1"
+    assert d.title_sections == ("250UC73", "200UC46")
+    assert "title_quantity" not in d.to_dict()          # a reading's shape is unchanged
+    assert not any("(" in s for s in d.title_sections)
+    d.title_suffix = "3"
+    assert d.title_quantity == 3
+    d.title_suffix = None                                # no bracketed number: no quantity, which is not one
+    assert d.title_quantity is None

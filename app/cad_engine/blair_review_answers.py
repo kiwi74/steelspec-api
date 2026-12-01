@@ -8,8 +8,9 @@ between 03:29 and 04:14 UTC.  The page records an account id, never a name, so e
 ``ANSWERED_ON_REVIEW_PAGE_AUTHORITY_NOT_VERIFIED``: it is a named person's answer in the sense of the evidence
 vocabulary (named, authority not verified), never a fact and never a ``CONFIRMED`` record.
 
-17 of the 19 questions and all 12 statements were answered.  Q4 (``title-suffix``) and Q18
-(``confirm-deduction``) were not.  Q20 to Q25 were published on 30 Nov and are not answered yet.
+17 of the 19 questions and all 12 statements were answered on 30 Nov.  Q4 (``title-suffix``) was answered on 1 Dec
+(03:10 UTC, same account, choice a, no note) and is the last row below.  Q18 (``confirm-deduction``) is not answered.
+Q20 to Q26 were published on 30 Nov and 1 Dec and have no saved answer.
 
 WHAT EACH ROW SAYS ABOUT THE CODE (``application``)
 ===================================================
@@ -157,10 +158,16 @@ ANSWERS: tuple[Answer, ...] = (
     _s("c-plans", "ok", "", 1796012044855, NO_CODE_CHANGE),
     _s("c-scaled", "ok", "", 1796012051425, NO_CODE_CHANGE),
     _s("c-cutlength", "ok", "", 1796012063744, NO_CODE_CHANGE),
+    # --- answered on 1 Dec 2026 (after the 30 Nov read) ---
+    _q("title-suffix", "Q4", "a", "How many of that connection there are", "", 1796094640053, IN_FORCE,
+       code="plan_detail_reader.PlanDetail.title_quantity (the bracketed number as a count; title_sections unchanged)",
+       reading="(1) on most A-16 details, (3) on E-01 and E-15: a quantity of that connection, not a variant or a "
+               "revision, and not a member. It creates no '2 off' rows and flags nothing. A title with no bracketed "
+               "number has no quantity (None, not 1)."),
 )
 
-#: asked on the page and not answered when the page was read
-UNANSWERED_QUESTIONS: tuple[str, ...] = ("title-suffix", "confirm-deduction")
+#: asked on the page and not answered when the page was last read (1 Dec 2026)
+UNANSWERED_QUESTIONS: tuple[str, ...] = ("confirm-deduction",)
 
 
 def by_item() -> dict[str, Answer]:

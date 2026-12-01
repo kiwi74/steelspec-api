@@ -121,6 +121,17 @@ class PlanDetail:
     flags: list[dict[str, str]] = field(default_factory=list)
     bubbles: list[Bubble] = field(default_factory=list)
 
+    @property
+    def title_quantity(self) -> int | None:
+        """The number in brackets at the end of the title, read as a QUANTITY (Blair, Q4, 1 Dec 2026).
+
+        "250UC73 to 200UC46 (1)" prints one of that connection; "(3)" prints three.  It is a count of places, not a
+        variant or a revision, and not a member: it never creates "2 off" rows (every member is still numbered
+        individually) and never changes ``title_sections``.  ``None`` where the title prints no bracketed number
+        (A-12 E-02 to E-04), which is not the same as one.  A property, so ``to_dict`` and every reading are unchanged.
+        """
+        return int(self.title_suffix) if self.title_suffix and self.title_suffix.isdigit() else None
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

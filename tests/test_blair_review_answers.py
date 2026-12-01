@@ -16,17 +16,17 @@ APP = Path(B.__file__).parent
 def test_counts_and_single_account():
     qs = [a for a in B.ANSWERS if a.kind == "question"]
     ss = [a for a in B.ANSWERS if a.kind == "statement"]
-    assert (len(qs), len(ss), len(B.ANSWERS)) == (17, 12, 29)
+    assert (len(qs), len(ss), len(B.ANSWERS)) == (18, 12, 30)
     assert {a.by for a in B.ANSWERS} == {B.ACCOUNT}
     assert {a.status for a in B.ANSWERS} == {B.STATUS_ANSWERED}
-    assert len({a.item for a in B.ANSWERS}) == 29
-    assert B.UNANSWERED_QUESTIONS == ("title-suffix", "confirm-deduction")
+    assert len({a.item for a in B.ANSWERS}) == 30
+    assert B.UNANSWERED_QUESTIONS == ("confirm-deduction",)
     assert not set(B.UNANSWERED_QUESTIONS) & {a.item for a in B.ANSWERS}
 
 
-def test_every_question_tag_is_distinct_and_the_unanswered_two_are_missing():
+def test_every_question_tag_is_distinct_and_the_unanswered_one_is_missing():
     tags = sorted(int(a.tag[1:]) for a in B.ANSWERS if a.kind == "question")
-    assert tags == [n for n in range(1, 20) if n not in (4, 18)]
+    assert tags == [n for n in range(1, 20) if n != 18]
 
 
 def test_held_rows_are_exactly_the_unclear_ones_and_each_names_its_followup():
@@ -68,7 +68,7 @@ def test_option_letters_match_the_wording_recorded():
 def test_answers_are_in_page_time_order_within_the_session():
     at = [a.at_ms for a in B.ANSWERS if a.kind == "question"]
     assert at == sorted(at)
-    assert min(a.at_ms for a in B.ANSWERS) >= 1796009367580 and max(a.at_ms for a in B.ANSWERS) <= 1796012063744
+    assert min(a.at_ms for a in B.ANSWERS) >= 1796009367580 and max(a.at_ms for a in B.ANSWERS if a.item != "title-suffix") <= 1796012063744
 
 
 # --- what the IN_FORCE rows claim is true of the code ---------------------------------------------
@@ -106,3 +106,10 @@ def test_nothing_reads_the_record_yet():
     importers = [p.name for p in APP.glob("*.py")
                  if p.name != "blair_review_answers.py" and "blair_review_answers" in p.read_text()]
     assert importers == []
+
+
+def test_q4_title_suffix_is_a_quantity_and_is_recorded_as_answered_on_1_dec():
+    a = B.by_item()["title-suffix"]
+    assert (a.tag, a.choice, a.note, a.at_ms, a.application) == ("Q4", "a", "", 1796094640053, B.IN_FORCE)
+    assert a.option == "How many of that connection there are"
+    assert a.at_ms > max(x.at_ms for x in B.ANSWERS if x.item != "title-suffix")
