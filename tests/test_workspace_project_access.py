@@ -316,7 +316,9 @@ def signoff(monkeypatch):
         monkeypatch.setattr(
             main, "record_member_identity",
             lambda project_id, reviewer, body: decided.append(reviewer) or {
-                "member_id": "m1", "reviewer": reviewer, "decision_kind": "x"},
+                "member_id": "m1", "member_mark": "B1", "reviewer": reviewer,
+                "decision_kind": "UNRESOLVED", "review_revision": 0,
+                "decision_sequence": 1},
         )
         return client
 
@@ -328,7 +330,11 @@ def _post(user_id, path="section-identities"):
     import app.main as main
 
     main.app.dependency_overrides[main.require_reviewer] = lambda: _identity(user_id)
-    return TestClient(main.app).post(f"/production/review/{PROJECT}/{path}", json={})
+    # section-identities has a typed body (M66F); the other decision routes take any object.
+    body = ({"expected_revision": 0, "member_id": "m1", "member_mark": "B1",
+             "drawing_token": "d1", "decision_kind": "UNRESOLVED", "rationale": "test"}
+            if path == "section-identities" else {})
+    return TestClient(main.app).post(f"/production/review/{PROJECT}/{path}", json=body)
 
 
 def test_a_fabricator_signs_off_and_is_recorded_with_their_roles(monkeypatch, signoff):
