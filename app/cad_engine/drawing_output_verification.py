@@ -154,6 +154,7 @@ from app.cad_engine.drawing_dispatch import (
     ProjectDrawingDispatchResult,
     SinglePartArtifactExpectation,
 )
+from app.cad_engine.member_section_identities import catalogue_binding_digest
 from app.cad_engine.multi_member_connection import (
     ReviewedMultiMemberConnectionAssembly,
     member_label,
