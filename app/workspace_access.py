@@ -113,12 +113,14 @@ def read_workspace_access(client, user_id: str, project_id: str) -> WorkspaceAcc
 # --------------------------------------------------------------------------------------
 # Who may sign off, and the record of who did
 # --------------------------------------------------------------------------------------
-#: Roles whose holders may record a decision about the drawings (proposed mapping; the project's
+#: Roles whose holders may record a decision about the drawings (confirmed by Chad, 2 Dec 2026; the project's
 #: creator may always do so). ``owner`` is the workspace administrator role and does not by itself
 #: allow signing off.
 SIGNOFF_ROLES: tuple[str, ...] = ("fabricator", "checker", "approver")
-#: Roles whose holders may resolve a connection (the checking step).
-RESOLVE_ROLES: tuple[str, ...] = ("checker", "approver")
+#: Roles whose holders may resolve a connection. Chad, 2 Dec 2026: the person who made the project is very
+#: likely the fabricator and may sign off and resolve if confident, so a fabricator may resolve as well as
+#: a checker or approver. ``owner`` alone (the administrator role) may not.
+RESOLVE_ROLES: tuple[str, ...] = ("fabricator", "checker", "approver")
 
 
 class SignoffLogUnavailable(Exception):

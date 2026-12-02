@@ -388,10 +388,10 @@ def test_with_the_rule_off_signoff_is_unchanged_and_nothing_is_logged(monkeypatc
 
 
 @pytest.mark.parametrize("roles,refused", [
-    (("fabricator",), True), ((), True), (("owner",), True),
-    (("checker",), False), (("approver",), False),
+    ((), True), (("owner",), True),
+    (("fabricator",), False), (("checker",), False), (("approver",), False),
 ])
-def test_resolving_a_connection_needs_the_checker_or_approver_role(monkeypatch, signoff, roles, refused):
+def test_resolving_a_connection_needs_the_fabricator_checker_or_approver_role(monkeypatch, signoff, roles, refused):
     install, _ = signoff
     monkeypatch.setenv(ENV_VAR, "workspace")
     install(_row(roles=roles))
