@@ -61,6 +61,8 @@ __all__ = [
     "DECISION_UNRESOLVED",
     "DECISION_KINDS",
     "AUTHORITY_BASIS_PROJECT_OWNER",
+    "AUTHORITY_BASIS_WORKSPACE_APPROVER",
+    "AUTHORITY_BASES",
     "SOURCE_ISSUE_AUTHORITY_ESTABLISHED",
     "SOURCE_ISSUE_AUTHORITY_GAP",
     "SOURCE_ISSUE_DECISION_REFUSED_AUTHORITY",
@@ -84,7 +86,13 @@ DECISION_KINDS = (
 )
 
 AUTHORITY_BASIS_PROJECT_OWNER = "PROJECT_OWNER"
-AUTHORITY_BASES = (AUTHORITY_BASIS_PROJECT_OWNER,)
+#: Chad, 2 Dec 2026: the Approver role counts as qualified source/document authority. The basis is
+#: never read from a request. It is supplied by the server only when the database has said the
+#: authenticated person holds the ``approver`` role in the workspace the project is shared with
+#: (``app.workspace_access``), and it is stored with the decision. A project's creator who is NOT an
+#: approver still records ``PROJECT_OWNER``, which is still refused below.
+AUTHORITY_BASIS_WORKSPACE_APPROVER = "WORKSPACE_APPROVER"
+AUTHORITY_BASES = (AUTHORITY_BASIS_PROJECT_OWNER, AUTHORITY_BASIS_WORKSPACE_APPROVER)
 
 #: THE GOVERNANCE PREREQUISITE. The application proves only that the authenticated reviewer
 #: is the project's owner (`projects.user_id`). That is authority over the project's records;

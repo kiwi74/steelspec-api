@@ -38,6 +38,7 @@ from typing import Any
 
 from app.cad_engine.source_issue_decisions import (
     AUTHORITY_BASIS_PROJECT_OWNER,
+    AUTHORITY_BASIS_WORKSPACE_APPROVER,
     DECISION_KINDS,
     SOURCE_ISSUE_AUTHORITY_ESTABLISHED,
     SOURCE_ISSUE_AUTHORITY_GAP,
@@ -269,20 +270,32 @@ def record_source_issue_decision(
     client=None,
     head_revision: int | None = None,
     authority_established: bool | None = None,
+    authority_basis: str | None = None,
 ) -> Mapping[str, Any]:
     """Record one source-issue decision, or refuse it by its own code.
 
     `authority_established` is a TEST SEAM, never a request field. Production callers omit
     it, so the governance prerequisite below refuses every real write while
     `SOURCE_ISSUE_AUTHORITY_ESTABLISHED` is False.
+
+    `authority_basis` is supplied by the SERVER, never by a request: the route passes
+    `WORKSPACE_APPROVER` only when the database has said the authenticated person holds the
+    approver role in the project's workspace. That one basis establishes the prerequisite for this
+    call and is stored with the decision. Any other value is refused; `None` keeps the existing
+    behaviour (owner basis, refused while the constant is False).
     """
+    if authority_basis not in (None, AUTHORITY_BASIS_WORKSPACE_APPROVER):
+        raise ValueError(
+            f"authority_basis may only be {AUTHORITY_BASIS_WORKSPACE_APPROVER!r} or omitted "
+            f"(got {authority_basis!r}).")
     if not isinstance(project_id, str) or not project_id.strip():
         raise ValueError("project_id must be a non-empty string.")
     if not isinstance(reviewer, str) or not reviewer.strip():
         raise ValueError("reviewer must be a non-empty string.")
     values = parse_decision_body(body)
 
-    established = (
+    approver = authority_basis == AUTHORITY_BASIS_WORKSPACE_APPROVER
+    established = approver or (
         SOURCE_ISSUE_AUTHORITY_ESTABLISHED
         if authority_established is None else authority_established)
     if not established:
@@ -322,7 +335,8 @@ def record_source_issue_decision(
                     "revision": values["superseded_revision"],
                 }
             ),
-            authority_basis=AUTHORITY_BASIS_PROJECT_OWNER,
+            authority_basis=(
+                AUTHORITY_BASIS_WORKSPACE_APPROVER if approver else AUTHORITY_BASIS_PROJECT_OWNER),
             supersedes_decision_id=values["supersedes_decision_id"],
         )
     except SourceIssueDecisionRefused:

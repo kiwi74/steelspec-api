@@ -252,6 +252,7 @@ from app.production_welded_evidence import (
     read_welded_review_evidence,
     read_welded_review_evidence_artifact,
 )
+from app.cad_engine.source_issue_decisions import AUTHORITY_BASIS_WORKSPACE_APPROVER
 from app.production_source_issue_decisions import (
     SourceIssueDecisionRefused,
     record_source_issue_decision,
@@ -541,6 +542,28 @@ def _authorized_project(project_id: str, reviewer, *, signoff=None) -> dict:
                         "reason": "the sign-off could not be recorded, so it was not allowed to run."},
             )
     return project
+
+
+def _source_authority_basis(reviewer, project: dict):
+    """`WORKSPACE_APPROVER` only when the workspace rule is ON and the database says this person holds
+    the approver role in the project's workspace (Chad, 2 Dec 2026); otherwise None, which leaves the
+    source-issue governance gate closed. Never read from a request. A failed check is a 503."""
+    if not workspace_access_enabled():
+        return None
+    project_id = project.get("id") if isinstance(project, dict) else None
+    user_id = getattr(reviewer, "user_id", None)
+    if not (isinstance(project_id, str) and isinstance(user_id, str) and user_id.strip()):
+        return None
+    try:
+        access = read_workspace_access(supabase, user_id, project_id)
+    except AccessCheckUnavailable as unavailable:
+        raise HTTPException(
+            status_code=503,
+            detail={"refusal": "ACCESS_CHECK_UNAVAILABLE", "reason": str(unavailable)},
+        )
+    if access is not None and access.allowed is True and access.holds_any("approver"):
+        return AUTHORITY_BASIS_WORKSPACE_APPROVER
+    return None
 
 
 def _signoff_gate(route: str, roles):
@@ -2641,10 +2664,11 @@ def production_source_issue_decision(
     two. `record_source_issue_decision` refuses with 403 in that state; an authorized caller
     still receives the refusal, and nothing is written.
     """
-    _authorized_project(project_id, reviewer)
+    project = _authorized_project(project_id, reviewer)
     try:
         decision = record_source_issue_decision(
             project_id, reviewer=reviewer.user_id, body=body,
+            authority_basis=_source_authority_basis(reviewer, project),
         )
     except SourceIssueDecisionRefused as refused:
         raise HTTPException(
