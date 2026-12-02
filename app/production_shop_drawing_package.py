@@ -96,6 +96,13 @@ from app.production_assembly_schedule import (
 )
 
 __all__ = [
+    "MAX_ASSEMBLY_REFERENCE_LENGTH",
+    "MAX_MEMBER_SHEETS",
+    "SHOP_DRAWING_PACKAGE_ASSEMBLY_INVALID",
+    "SHOP_DRAWING_PACKAGE_ASSEMBLY_TOO_LONG",
+    "SHOP_DRAWING_PACKAGE_DATE_REQUIRED",
+    "SHOP_DRAWING_PACKAGE_MEMBER_LIMIT_EXCEEDED",
+    "validate_assembly_reference",
     "PACKAGE_SCHEMA",
     "PACKAGE_STATUS_PILOT",
     "PACKAGE_STATUS_INCOMPLETE",
@@ -166,6 +173,47 @@ PACKAGE_SCOPE_STATEMENT = (
 )
 
 SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED = "SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED"
+SHOP_DRAWING_PACKAGE_ASSEMBLY_INVALID = "SHOP_DRAWING_PACKAGE_ASSEMBLY_INVALID"
+SHOP_DRAWING_PACKAGE_ASSEMBLY_TOO_LONG = "SHOP_DRAWING_PACKAGE_ASSEMBLY_TOO_LONG"
+#: The package date must be a real calendar date from the caller. A missing or datetime
+#: value is refused; the HTTP route always passes the project's own recorded date.
+SHOP_DRAWING_PACKAGE_DATE_REQUIRED = "SHOP_DRAWING_PACKAGE_DATE_REQUIRED"
+SHOP_DRAWING_PACKAGE_MEMBER_LIMIT_EXCEEDED = (
+    "SHOP_DRAWING_PACKAGE_MEMBER_LIMIT_EXCEEDED"
+)
+#: One synchronous HTTP request renders every eligible member sheet. This bound keeps the
+#: request finite and predictable; it is a workload bound, not an engineering limit.
+MAX_MEMBER_SHEETS = 40
+#: The assembly identifier is caller input and becomes part of filenames. It is admitted
+#: only as a simple printed 1-64 character mark; path separators, control characters,
+#: quotes and other punctuation are refused before any read or file is written.
+MAX_ASSEMBLY_REFERENCE_LENGTH = 64
+ASSEMBLY_REFERENCE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._#-]*$")
+
+
+def validate_assembly_reference(value: object) -> str:
+    """The assembly mark as admitted input, or a named refusal (never sanitized)."""
+    if not isinstance(value, str) or not value.strip():
+        raise ShopDrawingPackageRefused(
+            SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
+            "the package requires the assembly mark it is for; the assembly is never "
+            "inferred from a page, a filename, a member mark or a section.",
+        )
+    mark = value.strip()
+    if len(mark) > MAX_ASSEMBLY_REFERENCE_LENGTH:
+        raise ShopDrawingPackageRefused(
+            SHOP_DRAWING_PACKAGE_ASSEMBLY_TOO_LONG,
+            f"the assembly mark is {len(mark)} characters; the maximum is "
+            f"{MAX_ASSEMBLY_REFERENCE_LENGTH}. No package was generated.",
+        )
+    if not ASSEMBLY_REFERENCE_PATTERN.fullmatch(mark):
+        raise ShopDrawingPackageRefused(
+            SHOP_DRAWING_PACKAGE_ASSEMBLY_INVALID,
+            "the assembly mark must be a simple printed identifier (letters, digits, "
+            "spaces, dot, underscore, hash or hyphen); path separators, control "
+            "characters and other punctuation are refused. No package was generated.",
+        )
+    return mark
 SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED = "SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED"
 SHOP_DRAWING_PACKAGE_MATCHER_REQUIRED = "SHOP_DRAWING_PACKAGE_MATCHER_REQUIRED"
 SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED = "SHOP_DRAWING_PACKAGE_SCOPE_FIELD_REFUSED"
@@ -623,14 +671,14 @@ def build_shop_drawing_package(
             SHOP_DRAWING_PACKAGE_PROJECT_REQUIRED,
             "the package requires a project id; none was supplied.",
         )
-    if not isinstance(assembly_reference, str) or not assembly_reference.strip():
-        raise ShopDrawingPackageRefused(
-            SHOP_DRAWING_PACKAGE_ASSEMBLY_REQUIRED,
-            "the package requires the assembly mark it is for; the assembly is never "
-            "inferred from a page, a filename, a member mark or a section.",
-        )
     project_id = project_id.strip()
-    assembly = assembly_reference.strip()
+    assembly = validate_assembly_reference(assembly_reference)
+    if not isinstance(date, datetime.date) or isinstance(date, datetime.datetime):
+        raise ShopDrawingPackageRefused(
+            SHOP_DRAWING_PACKAGE_DATE_REQUIRED,
+            "the package requires the project's recorded creation date as a calendar "
+            "date; no today's date or implied drawing issue date is substituted.",
+        )
     resolved_label = project_id_label.strip() if (
         isinstance(project_id_label, str) and project_id_label.strip()
     ) else project_id
@@ -701,6 +749,17 @@ def build_shop_drawing_package(
     else:
         documents = project_documents
         schedule = project_schedule
+
+    # The workload bound is checked BEFORE a directory is created or a sheet is rendered.
+    if resolved_scope is None:
+        placed_rows = sum(1 for row in schedule.rows if row.placed)
+        if placed_rows > MAX_MEMBER_SHEETS:
+            raise ShopDrawingPackageRefused(
+                SHOP_DRAWING_PACKAGE_MEMBER_LIMIT_EXCEEDED,
+                f"the package would generate up to {placed_rows} member sheets; the "
+                f"synchronous pilot limit is {MAX_MEMBER_SHEETS}. No package was "
+                "generated.",
+            )
 
     # ---- source-byte identity (BOTH paths; before ANY output) -----------------------
     # Scoped: the scope's storage path and hash were just re-proven against the store. Read

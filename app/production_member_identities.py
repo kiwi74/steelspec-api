@@ -44,7 +44,9 @@ approval or fabrication readiness.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.cad_engine.member_section_identities import (
     DECISION_CONTRACT_VERSION_SCOPED,
@@ -92,6 +94,9 @@ __all__ = [
     "REFUSED_DECISION_AMBIGUOUS",
     "REFUSED_CLAIM",
     "MemberIdentityRefused",
+    "MemberSectionDecisionRequest",
+    "MemberSectionDecisionResponse",
+    "RefusalResponse",
     "parse_decision_body",
     "record_member_identity",
 ]
@@ -99,6 +104,64 @@ __all__ = [
 #: The route this module composes. Declared here so "which path records an identity" has one
 #: answer in the codebase. The path carries none of the vocabulary J20's guard forbids.
 ROUTE_PATH = "/production/review/{project_id}/section-identities"
+
+
+class MemberSectionDecisionRequest(BaseModel):
+    """The CLIENT-OWNED fields of one section-identity decision.
+
+    The decision sequence, source drawing/document/revision scope, catalogue binding and
+    contract version are SERVER-OWNED and are deliberately not declared here. They are
+    derived from the member row and the catalogue, never accepted from a request.
+
+    `supersedes_decision_id` is the one exception: an explicit correction must name the
+    prior decision it corrects. The server still validates that it is the CURRENT governing
+    decision for this exact member and derives the new sequence; the client does not choose
+    the sequence, the source scope or the binding.
+
+    Extra fields are allowed at the schema level so the runtime parser can refuse an
+    unknown or server-owned field with its own named code; OpenAPI does not silently widen
+    the accepted contract.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    expected_revision: int = Field(ge=0)
+    member_id: str = Field(min_length=1)
+    member_mark: str = Field(min_length=1)
+    drawing_token: str = Field(min_length=1)
+    drawing_revision: str | None = None
+    decision_kind: Literal[
+        "RESOLVED_DOCUMENT", "RESOLVED_HUMAN", "UNRESOLVED", "REJECTED"
+    ]
+    resolved_section_name: str | None = None
+    rationale: str = Field(min_length=1)
+    evidence_document_id: str | None = None
+    evidence_page: int | None = Field(default=None, ge=1)
+    supersedes_decision_id: str | None = None
+
+
+class MemberSectionDecisionResponse(BaseModel):
+    """The recorded decision, as the route returns it."""
+
+    member_id: str | None = None
+    member_mark: str
+    decision_kind: str
+    resolved_section_name: str | None = None
+    reviewer: str
+    review_revision: int
+    decision_sequence: int
+    supersedes_decision_id: str | None = None
+    catalogue_binding_digest: str | None = None
+    recorded_at: str | None = None
+
+
+class RefusalResponse(BaseModel):
+    """One named refusal, in the shape the production routes already use."""
+
+    model_config = ConfigDict(extra="allow")
+
+    refusal: str
+    reason: str
 
 INPUT_REFUSED_NOT_A_MAPPING = "MEMBER_IDENTITY_INPUT_REFUSED_NOT_A_MAPPING"
 INPUT_REFUSED_UNKNOWN_FIELD = "MEMBER_IDENTITY_INPUT_REFUSED_UNKNOWN_FIELD"

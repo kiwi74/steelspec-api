@@ -139,6 +139,9 @@ from app import production_assembly_memberships as membership
 from app import production_mark_identities as mark_identities
 from app.production_member_identities import (
     MemberIdentityRefused,
+    MemberSectionDecisionRequest,
+    MemberSectionDecisionResponse,
+    RefusalResponse,
     record_member_identity,
 )
 from app.production_member_positions import (
@@ -2575,23 +2578,46 @@ def _status_for_member_identity_refusal(code: str) -> int:
     return 422
 
 
-@app.post("/production/review/{project_id}/section-identities",
-          dependencies=[Depends(_signoff_gate("section-identities", SIGNOFF_ROLES))])
+@app.post(
+    "/production/review/{project_id}/section-identities",
+    response_model=MemberSectionDecisionResponse,
+    dependencies=[Depends(_signoff_gate("section-identities", SIGNOFF_ROLES))],
+    responses={
+        403: {"model": RefusalResponse,
+              "description": "The reviewer is not authorized for this project."},
+        404: {"model": RefusalResponse,
+              "description": "The member, drawing, document or prior decision is not "
+                             "recorded for this project."},
+        409: {"model": RefusalResponse,
+              "description": "The decision conflicts with the current review state or the "
+                             "supersession chain."},
+        422: {"model": RefusalResponse,
+              "description": "The request body is missing a required field, names an "
+                             "unknown/server-owned field, or carries an invalid value; "
+                             "FastAPI request-validation errors also use 422."},
+        503: {"model": RefusalResponse,
+              "description": "The decision store or the M66F columns are not available in "
+                             "this deployment."},
+    },
+)
 def production_member_identity_decision(
     project_id: str,
-    body: dict = Body(...),
+    body: MemberSectionDecisionRequest,
     reviewer=Depends(require_reviewer),
 ):
     """Records ONE reviewer decision about ONE member's section identity.
 
-    Authorized before anything is read or written, from this request's own credential. The
-    refusal vocabulary is this route's own and each refusal is answered with its code, so a
-    caller can branch on it. Nothing below the route decides a gate or a status.
+    The typed request documents the client-owned contract. The runtime service still
+    validates every business rule, including the fields the server owns; a request naming
+    one of those fields is refused rather than silently corrected. `supersedes_decision_id`
+    is the one client-named prior required for an explicit correction: the server validates
+    that it is the CURRENT governing decision for this exact member and derives the new
+    sequence. Nothing below the route decides a gate or a status.
     """
     _authorized_project(project_id, reviewer)
     try:
         decision = record_member_identity(
-            project_id, reviewer=reviewer.user_id, body=body,
+            project_id, reviewer=reviewer.user_id, body=body.model_dump(),
         )
     except MemberIdentityRefused as refused:
         raise HTTPException(

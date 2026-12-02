@@ -49,8 +49,10 @@ from tests.data.uc_supplier_sections import (
 
 REPO = Path(__file__).resolve().parent.parent
 FABS = REPO / "tests" / "data" / "sarsfield_fabs_page_extractions.json"
-COVERAGE_PLAN = (
-    REPO / "artifacts" / "fabrication-material-list-coverage" / "coverage-plan.json")
+# The portable fixture retains the exact FABS page-1 row 001 values the test uses;
+# machine-specific source paths from the original coverage plan are deliberately absent.
+MATERIAL_ROW_FIXTURE = (
+    REPO / "tests" / "data" / "m66c_fabs_page1_material_row_001.json")
 FIXED_DATE = datetime.date(2026, 10, 20)
 FIXTURE_MARKING = "M66C SOURCE-BACKED FIXTURE — NOT PRODUCTION CATALOGUE"
 
@@ -67,7 +69,7 @@ def _captured_member():
 
 
 def _material_row():
-    plan = json.loads(COVERAGE_PLAN.read_text())
+    plan = json.loads(MATERIAL_ROW_FIXTURE.read_text())
     for sheet in plan["inventory"]:
         if sheet["document"] == "FABS.pdf" and sheet["page"] == 1:
             for row in sheet["rows"]:
