@@ -391,14 +391,15 @@ def test_token_is_hash_only_and_random():
     assert not hasattr(link, "token")
 
 
-def test_default_expiry_is_seven_days():
+def test_default_expiry_is_fourteen_days():
     service, repo, _ = make_service()
     record = create_question(service)
     issued = send_engineer_link(service, record.clarification_id)
     link = repo.get_share_link(issued.link.token_id)
     created = _datetime.datetime.fromisoformat(link.created_at)
     expires = _datetime.datetime.fromisoformat(link.expires_at)
-    assert expires - created == _datetime.timedelta(days=7)
+    # Chad, 4 Dec 2026: engineer links last 14 days (was 7).
+    assert expires - created == _datetime.timedelta(days=14)
 
 
 def test_expiry_revocation_and_single_submission():
@@ -417,7 +418,7 @@ def test_expiry_revocation_and_single_submission():
     # expiry
     record = create_question(service)
     issued = send_engineer_link(service, record.clarification_id)
-    clock.advance(days=8)
+    clock.advance(days=15)
     with pytest.raises(ClarificationWorkflowRefused) as expired:
         service.record_external_response(
             issued.token, respondent_name="External Engineer", option_id="041-IS-C1")
@@ -1071,5 +1072,9 @@ def test_h11a_remains_read_only_and_no_route_is_mounted():
 
     root = Path(__file__).resolve().parents[1]
     main_source = (root / "app" / "main.py").read_text(encoding="utf-8")
-    assert "production_clarification_workflow" not in main_source
+    # The dashboard stays read-only and never touches the workflow. Since 4 Dec 2026 the workflow is
+    # mounted, but only by the engineer-link routes (which the dashboard function does not call).
+    dashboard = main_source.split("def production_clarifications_dashboard", 1)[1].split("\n\n\n", 1)[0]
+    assert "production_clarification_workflow" not in dashboard
+    assert "_engineer_service" not in dashboard
     assert "/production/clarifications/{project_id}" in main_source

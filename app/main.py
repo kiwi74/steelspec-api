@@ -182,6 +182,11 @@ from app.production_review.source_inventory import (
     build_source_inventory,
 )
 from app.production_clarifications import build_clarifications_dashboard
+from app import engineer_links
+from app.production_clarification_workflow.domain import ClarificationWorkflowRefused
+from app.production_clarification_workflow.repository import SupabaseClarificationRepository
+from app.production_clarification_workflow.service import build_internal_service
+from app.visual_clarification.domain import ROLE_ENGINEER, ROLE_FABRICATOR
 from app.production_review.evidence_task_pack import build_evidence_task_pack
 from app.production_review.evidence_viewer import (
     CROP_QUERY_FIELDS,
@@ -1530,6 +1535,230 @@ def production_clarifications_dashboard(
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
+    )
+
+
+# ======================================================================================
+# ENGINEER LINKS — ask the engineer one question by a link they open with no account.
+#
+# A signed-in creator, fabricator, checker or approver writes the question and gets a link to COPY
+# (nothing is emailed). The engineer opens it, types a name and picks an answer: ONE submission, 14
+# days, revocable. The reply is recorded as EXTERNAL_RESPONDENT_UNVERIFIED (never engineer
+# confirmation, never approval) and nothing applies it: a verified person reviews it first.
+# Both public routes expose the question only, never the project, the people or any storage path.
+# Creating a link needs the workspace access rule ON, so a link cannot be made under the older
+# "any signed-in user, any project" rule. The whole workflow is OFF unless
+# STEELSPEC_M1_CLARIFICATION_WORKFLOW=1.
+# ======================================================================================
+_engineer_link_limiter = engineer_links.RateLimiter(limit=60, window=60.0)
+_NO_STORE = {
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+def _engineer_service():
+    return build_internal_service(SupabaseClarificationRepository())
+
+
+def _caller_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    first = forwarded.split(",")[0].strip()
+    return first or (request.client.host if request.client else "unknown")
+
+
+def _engineer_refusal(refused: ClarificationWorkflowRefused, status_code: int = 422):
+    return HTTPException(
+        status_code=status_code,
+        detail={"refusal": refused.code, "reason": refused.message},
+    )
+
+
+def _require_workspace_rule() -> None:
+    if not workspace_access_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail={"refusal": "WORKSPACE_RULE_REQUIRED",
+                    "reason": "engineer links need project access by workspace to be switched on."},
+        )
+
+
+def _own_clarification(service, project_id: str, clarification_id: str):
+    record = service.repository.get_clarification(clarification_id)
+    if record is None or record.project_id != project_id:
+        raise HTTPException(status_code=404, detail={"refusal": "CLARIFICATION_NOT_FOUND",
+                                                      "reason": "no such question on this project."})
+    return record
+
+
+@app.post("/production/engineer-links/{project_id}",
+          dependencies=[Depends(_signoff_gate("engineer-links", SIGNOFF_ROLES))])
+def create_engineer_link(project_id: str, body: dict, reviewer=Depends(require_reviewer)):
+    _require_workspace_rule()
+    _authorized_project(project_id, reviewer)
+    try:
+        fields = engineer_links.question_fields(body if isinstance(body, dict) else {})
+    except engineer_links.EngineerLinkInputRefused as refused:
+        raise HTTPException(status_code=422, detail={"refusal": refused.code, "reason": refused.message})
+    service = _engineer_service()
+    # The service's "actor role" is its coarse workspace-actor check; who this really was, and in
+    # which roles, is the verified identity below and the production_signoff_log row the gate wrote.
+    actor = {"actor_role": ROLE_FABRICATOR, "actor_identity": reviewer.user_id}
+    recipient_name = fields.pop("recipient_name")
+    recipient_email = fields.pop("recipient_email")
+    try:
+        record = service.create_clarification(
+            project_id=project_id, intended_role=ROLE_ENGINEER, allowed_roles=(ROLE_ENGINEER,),
+            source_id="engineer-link", source_sha256=None, revision="",
+            created_by=reviewer.user_id, **fields)
+        issued = service.send_clarification(
+            record.clarification_id, recipient_name=recipient_name,
+            recipient_email=recipient_email, role=ROLE_ENGINEER, **actor)
+    except ClarificationWorkflowRefused as refused:
+        raise _engineer_refusal(refused, 503 if refused.code == "CLARIFICATION_WORKFLOW_DISABLED" else 422)
+    return JSONResponse(
+        content={
+            "clarification_id": record.clarification_id,
+            "token_id": issued.link.token_id,
+            "token": issued.token,
+            "path": f"/c/{issued.token}",
+            "expires_at": issued.link.expires_at,
+            "shown_once": "Copy the link now: only its hash is kept, so it cannot be shown again.",
+            "delivery": "COPY_ONLY_NOT_SENT",
+        },
+        headers=_NO_STORE,
+    )
+
+
+@app.get("/production/engineer-links/{project_id}")
+def list_engineer_links(project_id: str, reviewer=Depends(require_reviewer)):
+    _require_workspace_rule()
+    _authorized_project(project_id, reviewer)
+    service = _engineer_service()
+    try:
+        records = service.list_clarifications(
+            project_id, actor_role=ROLE_FABRICATOR, actor_identity=reviewer.user_id)
+    except ClarificationWorkflowRefused as refused:
+        raise _engineer_refusal(refused, 503 if refused.code == "CLARIFICATION_WORKFLOW_DISABLED" else 422)
+    repo = service.repository
+    items = []
+    for record in records:
+        if record.intended_role != ROLE_ENGINEER or record.source_id != "engineer-link":
+            continue
+        items.append({
+            "clarification_id": record.clarification_id,
+            "title": record.title,
+            "question": record.question,
+            "status": record.status,
+            "created_at": record.created_at,
+            "options": [{"option_id": o.option_id, "label": o.label} for o in record.options],
+            "links": [link.public_dict() for link in repo.list_share_links(record.clarification_id)],
+            "answers": [
+                {
+                    "decision_id": d.decision_id,
+                    "option_id": d.chosen_option_id,
+                    "option_label": d.chosen_option_label,
+                    "free_text": d.free_text,
+                    "respondent_name_as_typed": d.respondent_identity,
+                    "identity_status": d.identity_status,
+                    "authority_state": d.authority_state,
+                    "answered_at": d.decision_time,
+                    "review_status": d.review_status,
+                }
+                for d in repo.list_decisions(record.clarification_id)
+            ],
+            "reviews": [
+                {"outcome": r.outcome, "note": r.note, "reviewed_by": r.actor_identity,
+                 "reviewed_at": r.reviewed_at}
+                for r in repo.list_reviews(record.clarification_id)
+            ],
+            "engineering_approval": False,
+        })
+    return JSONResponse(content={"items": items}, headers=_NO_STORE)
+
+
+@app.post("/production/engineer-links/{project_id}/{clarification_id}/review",
+          dependencies=[Depends(_signoff_gate("engineer-link-review", SIGNOFF_ROLES))])
+def review_engineer_answer(project_id: str, clarification_id: str, body: dict,
+                           reviewer=Depends(require_reviewer)):
+    _require_workspace_rule()
+    _authorized_project(project_id, reviewer)
+    service = _engineer_service()
+    try:
+        _own_clarification(service, project_id, clarification_id)
+        review = service.record_fabricator_review(
+            clarification_id, actor_role=ROLE_FABRICATOR, actor_identity=reviewer.user_id,
+            outcome=str((body or {}).get("outcome", "")), note=str((body or {}).get("note", ""))[:4000])
+    except ClarificationWorkflowRefused as refused:
+        raise _engineer_refusal(refused, 503 if refused.code == "CLARIFICATION_WORKFLOW_DISABLED" else 422)
+    return JSONResponse(
+        content={"review_id": review.review_id, "outcome": review.outcome,
+                 "engineering_approval": False},
+        headers=_NO_STORE,
+    )
+
+
+@app.post("/production/engineer-links/{project_id}/{clarification_id}/revoke",
+          dependencies=[Depends(_signoff_gate("engineer-link-revoke", SIGNOFF_ROLES))])
+def revoke_engineer_link(project_id: str, clarification_id: str, reviewer=Depends(require_reviewer)):
+    _require_workspace_rule()
+    _authorized_project(project_id, reviewer)
+    service = _engineer_service()
+    revoked = []
+    try:
+        _own_clarification(service, project_id, clarification_id)
+        for link in service.repository.list_share_links(clarification_id):
+            if link.revoked_at is None and link.used_at is None:
+                service.revoke_share_link(
+                    link.token_id, actor_role=ROLE_FABRICATOR, actor_identity=reviewer.user_id)
+                revoked.append(link.token_id)
+    except ClarificationWorkflowRefused as refused:
+        raise _engineer_refusal(refused, 503 if refused.code == "CLARIFICATION_WORKFLOW_DISABLED" else 422)
+    return JSONResponse(content={"revoked": revoked}, headers=_NO_STORE)
+
+
+@app.get("/engineer-links/{token}")
+def open_engineer_link(token: str, request: Request):
+    if not _engineer_link_limiter.allow(_caller_key(request)):
+        raise HTTPException(status_code=429, detail={"refusal": "TOO_MANY_REQUESTS",
+                                                      "reason": "Please wait a minute and try again."})
+    try:
+        link, record = _engineer_service().open_link(token)
+    except ClarificationWorkflowRefused as refused:
+        status_code, detail = engineer_links.public_refusal(refused)
+        raise HTTPException(status_code=status_code, detail=detail)
+    return JSONResponse(content=engineer_links.public_view(link, record), headers=_NO_STORE)
+
+
+@app.post("/engineer-links/{token}/answer")
+def answer_engineer_link(token: str, body: dict, request: Request):
+    if not _engineer_link_limiter.allow(_caller_key(request)):
+        raise HTTPException(status_code=429, detail={"refusal": "TOO_MANY_REQUESTS",
+                                                      "reason": "Please wait a minute and try again."})
+    body = body if isinstance(body, dict) else {}
+    name = body.get("respondent_name")
+    option_id = body.get("option_id")
+    free_text = body.get("free_text", "")
+    if not (isinstance(name, str) and isinstance(option_id, str) and isinstance(free_text, str)):
+        raise HTTPException(status_code=422, detail={"refusal": "ANSWER_REFUSED",
+                                                      "reason": "Please type your name and choose an answer."})
+    if len(name) > 200 or len(free_text) > 4000:
+        raise HTTPException(status_code=422, detail={"refusal": "ANSWER_REFUSED",
+                                                      "reason": "That is too long."})
+    try:
+        response = _engineer_service().record_external_response(
+            token, respondent_name=name, option_id=option_id, free_text=free_text)
+    except ClarificationWorkflowRefused as refused:
+        status_code, detail = engineer_links.public_refusal(refused)
+        raise HTTPException(status_code=status_code, detail=detail)
+    return JSONResponse(
+        content={
+            "recorded": True,
+            "recorded_as": "Your name and answer were recorded as you typed them, unverified.",
+            "answered_at": response.decision.decision_time,
+        },
+        headers=_NO_STORE,
     )
 
 

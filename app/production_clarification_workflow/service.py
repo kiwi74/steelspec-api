@@ -103,7 +103,7 @@ from app.visual_clarification.domain import (
     ResponseOption,
 )
 
-DEFAULT_LINK_TTL_DAYS = 7
+DEFAULT_LINK_TTL_DAYS = 14
 _OWNER_ROLES = (ROLE_PROJECT_OWNER, ROLE_FABRICATOR)
 
 
@@ -481,6 +481,28 @@ class ClarificationWorkflowService:
             raise ClarificationWorkflowRefused(
                 SHARE_LINK_EXPIRED, "the share link has expired.")
         return link
+
+    def open_link(self, token: str) -> tuple[ShareLink, ClarificationRecord]:
+        """What a link holder may see: the link and its clarification, without recording anything.
+
+        Unknown, revoked and expired links are refused exactly as for an answer. A link that has
+        already had its one submission is returned (``used_at`` is set) so the page can say so
+        instead of offering a second answer. Opening a link changes nothing.
+        """
+        self._require_enabled()
+        token_hash = hash_token(token)
+        link = self.repository.get_share_link_by_hash(token_hash)
+        if link is None or not hmac.compare_digest(link.token_hash, token_hash):
+            raise ClarificationWorkflowRefused(
+                SHARE_LINK_UNKNOWN, "the share link is not recognised.")
+        if link.revoked_at is not None:
+            raise ClarificationWorkflowRefused(
+                SHARE_LINK_REVOKED, "the share link was revoked.")
+        if link.used_at is None and _parse(link.expires_at) <= self._clock().astimezone(
+                _datetime.timezone.utc):
+            raise ClarificationWorkflowRefused(
+                SHARE_LINK_EXPIRED, "the share link has expired.")
+        return link, self._get(link.clarification_id)
 
     # ------------------------------------------------------------------
     # Receipt
